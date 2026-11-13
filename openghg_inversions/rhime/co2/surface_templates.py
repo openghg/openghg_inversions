@@ -227,7 +227,8 @@ def prepare_linked_surface_templates(
             native input identities and the declared template-model assumption.
 
     Returns:
-        Linked prepared inputs in physical ppm, retaining native channel rows,
+        Linked prepared inputs in physical ppm with the supplied dense joint
+        aggregation covariance kept exact (no low-rank truncation), retaining native channel rows,
         signed source sensitivities and centered boundary operands. The affine
         intercept is zero and no additional oxidative ratio is applied.
 
@@ -290,6 +291,8 @@ def prepare_linked_surface_templates(
             "source_state": _json_value(source_state),
             "co2": co2_record, "o2": o2_record}},
         boundary_operands={"co2": co2_bc, "o2": o2_bc}, independent_error_sd=error,
+        # The caller supplies dense A, so keep it exact rather than truncating it.
+        aggregation_error_rank=None,
     )
     facts = requested_co2_facts(prepared, start_date=co2.acquisition.start_date,
                                 end_date=co2.acquisition.end_date, domain=co2.acquisition.domain)

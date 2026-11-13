@@ -80,7 +80,7 @@ def test_shared_codec_preserves_resolved_inputs(native, mode, extension, tmp_pat
     assert prepared.shared_baseline["o2"].data.reference.item() == 209300.
     assert prepared.boundary_operands is native.boundary_operands
     tree = prepared.to_datatree()
-    assert tree.attrs["schema_version"] == 6
+    assert tree.attrs["schema_version"] == 7
     monkeypatch.setattr(SharedBaselineChoice, "bind", lambda *a, **kw: pytest.fail("load rebound frozen support"))
     monkeypatch.setattr(
         "openghg_inversions.biosphere_prior.calibrate_biosphere_prior",
@@ -380,9 +380,9 @@ def test_preparation_metadata_and_widths_share_one_small_boundary(native):
 
 
 @pytest.mark.parametrize("extension", ["nc", "zarr"])
-def test_ordinary_codec_also_uses_only_version_six(native, tmp_path, extension):
+def test_ordinary_codec_also_uses_only_version_seven(native, tmp_path, extension):
     tree = native.to_datatree()
-    assert tree.attrs["schema_version"] == 6
+    assert tree.attrs["schema_version"] == 7
     path = tmp_path / f"ordinary.{extension}"
     native.save(path)
     restored = Co2O2PreparedInputs.load(path)
