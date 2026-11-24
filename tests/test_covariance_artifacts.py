@@ -37,6 +37,7 @@ from openghg_inversions.covariance_artifacts import (
     with_prolongation,
 )
 from openghg_inversions.native_covariance import SeparableExponentialCovariance
+from openghg_inversions.serialization import open_datatree_loaded, save_datatree
 from openghg_inversions.source_covariance import IndependentSourceCovariance
 
 LATITUDE = np.array([50.0, 51.0, 52.5])
@@ -640,6 +641,83 @@ def test_coherent_tree_rejects_tampering_and_wrong_family() -> None:
     )
     with pytest.raises(ValueError, match="content_id does not match"):
         coherent_from_datatree(tampered)
+
+
+def _resave(source: Path, target: Path, path: str, edit: Callable[[xr.Dataset], xr.Dataset]) -> None:
+    """Write ``target`` as ``source`` with one node edited and its stored identities left alone."""
+    save_datatree(_edit(open_datatree_loaded(source), path, edit), target)
+
+
+def test_unknown_covariance_attribute_in_file_fails_identity(tmp_path: Path) -> None:
+    """An extra stored covariance attribute changes the stored tree, though decoding drops it."""
+    artifact, _, _ = _products_artifact("gathered-multisource")
+    save_products(artifact, tmp_path / "products.nc")
+    load_products(tmp_path / "products.nc")  # the unedited file is valid
+    _resave(tmp_path / "products.nc", tmp_path / "edited.nc", "/covariance", _with_attrs(note="added later"))
+    edited = open_datatree_loaded(tmp_path / "edited.nc")
+    assert edited["covariance"].attrs["note"] == "added later"
+    with pytest.raises(ValueError, match="content_id does not match the stored tree"):
+        load_products(tmp_path / "edited.nc")
+
+    save_coherent_reduction(_coherent_artifact("single-source"), tmp_path / "coherent.nc")
+    _resave(tmp_path / "coherent.nc", tmp_path / "coherent-edited.nc", "/covariance", _with_attrs(note="x"))
+    with pytest.raises(ValueError, match="content_id does not match the stored tree"):
+        load_coherent_reduction(tmp_path / "coherent-edited.nc")
+
+
+def _unsigned_state_artifact() -> NativeCovarianceProductsArtifact:
+    """Return single-source products whose state labels are unsigned and beyond the int64 range."""
+    covariance, strategy, sensitivity, _ = _single_source_problem()
+    labels = np.array([2**63, 2**63 + 1, 2**64 - 1], dtype=np.uint64)
+    prolongation = xr.DataArray(strategy.basis_prolongation).assign_coords(state=labels)
+    products = project_native_covariance(
+        covariance=covariance,
+        strategy=PreserveBucketProlongation(prolongation),
+        state_dim="state",
+        native_sensitivity=sensitivity,
+        observation_dim="observation",
+    )
+    return NativeCovarianceProductsArtifact(products, covariance, "sha256:prepared-inputs")
+
+
+def test_unsigned_labels_beyond_int64_round_trip_and_differ_from_wrapped_signed(tmp_path: Path) -> None:
+    """Unsigned labels >= 2**63 keep their type and cannot be swapped for their wrapped signed values."""
+    artifact = _unsigned_state_artifact()
+    save_products(artifact, tmp_path / "products.nc")
+    loaded = load_products(tmp_path / "products.nc")
+    state = loaded.products.state_covariance.get_index("state")
+    assert state.dtype == np.uint64
+    assert list(state) == [2**63, 2**63 + 1, 2**64 - 1]
+    assert content_id(loaded) == content_id(artifact)
+    assert source_id(loaded) == source_id(artifact)
+
+    def wrap(dataset: xr.Dataset) -> xr.Dataset:
+        unsigned = [name for name, coordinate in dataset.coords.items() if coordinate.dtype == np.uint64]
+        assert unsigned
+        return dataset.assign_coords(
+            {
+                name: (dataset[name].dims, dataset[name].values.view(np.int64), dataset[name].attrs)
+                for name in unsigned
+            }
+        )
+
+    _resave(tmp_path / "products.nc", tmp_path / "wrapped.nc", "/products", wrap)
+    wrapped = open_datatree_loaded(tmp_path / "wrapped.nc")
+    assert wrapped["products"].to_dataset(inherit=False)["state"].dtype == np.int64
+    with pytest.raises(ValueError, match="content_id does not match the stored tree"):
+        load_products(tmp_path / "wrapped.nc")
+
+
+def test_unsigned_values_beyond_int64_hash_apart_from_wrapped_signed_values() -> None:
+    """Integer width still does not matter, but 2**63 no longer hashes like -2**63."""
+    from openghg_inversions.covariance_artifacts import _normalized_values
+
+    small = [0, 7, 2**30]
+    assert _normalized_values(np.array(small, dtype=np.uint64), "x") == _normalized_values(
+        np.array(small, dtype=np.int32), "x"
+    )
+    large = np.array([2**63, 2**64 - 1], dtype=np.uint64)
+    assert _normalized_values(large, "x") != _normalized_values(large.view(np.int64), "x")
 
 
 def test_identity_is_computed_from_content_not_cached() -> None:

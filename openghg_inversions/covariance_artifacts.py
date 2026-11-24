@@ -436,6 +436,7 @@ def products_from_datatree(tree: xr.DataTree) -> NativeCovarianceProductsArtifac
         ValueError: If the schema, labels, values or identities are invalid.
     """
     _check_root(tree, PRODUCTS_SCHEMA, _PRODUCTS_ROOT_ATTRS, axes_node="products")
+    stored_digest = _digest_tree(tree)
     view = tree.attrs["observation_covariance_view"]
     if view not in ("dense", "diagonal"):
         raise ValueError(f"Unsupported observation_covariance_view {view!r}")
@@ -467,6 +468,7 @@ def products_from_datatree(tree: xr.DataTree) -> NativeCovarianceProductsArtifac
     _check_identities(
         tree,
         artifact,
+        stored_digest=stored_digest,
         include_prolongation=stored_prolongation is not None,
         prolongation_dtype="float32" if single_precision else "float64",
     )
@@ -486,6 +488,7 @@ def coherent_from_datatree(tree: xr.DataTree) -> CoherentReductionArtifact:
         ValueError: If the schema, labels, values or identities are invalid.
     """
     _check_root(tree, COHERENT_SCHEMA, _COHERENT_ROOT_ATTRS, axes_node="reduction")
+    stored_digest = _digest_tree(tree)
     if tree.attrs["native_family"] != NATIVE_FAMILY or tree.attrs["reduction"] != REDUCTION_KIND:
         raise ValueError("Unsupported native_family or reduction kind")
     covariance = _decode_covariance(tree.children["covariance"])
@@ -510,7 +513,9 @@ def coherent_from_datatree(tree: xr.DataTree) -> CoherentReductionArtifact:
         inputs_id=_nonempty_string(tree.attrs["inputs_id"], "inputs_id"),
         provenance=_decode_json_object(tree.attrs["provenance"], "provenance"),
     )
-    _check_identities(tree, artifact, include_prolongation=False, prolongation_dtype="float64")
+    _check_identities(
+        tree, artifact, stored_digest=stored_digest, include_prolongation=False, prolongation_dtype="float64"
+    )
     return artifact
 
 
@@ -1108,10 +1113,19 @@ def _check_identities(
     tree: xr.DataTree,
     artifact: Artifact,
     *,
+    stored_digest: str,
     include_prolongation: bool,
     prolongation_dtype: ProlongationDtype,
 ) -> None:
-    """Require the stored identities to match the decoded content."""
+    """Require the stored identities to match both the stored tree and the decoded content.
+
+    ``stored_digest`` is the digest of the tree as stored, taken before
+    decoding, so any field that decoding would discard (an unknown
+    covariance attribute, say) still changes it. The decoded content must
+    then re-encode to the same identity, so decoding lost nothing either.
+    """
+    if tree.attrs["content_id"] != stored_digest:
+        raise ValueError("Stored content_id does not match the stored tree; the file was altered")
     if tree.attrs["source_id"] != source_id(artifact):
         raise ValueError("Stored source_id does not match the artifact's covariance, restriction and inputs_id")
     stored_content = content_id(
@@ -1140,7 +1154,9 @@ def _digest_datasets(datasets: Iterable[tuple[str, xr.Dataset]]) -> str:
 
     Each variable contributes its name, dimensions, shape, a type tag, its
     values normalized by kind and its attributes as canonical JSON. Floats
-    keep their width, integers use little-endian 64-bit bytes, dates use
+    keep their width, integers use little-endian 64-bit bytes (tagged
+    ``uint`` when an unsigned value exceeds the signed range, so it cannot
+    collide with its wrapped negative counterpart), dates use
     int64 nanoseconds and strings use length-prefixed UTF-8, so integer
     widths and string representations that differ only in spelling hash
     alike.
@@ -1173,6 +1189,9 @@ def _normalized_values(values: np.ndarray, name: str) -> tuple[str, bytes]:
         # Keep the width: float32 and float64 storage of U_* are different content.
         width = 4 if values.dtype.itemsize <= 4 else 8
         return f"float{8 * width}", values.astype(f"<f{width}").tobytes()
+    if kind == "u" and values.size and int(values.max()) > np.iinfo(np.int64).max:
+        # Casting to int64 would wrap 2**63 onto -2**63 and collide with signed labels.
+        return "uint", values.astype("<u8").tobytes()
     if kind in "iu":
         return "int", values.astype("<i8").tobytes()
     if kind == "b":
