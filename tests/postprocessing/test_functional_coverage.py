@@ -435,6 +435,9 @@ def test_scalar_scope_coordinate_and_string_scopes():
 
     with pytest.raises(ValueError, match="attribute.*coordinate"):
         functional_coverage(scalar.assign_attrs(uncertainty_scope="complete_native"), truth)
+    per_functional = draws.assign_coords(uncertainty_scope=("country", ["complete_native"] * 2))
+    with pytest.raises(ValueError, match="not in 'country'"):
+        functional_coverage(per_functional, truth, groups={"X": ["A", "Z"]})
 
 
 def test_per_sector_scope_flags_the_sector_total():

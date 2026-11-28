@@ -389,10 +389,10 @@ def functional_coverage(
     truth = _align_truth(truth, draws, sdims, sum_dims)
     if groups is not None:
         _warn_if_overlapping(groups)
+    grouped = _prepare(draws, functional_dim, sum_dims, groups)  # validates the groups first
     retained = _scope_flags(
         draws, functional_dim, sum_dims, sdims, groups, retained_only_scopes, require_scope
     )
-    grouped = _prepare(draws, functional_dim, sum_dims, groups)
     truth = _prepare(truth, functional_dim, sum_dims, groups)
     grouped, truth = xr.align(grouped, truth.reset_coords(drop=True), join="exact")
     grouped = grouped.reset_coords(drop=True)
