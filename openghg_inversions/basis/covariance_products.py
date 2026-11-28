@@ -53,6 +53,11 @@ logger = logging.getLogger(__name__)
 
 MIN_RETAINED_RECIPROCAL_CONDITION = float(np.sqrt(np.finfo(np.float64).eps))
 ROW_NORMALIZATION_TOLERANCE = 1e-12
+# Largest |Pi U_* - I| entry accepted for a restriction/prolongation pair. The
+# derived U_* = B Pi.T C_alpha^-1 meets Pi U_* = I to about cond(C_alpha) * eps,
+# at most about 1.5e-8 under MIN_RETAINED_RECIPROCAL_CONDITION; a mismatched
+# pair misses by order one.
+RESTRICTION_PROLONGATION_IDENTITY_ATOL = 1e-6
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -561,6 +566,11 @@ class NativeCovarianceProducts:
         observation_covariance_view: Whether the observation covariance field
             contains the dense matrix or its diagonal.
 
+    Raises:
+        ValueError: If ``restriction`` and ``prolongation`` are not a coherent
+            pair, that is if ``Pi U_* = I`` fails beyond
+            ``RESTRICTION_PROLONGATION_IDENTITY_ATOL``.
+
     Notes:
         Freezing the dataclass prevents field reassignment, but the contained
         DataArrays remain mutable. Product attributes are construction-time
@@ -575,6 +585,41 @@ class NativeCovarianceProducts:
     native_observation_covariance: xr.DataArray
     strategy: str
     observation_covariance_view: Literal["dense", "diagonal"]
+
+    def __post_init__(self) -> None:
+        _require_restriction_inverts_prolongation(self.restriction, self.prolongation)
+
+
+def _require_restriction_inverts_prolongation(restriction: xr.DataArray, prolongation: xr.DataArray) -> None:
+    """Raise unless ``Pi U_* = I`` for a restriction and its prolongation.
+
+    Every reduced product assumes this pair identity, which the derived
+    prolongation satisfies by construction. The check guards pairs built by
+    hand; it forms the ``d x d`` product once, costing ``O(d n)`` for a sparse
+    ``Pi`` and ``O(d^2 n)`` for a dense one over ``n`` native cells.
+    """
+    state_dim = restriction.dims[0]
+    native_dims = restriction.dims[1:]
+    if set(prolongation.dims) != set(restriction.dims):
+        raise ValueError(
+            f"prolongation dimensions {prolongation.dims} do not match restriction dimensions {restriction.dims}"
+        )
+    for dim in restriction.dims:
+        if dim in restriction.indexes and not restriction.indexes[dim].equals(prolongation.indexes.get(dim)):
+            raise ValueError(f"restriction and prolongation {dim!r} labels differ")
+    n_states = restriction.sizes[state_dim]
+    pi = restriction.transpose(state_dim, *native_dims).data.reshape((n_states, -1))
+    u_star = np.asarray(to_dense(prolongation.transpose(*native_dims, state_dim)).values)
+    product = pi @ u_star.reshape((-1, n_states))
+    if hasattr(product, "todense"):
+        product = product.todense()
+    product = np.asarray(product, dtype=np.float64)
+    error = float(np.max(np.abs(product - np.eye(n_states)))) if n_states else 0.0
+    if not error <= RESTRICTION_PROLONGATION_IDENTITY_ATOL:
+        raise ValueError(
+            f"restriction and prolongation are not a coherent pair: max |Pi U_* - I| = {error:.3g} "
+            f"exceeds {RESTRICTION_PROLONGATION_IDENTITY_ATOL:g}"
+        )
 
 
 def project_native_covariance(
