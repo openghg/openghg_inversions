@@ -333,7 +333,7 @@ def test_configured_marginals_build_the_linked_model(tmp_path: Path, partition_p
     request = _request(partition_path, native_prior=_native_prior(gpp="weibull", ter="weibull"))
     prepared = _prepare(tmp_path, request, merged).prepared
     sector = prepared.retained_prior.mean["source"].values
-    np.testing.assert_array_equal(prepared.retained_prior_marginal.values,
+    np.testing.assert_array_equal(prepared.retained_prior.marginal.values,
                                   np.where(np.isin(sector, ["gpp", "ter"]), "weibull", "lognormal"))
     with pytensor.config.change_flags(floatX="float64"):
         built = build_rhime_co2_o2(prepared_inputs=prepared)

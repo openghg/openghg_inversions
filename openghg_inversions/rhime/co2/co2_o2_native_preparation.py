@@ -41,7 +41,7 @@ from openghg_inversions.basis.covariance_products import (
 )
 from openghg_inversions.basis.operators import MultiSourceBucketBasisOperator
 from openghg_inversions.coherent_reduction import reduce_native_gaussian
-from openghg_inversions.correlated_state import CorrelatedLognormalPrior
+from openghg_inversions.correlated_state import CorrelatedPrior
 from openghg_inversions.inversion_data import MergedData, select_boundary_representation
 from openghg_inversions.inversion_data._units import mole_fraction_unit_scale
 from openghg_inversions.inversion_data.observation_errors import prepare_observation_errors
@@ -54,7 +54,6 @@ from openghg_inversions.rhime.preparation import (
     resolve_basis_inputs,
     resolve_bc_basis,
 )
-
 from .co2_native_preparation import (
     NATIVE_SOURCE_DIM,
     MultiSourceNativeResources,
@@ -233,11 +232,14 @@ def prepare_multisource_native_co2_o2_inputs(
         reduction.retained_mean.values, dims=(state_dim,), coords=state_coords, attrs={"units": "1"},
         name="retained_mean",
     )
-    retained_prior = CorrelatedLognormalPrior(
-        mean, np.asarray(reduction.retained_covariance.transpose(state_dim, ...).values, dtype=np.float64)
-    )
     native_marginal = _retained_marginal(prior, reduction.retained_mean)
-    marginal = None if native_marginal is None else mean.copy(data=np.asarray(native_marginal.values).astype(str))
+    marginal = (
+        "lognormal" if native_marginal is None else mean.copy(data=np.asarray(native_marginal.values).astype(str))
+    )
+    retained_prior = CorrelatedPrior(
+        mean, np.asarray(reduction.retained_covariance.transpose(state_dim, ...).values, dtype=np.float64),
+        marginal=marginal, latent_correlation_floor=prior.latent_correlation_floor,
+    )
 
     nco2 = co2.observations.size
     rows = {"co2": slice(None, nco2), "o2": slice(nco2, None)}
@@ -300,8 +302,6 @@ def prepare_multisource_native_co2_o2_inputs(
         boundary_operands=boundary_operands,
         bc_centering_weights=bc_centering_weights,
         independent_error_sd=independent_error,
-        prior_marginal=marginal,
-        latent_correlation_floor=None if marginal is None else prior.latent_correlation_floor,
     )
 
 

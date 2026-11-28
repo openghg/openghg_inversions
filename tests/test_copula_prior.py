@@ -97,7 +97,7 @@ def quadrature_moments(prior, nodes=160):
 @pytest.mark.parametrize("family", SHAPED)
 def test_copula_reproduces_the_arithmetic_mean_and_covariance_exactly(family):
     prior = wide_prior([family, family, family, "lognormal", "lognormal"])
-    assert prior.lognormal is None
+    assert not prior.is_lognormal
     mean, covariance = quadrature_moments(prior)
     np.testing.assert_allclose(mean, prior.mean.to_numpy(), rtol=1e-10)
     np.testing.assert_allclose(covariance, prior.arithmetic_covariance.to_numpy(), rtol=1e-9, atol=1e-12)
@@ -129,13 +129,14 @@ def test_all_lognormal_marginals_build_the_lognormal_prior():
     explicit = CorrelatedPrior(
         baseline.mean, baseline.arithmetic_covariance, marginal=biosphere_marginal(baseline, "lognormal")
     )
-    assert explicit.lognormal is not None
-    np.testing.assert_array_equal(explicit.lognormal.latent_cholesky, baseline.lognormal.latent_cholesky)
-    latent_sd = np.sqrt(np.diag(baseline.lognormal.latent_covariance.to_numpy()))
+    assert explicit.is_lognormal
+    lognormal = explicit._lognormal
+    np.testing.assert_array_equal(lognormal.latent_cholesky, baseline._lognormal.latent_cholesky)
+    latent_sd = np.sqrt(np.diag(lognormal.latent_covariance.to_numpy()))
     z = np.array([0.3, -0.2, 0.4, 0.1, -0.5])
     np.testing.assert_allclose(
         baseline.transform_latent(baseline.latent_correlation_cholesky.to_numpy() @ z),
-        np.exp(baseline.lognormal.latent_mean.to_numpy() + baseline.lognormal.latent_cholesky.to_numpy() @ z),
+        np.exp(lognormal.latent_mean.to_numpy() + lognormal.latent_cholesky.to_numpy() @ z),
         rtol=1e-13,
     )
     np.testing.assert_allclose(baseline.marginal_shape, latent_sd)
@@ -204,6 +205,8 @@ def test_narrow_gamma_requires_float64_before_graph_construction():
 
 @pytest.mark.parametrize("family", STATE_MARGINALS)
 def test_copula_map_compiles_for_jax_samplers(family, jax_backend):
+    if family == "gamma":
+        pytest.importorskip("tensorflow_probability", reason="gamma under JAX needs the 'jax' extra")
     jax_backend.config.update("jax_enable_x64", True)
     prior = wide_prior([family, "weibull", "normal", "lognormal", family], correlation=np.eye(5))
     activity = resolve_state_activity(xr.zeros_like(prior.mean, dtype=bool), StateActivity(active=True))
@@ -225,6 +228,9 @@ def test_copula_map_compiles_for_jax_samplers(family, jax_backend):
 def test_positive_marginals_preserve_values_and_gradients_in_jax(family, float_x, jax_backend):
     """Check the sampler's native JAX gradient and PyTensor's own gradient."""
     from pymc.sampling.jax import get_jaxified_graph
+
+    if family == "gamma":
+        pytest.importorskip("tensorflow_probability", reason="gamma under JAX needs the 'jax' extra")
 
     jax_backend.config.update("jax_enable_x64", float_x == "float64")
     cv = (0.05, 0.1, 0.14, 0.3, 2.0) if family == "gamma" else (0.0013, 0.05, 0.14, 0.3, 2.0)
