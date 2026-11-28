@@ -228,19 +228,20 @@ def test_marginals_and_floor_survive_save_and_load(tmp_path: Path, suffix: str) 
     prepared = _prepare(prior=prior)
     sector = prepared.retained_prior.mean["source"].values
     expected = np.where(np.isin(sector, ["gpp", "ter"]), "weibull", "lognormal")
-    np.testing.assert_array_equal(prepared.retained_prior_marginal.values, expected)
-    assert prepared.latent_correlation_floor == 1e-6
+    np.testing.assert_array_equal(prepared.retained_prior.marginal.values, expected)
+    assert prepared.retained_prior.latent_correlation_repair["floor"] == 1e-6
     path = tmp_path / f"linked{suffix}"
     prepared.save(path)
     restored = Co2O2PreparedInputs.load(path)
-    xr.testing.assert_identical(restored.retained_prior_marginal, prepared.retained_prior_marginal)
-    assert restored.latent_correlation_floor == 1e-6
+    xr.testing.assert_identical(restored.retained_prior.marginal, prepared.retained_prior.marginal)
+    assert restored.retained_prior.latent_correlation_repair == prepared.retained_prior.latent_correlation_repair
     xr.testing.assert_allclose(restored.aggregation_error.covariance, prepared.aggregation_error.covariance)
 
 
-def test_without_marginals_none_are_stored() -> None:
+def test_without_marginals_the_prior_is_lognormal_and_unrepaired() -> None:
     prepared = _prepare()
-    assert prepared.retained_prior_marginal is None and prepared.latent_correlation_floor is None
+    assert set(prepared.retained_prior.marginal.values) == {"lognormal"}
+    assert prepared.retained_prior.latent_correlation_repair is None
 
 
 def test_prepared_inputs_build_the_linked_model() -> None:
