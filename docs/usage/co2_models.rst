@@ -812,7 +812,7 @@ amplitude and kernel, reduced jointly so that the retained state is
 
    [data.preparation.native_prior.calibration]   # amplitudes for sources without sigma
    targets_path = "country-sd-targets.nc"
-   statistic = "geometric-mean"
+   statistic = "geometric-mean"                 # required: "minimax", "geometric-mean" or "median"
 
    [data.preparation.native_prior.sources.co2_BASE_GPP]
    latitude_correlation_length = 3.0

@@ -291,7 +291,7 @@ def test_multisource_configuration_round_trips(files: dict[str, Path]) -> None:
     ({"ter": {"mean": 1.0, "latitude_correlation_length": BIO_LENGTHS[0],
               "longitude_correlation_length": BIO_LENGTHS[1]}}, "sources.ter.sigma is required"),
     ({"ff": {"sigma": 0.3, "colour": "red"}}, "Unknown configuration option"),
-    ({"calibration": {"targets_path": "t.nc"}}, "no source to calibrate"),
+    ({"calibration": {"targets_path": "t.nc", "statistic": "geometric-mean"}}, "no source to calibrate"),
     ({"class_labels_path": None}, "requires data.preparation.native_prior.class_labels_path"),
 ])
 def test_multisource_configuration_rejects_inconsistent_options(
@@ -413,7 +413,7 @@ def test_multisource_resources_are_protected_from_outputs(files: dict[str, Path]
     """Class, region and calibration files join the consumed paths the output guards protect."""
     targets = tmp_path / "targets.nc"
     table = _native_prior(files, "absolute_flux_weighted_mean", retained_regions_path=str(files["retained"]),
-                          calibration={"targets_path": str(targets)})
+                          calibration={"targets_path": str(targets), "statistic": "geometric-mean"})
     del table["sources"]["gpp"]["sigma"]
     native = Co2PreparationConfig.from_params(load_co2_params(params=_request(files, table))).native
     assert native is not None
@@ -465,7 +465,7 @@ def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
                           coords={"source": ["gpp", "ter"], "functional": ["west", "east"]})
     path = tmp_path / "targets.nc"
     xr.Dataset({"functional_weights": weights, "target_relative_sd": target}).to_netcdf(path)
-    table = _native_prior(files, calibration={"targets_path": str(path)})
+    table = _native_prior(files, calibration={"targets_path": str(path), "statistic": "geometric-mean"})
     del table["sources"]["gpp"]["sigma"], table["sources"]["ter"]["sigma"]
     prepared = handoffs.load_preparation(_prepare(tmp_path, _request(files, table), merged, "calibrated")).prepared
     record = prepared.provenance["native_preparation"]

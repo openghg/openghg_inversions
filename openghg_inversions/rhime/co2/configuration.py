@@ -25,6 +25,7 @@ from openghg_inversions.models.boundary.additive_anomalies import AnomalyStructu
 from openghg_inversions.models.boundary.anomaly_scaling import ReferencePolicy
 from openghg_inversions.models.fixed_ou import add_fixed_ou_gaussian_likelihood
 from openghg_inversions.models.outer_flux import OuterFluxChoice, OuterMode
+from openghg_inversions.native_b_calibration import AMPLITUDE_STATISTICS
 from openghg_inversions.models.priors import positive_prior_args
 from openghg_inversions.models.scalar_sigma import add_scalar_sigma_eigen_likelihood
 from openghg_inversions.models.site_sigma import add_site_sigma_gaussian_likelihood
@@ -469,11 +470,15 @@ class Co2NativeBCalibration:
 
     Attributes:
         targets_path: NetCDF file with the functionals and their targets.
-        statistic: ``"geometric-mean"`` (the A1-style anchor) or ``"median"``.
+        statistic: How several targets of one source are combined:
+            ``"minimax"`` (bounds the worst region's miss),
+            ``"geometric-mean"`` (least squares in log SD) or ``"median"``.
+            Required, because it changes the prior whenever a source has more
+            than one target.
     """
 
     targets_path: Path
-    statistic: str = "geometric-mean"
+    statistic: str
 
     @classmethod
     def from_params(cls, value: object) -> Co2NativeBCalibration:
@@ -483,11 +488,10 @@ class Co2NativeBCalibration:
         result: dict[str, Any] = {
             "targets_path": _path(_take(options, "targets_path", path), f"{path}.targets_path"),
         }
-        if "statistic" in options:
-            statistic = _string(options.pop("statistic"), f"{path}.statistic")
-            if statistic not in ("geometric-mean", "median"):
-                raise ValueError(f"{path}.statistic must be 'geometric-mean' or 'median'.")
-            result["statistic"] = statistic
+        statistic = _string(_take(options, "statistic", path), f"{path}.statistic")
+        if statistic not in AMPLITUDE_STATISTICS:
+            raise ValueError(f"{path}.statistic must be one of {', '.join(map(repr, AMPLITUDE_STATISTICS))}.")
+        result["statistic"] = statistic
         _reject_unknown(options, path)
         return cls(**result)
 
