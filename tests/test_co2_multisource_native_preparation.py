@@ -386,6 +386,29 @@ def test_multisource_prepare_matches_dense_reference(
     np.testing.assert_allclose(native, m + expected["lift"] @ (1.3 - expected["mean"]), rtol=1e-8, atol=1e-10)
 
 
+@pytest.mark.parametrize("restriction", ["bucket", "absolute_flux_weighted_mean"])
+def test_reduced_products_do_not_inherit_operand_metadata(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path], restriction: str,
+) -> None:
+    # Newer xarray (2026.9; not 2025.9) keeps the first operand's attrs through
+    # dot and arithmetic by default. Pi's Boolean provenance flags then reached the
+    # prepared artifact, which NetCDF cannot store; keep_attrs=True reproduces
+    # that default on older xarray.
+    with xr.set_options(keep_attrs=True):
+        manifest = _prepare(tmp_path, _request(files, _native_prior(files, restriction)), merged, restriction)
+    inputs = handoffs.load_preparation(manifest).prepared.inv_inputs
+    assert dict(inputs.alpha_prior_mean.attrs) == {"mathematical_name": "Pi m", "units": "1"}
+    covariance_attrs = dict(inputs.alpha_prior_covariance.attrs)
+    assert set(covariance_attrs) == {
+        "mathematical_name", "units", "estimated_reciprocal_condition_number", "condition_number_norm",
+    }
+    assert covariance_attrs["mathematical_name"] == "C_alpha"
+    assert dict(inputs.H.attrs) == {"mathematical_name": "H_alpha", "definition": "H U_*", "units": "1e-06"}
+    assert dict(inputs.fixed_prior_contribution.attrs) == {
+        "mathematical_name": "H m - H_alpha Pi m", "units": "1e-06",
+    }
+
+
 def test_multisource_resources_are_protected_from_outputs(files: dict[str, Path], tmp_path: Path) -> None:
     """Class, region and calibration files join the consumed paths the output guards protect."""
     targets = tmp_path / "targets.nc"

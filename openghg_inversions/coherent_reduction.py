@@ -683,7 +683,9 @@ def _reduce_native_covariance_products(
     ).transpose(observation_dim)
     sensitivity_units = native_sensitivity.attrs.get("units")
     linear_units = {"units": sensitivity_units} if sensitivity_units is not None else {}
-    native_observation_mean = native_observation_mean.rename("native_observation_mean").assign_attrs(
+    native_observation_mean = native_observation_mean.rename("native_observation_mean").drop_attrs(
+        deep=False
+    ).assign_attrs(
         mathematical_name="H m",
         **linear_units,
     )
@@ -691,7 +693,7 @@ def _reduce_native_covariance_products(
         native_observation_mean
         - xr.dot(effective_operator, retained_mean, dim=state_dim)
     ).rename("observation_intercept")
-    observation_intercept = observation_intercept.assign_attrs(
+    observation_intercept = observation_intercept.drop_attrs(deep=False).assign_attrs(
         mathematical_name="H m - H_alpha Pi m",
         **linear_units,
     )

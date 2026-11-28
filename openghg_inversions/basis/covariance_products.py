@@ -218,7 +218,7 @@ class PreserveBucketProlongation:
         restriction = xr.dot(inverse_gram, precision_prolongation, dim=state_column_dim).transpose(
             state_dim, *native_dims
         )
-        restriction = restriction.rename("restriction").assign_attrs(
+        restriction = restriction.rename("restriction").drop_attrs(deep=False).assign_attrs(
             mathematical_name="Pi_U",
             definition="(U.T B^-1 U)^-1 U.T B^-1",
             strategy=self.name,
@@ -647,6 +647,9 @@ def project_native_covariance(
         column_dim=state_column_dim,
         rhs_block_size=observation_batch_size,
     )
+    # Products below replace, rather than extend, the attrs that newer xarray
+    # carries over from the first operand (Pi or H) through dot and arithmetic,
+    # so they do not inherit another object's provenance.
     # C_alpha = Pi B Pi.T. A sparse Pi contracts over its stored weights only,
     # with no dense blocks; the result is a dense d x d matrix for d retained
     # states. Averaging with its transpose removes rounding asymmetry.
@@ -677,14 +680,18 @@ def project_native_covariance(
     effective_operator = xr.dot(sensitivity, prolongation, dim=list(native_dims)).transpose(
         observation_dim, state_dim
     )
-    effective_operator = effective_operator.rename("effective_observation_operator").assign_attrs(
-        mathematical_name="H_alpha", definition="H U_*", **linear_units
+    effective_operator = (
+        effective_operator.rename("effective_observation_operator")
+        .drop_attrs(deep=False)
+        .assign_attrs(mathematical_name="H_alpha", definition="H U_*", **linear_units)
     )
     cross_covariance = xr.dot(sensitivity, b_pi_t, dim=list(native_dims)).transpose(
         observation_dim, state_column_dim
     )
-    cross_covariance = cross_covariance.rename("observation_state_cross_covariance").assign_attrs(
-        mathematical_name="H B Pi.T", **linear_units
+    cross_covariance = (
+        cross_covariance.rename("observation_state_cross_covariance")
+        .drop_attrs(deep=False)
+        .assign_attrs(mathematical_name="H B Pi.T", **linear_units)
     )
     native_observation_covariance = _observation_covariance(
         covariance,
