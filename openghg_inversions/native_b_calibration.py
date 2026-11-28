@@ -29,13 +29,22 @@ that nearly cancels does not demand a near-zero SD.
 
 Because ``SD`` is linear in a shared amplitude, calibration is simple:
 
-* one amplitude per source: with ``statistic="geometric-mean"`` (default),
-  ``log a`` is the mean of ``log(target_sd / unit_sd)``, the least-squares
-  fit in log SD; with ``statistic="median"``, ``a = 1 / median(unit_sd /
-  target_sd)``, which makes the median achieved-to-target ratio one and, for a
-  shared relative target, equals the ``target / median(unit relative SD)`` rule
-  of :func:`~openghg_inversions.basis.prior_uncertainty.calibrate_basis_prior_stdev`
-  and the verification-games prototype.  Both are exact for one target;
+* one amplitude per source, combining the log residuals
+  ``log(achieved_sd / target_sd)`` of its targets in one of three ways
+  (``statistic``, which has no default):
+
+  - ``"minimax"`` makes the largest and smallest residual equal and opposite,
+    so it minimises the worst region's miss; it is the most sensitive to an
+    outlying region and never lets one drift far from its target;
+  - ``"geometric-mean"`` makes the mean residual zero, the least-squares fit
+    in log SD;
+  - ``"median"`` makes the median residual zero, so it ignores how far the
+    outlying regions are; for a shared relative target it equals the
+    ``target / median(unit relative SD)`` rule of
+    :func:`~openghg_inversions.basis.prior_uncertainty.calibrate_basis_prior_stdev`
+    and the verification-games prototype.
+
+  All three are exact for one target;
 * one amplitude per source and class: a bounded least-squares fit in log SD,
   which requires the targeted functionals to identify every class.  A class
   that the targets push towards zero stops at a floor and is reported.
@@ -45,12 +54,16 @@ or ``at_bound`` when it depends on a class driven towards zero, and each
 source fit is judged by the RMS of its log residuals (``fit_status``).
 
 Every combination of the flux's remaining dimensions (for example ``time``) is
-calibrated independently, so per-month calibration is the default.  A frozen
-policy, such as calibrating one month and scaling it by a factor for every
-month, is expressed by passing those amplitudes to
-:func:`evaluate_native_b_amplitudes` with ``allow_broadcast=True``.  Covariances
-built from calibrated amplitudes record their slice, and
-:func:`require_calibrated_slice` refuses a mismatched slice in the same way.
+calibrated independently, so per-month calibration is the default.  Amplitudes
+record the slice they were calibrated for, as a dimension or as a scalar
+coordinate named in ``slice_coords``, and :func:`evaluate_native_b_amplitudes`
+refuses to apply them to another slice unless ``allow_broadcast=True`` (for
+example to evaluate one month's amplitudes, scaled by a factor, on every
+month).  Other scalar coordinates of the flux, such as an inlet height, are
+not calibration provenance.
+
+Inputs are loaded into memory once at entry, so a Dask-backed flux is
+computed once rather than once per kernel application.
 
 Native amplitudes calibrated here define ``B`` before any coherent reduction.
 A retained-prior recalibration applied afterwards to the same sources would
@@ -70,19 +83,15 @@ import xarray as xr
 import scipy.optimize
 
 from openghg_inversions.native_covariance import SeparableExponentialCovariance
-from openghg_inversions.source_covariance import IndependentSourceCovariance
 
 __all__ = [
-    "CalibratedSourceCovariance",
     "NativeBAmplitudeCalibration",
     "calibrate_native_b_amplitudes",
-    "calibrated_source_covariance",
-    "calibrated_source_covariances",
     "evaluate_native_b_amplitudes",
-    "require_calibrated_slice",
 ]
 
-AmplitudeStatistic = Literal["geometric-mean", "median"]
+AmplitudeStatistic = Literal["minimax", "geometric-mean", "median"]
+AMPLITUDE_STATISTICS = ("minimax", "geometric-mean", "median")
 
 STATUS_MET = "met"
 STATUS_UNMET = "unmet"
@@ -100,25 +109,6 @@ CLASS_AMPLITUDE_FLOOR = 1.0e-6
 # driven towards zero by the targets and is reported as ``at_bound``.  It is
 # well above the floor because the bounded solver stops short of the bound.
 CLASS_AT_BOUND_FRACTION = 1.0e-3
-
-
-@dataclass(frozen=True)
-class CalibratedSourceCovariance:
-    """Native source covariance together with the slice it was calibrated for.
-
-    Attributes:
-        covariance: Independent per-source native covariance.
-        calibrated_slice: Slice labels, such as ``{"time": month}``, of the
-            amplitudes used to build ``covariance``.  Empty when the
-            amplitudes carried no slice label.
-
-    Consumers must call :func:`require_calibrated_slice` with the slice they
-    are about to model, so that one month's covariance is not silently used for
-    another.
-    """
-
-    covariance: IndependentSourceCovariance
-    calibrated_slice: Mapping[str, object]
 
 
 @dataclass(frozen=True)
@@ -172,7 +162,7 @@ def calibrate_native_b_amplitudes(
     longitude_correlation_length: float | None = None,
     class_labels: xr.DataArray | None = None,
     per_class: bool = False,
-    statistic: AmplitudeStatistic = "geometric-mean",
+    statistic: AmplitudeStatistic,
     cancellation_floor: float = 0.1,
     target_rtol: float = 0.05,
     strict: bool = False,
@@ -181,6 +171,7 @@ def calibrate_native_b_amplitudes(
     latitude_dim: str = "lat",
     longitude_dim: str = "lon",
     class_dim: str = "class",
+    slice_coords: Sequence[str] = ("time",),
 ) -> NativeBAmplitudeCalibration:
     """Calibrate native ``B`` amplitudes so functional SDs match targets.
 
@@ -191,17 +182,18 @@ def calibrate_native_b_amplitudes(
     docstring.  Functionals with no weighted flux or zero unit variance cannot
     carry a target.
 
-    The default geometric mean is the least-squares fit in log SD, so a source
-    whose targets disagree is over-dispersed symmetrically in log space.  The
-    median statistic gives parity with the median rules used elsewhere and is
-    less sensitive to one outlying region.  Neither can meet inconsistent
-    targets: such targets are reported ``unmet``.
+    With several targets per source the statistic decides which regions miss
+    their targets (see the module docstring): ``"minimax"`` bounds the worst
+    region, ``"geometric-mean"`` is the least-squares fit in log SD and
+    ``"median"`` ignores how far outlying regions are.  None can meet
+    inconsistent targets: such targets are reported ``unmet``.
 
     Args:
         flux: Native flux with the source and native grid dimensions.  Any
             other dimension (for example ``time``) is a slice dimension and is
-            calibrated independently.  Scalar coordinates, such as the
-            ``time`` left by ``flux.isel(time=0)``, label the calibrated slice.
+            calibrated independently.  Scalar coordinates named in
+            ``slice_coords``, such as the ``time`` left by
+            ``flux.isel(time=0)``, label the calibrated slice.
         functional_weights: Functional weights, such as region masks times
             cell area, with the functional and native grid dimensions.  An
             optional source dimension gives per-source weights.
@@ -219,8 +211,10 @@ def calibrate_native_b_amplitudes(
             dimension.  Cells in different classes are uncorrelated.
         per_class: Calibrate one amplitude per source and class.  Only the
             geometric-mean statistic applies.
-        statistic: ``"geometric-mean"`` or ``"median"`` for one amplitude per
-            source.
+        statistic: ``"minimax"``, ``"geometric-mean"`` or ``"median"``,
+            combining several targets into one amplitude per source.  It is
+            required because it changes the prior whenever a source has more
+            than one target.
         cancellation_floor: Fraction of the absolute weighted total below
             which a signed total is treated as cancelling.
         target_rtol: Relative tolerance on achieved over target SD.  It
@@ -234,6 +228,9 @@ def calibrate_native_b_amplitudes(
         latitude_dim: Latitude dimension name (degrees).
         longitude_dim: Longitude dimension name (degrees).
         class_dim: Name of the class dimension of per-class amplitudes.
+        slice_coords: Names of scalar flux coordinates, such as the ``time``
+            left by ``flux.isel(time=0)``, that label the calibrated slice.
+            Other scalar coordinates are ignored.
 
     Returns:
         Amplitudes, slice provenance and achieved-versus-target diagnostics.
@@ -248,8 +245,8 @@ def calibrate_native_b_amplitudes(
         raise ValueError("Supply exactly one of target_relative_sd and target_sd")
     if per_class and class_labels is None:
         raise ValueError("per_class=True requires class_labels")
-    if statistic not in ("geometric-mean", "median"):
-        raise ValueError("statistic must be 'geometric-mean' or 'median'")
+    if statistic not in AMPLITUDE_STATISTICS:
+        raise ValueError(f"statistic must be one of {AMPLITUDE_STATISTICS}")
     if per_class and statistic != "geometric-mean":
         raise ValueError("per_class=True supports only statistic='geometric-mean'")
     _check_tolerances(cancellation_floor, target_rtol)
@@ -270,7 +267,7 @@ def calibrate_native_b_amplitudes(
     totals = components["native_signed_total"]
     unit_variance = components["unit_class_variance"]
     slice_dims = [str(dim) for dim in totals.dims if dim not in (source_dim, functional_dim)]
-    scalar_slices = _scalar_coords(flux, exclude=(functional_dim, class_dim))
+    scalar_slices = _scalar_coords(flux, include=slice_coords)
     class_values = unit_variance[class_dim].values
     amplitude_dims = [source_dim, *slice_dims] + ([class_dim] if per_class else [])
     amplitudes = xr.DataArray(
@@ -300,9 +297,16 @@ def calibrate_native_b_amplitudes(
         else:
             ratio = np.sqrt(variance[usable].sum(axis=1)) / target[usable]
             if statistic == "median":
+                # Median of the ratios themselves (not their logs), as in the
+                # prototype rule; the two differ only for an even count.
                 amplitudes[index] = float(1.0 / np.median(ratio))
             else:
-                amplitudes[index] = float(np.exp(-np.mean(np.log(ratio))))
+                log_ratio = np.log(ratio)
+                if statistic == "minimax":
+                    centre = 0.5 * (log_ratio.max() + log_ratio.min())
+                else:
+                    centre = np.mean(log_ratio)
+                amplitudes[index] = float(np.exp(-centre))
 
     diagnostics = _diagnostics(
         components,
@@ -350,15 +354,16 @@ def evaluate_native_b_amplitudes(
     latitude_dim: str = "lat",
     longitude_dim: str = "lon",
     class_dim: str = "class",
+    slice_coords: Sequence[str] = ("time",),
 ) -> xr.Dataset:
     """Report the functional SDs implied by supplied native amplitudes.
 
-    This is the diagnostic half of :func:`calibrate_native_b_amplitudes` and
-    expresses frozen policies.  For example, calibrating January and scaling
-    it by 1.7 for every month is::
+    This is the diagnostic half of :func:`calibrate_native_b_amplitudes`.  It
+    also shows what a frozen policy implies, for example one month's
+    amplitudes, scaled by a factor, applied to every month::
 
         january = calibrate_native_b_amplitudes(flux.sel(time=["2021-01"]), ...)
-        frozen = january.amplitudes.isel(time=0) * 1.7
+        frozen = january.amplitudes.isel(time=0) * factor
         evaluate_native_b_amplitudes(flux, weights, frozen, allow_broadcast=True, ...)
 
     Amplitudes calibrated for one slice must not silently stand in for
@@ -390,6 +395,9 @@ def evaluate_native_b_amplitudes(
         latitude_dim: Latitude dimension name.
         longitude_dim: Longitude dimension name.
         class_dim: Class dimension name of per-class amplitudes.
+        slice_coords: As in :func:`calibrate_native_b_amplitudes`; scalar
+            coordinates of ``flux`` or ``amplitudes`` not named here are not
+            compared.
 
     Returns:
         Diagnostics dataset with the layout described in
@@ -426,7 +434,9 @@ def evaluate_native_b_amplitudes(
     if class_dim in amplitudes.dims and class_labels is None:
         raise ValueError("per-class amplitudes require class_labels")
     slice_dims = [dim for dim in in_use.dims if dim not in (source_dim, class_dim)]
-    flux_labels = {str(name): coord.values[()] for name, coord in flux.coords.items() if coord.ndim == 0}
+    flux_labels = {
+        name: coord.values[()] for name, coord in _scalar_coords(flux, include=slice_coords).items()
+    }
     amplitudes = _checked_slice_provenance(
         amplitudes,
         in_use,
@@ -434,6 +444,7 @@ def evaluate_native_b_amplitudes(
         flux_labels,
         source_dim=source_dim,
         class_dim=class_dim,
+        slice_coords=slice_coords,
         allow_broadcast=allow_broadcast,
     )
     # A per-source amplitude broadcast over classes gives the same SD, so one
@@ -451,177 +462,6 @@ def evaluate_native_b_amplitudes(
         functional_dim=functional_dim,
         class_dim=class_dim,
     )
-
-
-def calibrated_source_covariance(
-    amplitudes: xr.DataArray,
-    *,
-    latitude: xr.DataArray,
-    longitude: xr.DataArray,
-    correlation_length: float,
-    latitude_correlation_length: float | None = None,
-    longitude_correlation_length: float | None = None,
-    class_labels: xr.DataArray | Mapping[str, xr.DataArray] | None = None,
-    source_dim: str = "source",
-) -> CalibratedSourceCovariance:
-    """Build the independent per-source native covariance for one slice.
-
-    This is the hand-off from calibration to native preparation: each source
-    gets a :class:`SeparableExponentialCovariance` with its calibrated
-    ``sigma`` and the same kernel and class blocking used to calibrate it.
-    The scalar slice labels of ``amplitudes`` (for example the ``time`` left
-    by ``calibration.amplitudes.isel(time=0)``) are recorded, and consumers
-    such as native preparation must check them with
-    :func:`require_calibrated_slice`.  Use
-    :func:`calibrated_source_covariances` for per-month amplitudes.
-
-    Args:
-        amplitudes: One positive amplitude per source; select a slice first.
-            Per-class amplitudes are not representable by
-            :class:`SeparableExponentialCovariance` and are rejected.
-        latitude: Native latitude coordinate in degrees.
-        longitude: Native longitude coordinate in degrees.
-        correlation_length: Correlation length ``L`` in degrees.
-        latitude_correlation_length: Optional latitude-specific length.
-        longitude_correlation_length: Optional longitude-specific length.
-        class_labels: Optional class labels shared by every source, labels
-            with a source dimension, or a source-to-labels mapping.
-        source_dim: Source dimension of ``amplitudes``; also used as the
-            native source dimension of the returned covariance.
-
-    Returns:
-        Block-diagonal native covariance over sources in amplitude order,
-        with the slice labels it was calibrated for.
-
-    Raises:
-        ValueError: If ``amplitudes`` has any dimension besides the source.
-    """
-    if amplitudes.dims != (source_dim,):
-        raise ValueError(
-            f"amplitudes must have only the {source_dim!r} dimension; use "
-            "calibrated_source_covariances for slices, and note per-class amplitudes are not supported"
-        )
-    blocks = {}
-    for source in amplitudes[source_dim].values:
-        labels: xr.DataArray | None
-        if isinstance(class_labels, xr.DataArray) and source_dim in class_labels.dims:
-            labels = class_labels.sel({source_dim: source}, drop=True)
-        elif isinstance(class_labels, Mapping):
-            labels = class_labels[str(source)]
-        else:
-            labels = class_labels
-        blocks[str(source)] = SeparableExponentialCovariance(
-            latitude=latitude,
-            longitude=longitude,
-            sigma=float(amplitudes.sel({source_dim: source})),
-            correlation_length=correlation_length,
-            latitude_correlation_length=latitude_correlation_length,
-            longitude_correlation_length=longitude_correlation_length,
-            class_labels=labels,
-        )
-    calibrated_slice = {
-        str(name): coord.values[()]
-        for name, coord in amplitudes.coords.items()
-        if coord.ndim == 0 and name != source_dim
-    }
-    return CalibratedSourceCovariance(
-        covariance=IndependentSourceCovariance(blocks, source_dim=source_dim),
-        calibrated_slice=calibrated_slice,
-    )
-
-
-def calibrated_source_covariances(
-    amplitudes: xr.DataArray,
-    *,
-    slice_dim: str,
-    latitude: xr.DataArray,
-    longitude: xr.DataArray,
-    correlation_length: float,
-    latitude_correlation_length: float | None = None,
-    longitude_correlation_length: float | None = None,
-    class_labels: xr.DataArray | Mapping[str, xr.DataArray] | None = None,
-    source_dim: str = "source",
-) -> dict[Hashable, CalibratedSourceCovariance]:
-    """Build one independent per-source native covariance per slice.
-
-    Args:
-        amplitudes: Amplitudes over exactly the source and ``slice_dim``
-            dimensions, for example ``calibration.amplitudes`` from a
-            per-month calibration.
-        slice_dim: Slice dimension, for example ``"time"``.
-        latitude: Native latitude coordinate in degrees.
-        longitude: Native longitude coordinate in degrees.
-        correlation_length: Correlation length ``L`` in degrees.
-        latitude_correlation_length: Optional latitude-specific length.
-        longitude_correlation_length: Optional longitude-specific length.
-        class_labels: As in :func:`calibrated_source_covariance`.
-        source_dim: Source dimension name.
-
-    Returns:
-        Mapping from each ``slice_dim`` label to its covariance, in order,
-        each recording its slice label.
-
-    Raises:
-        ValueError: If ``amplitudes`` has other dimensions.
-    """
-    if set(amplitudes.dims) != {source_dim, slice_dim}:
-        raise ValueError(f"amplitudes must have exactly the {source_dim!r} and {slice_dim!r} dimensions")
-    return {
-        label: calibrated_source_covariance(
-            amplitudes.sel({slice_dim: label}),
-            latitude=latitude,
-            longitude=longitude,
-            correlation_length=correlation_length,
-            latitude_correlation_length=latitude_correlation_length,
-            longitude_correlation_length=longitude_correlation_length,
-            class_labels=class_labels,
-            source_dim=source_dim,
-        )
-        for label in amplitudes[slice_dim].values
-    }
-
-
-def require_calibrated_slice(
-    calibrated: CalibratedSourceCovariance,
-    slice_labels: Mapping[str, object],
-    *,
-    allow_broadcast: bool = False,
-) -> IndependentSourceCovariance:
-    """Return the covariance only if it was calibrated for ``slice_labels``.
-
-    Native preparation (#1047) must call this with the slice it is about to
-    model, for example ``{"time": month}``.
-
-    Args:
-        calibrated: Covariance and its recorded calibration slice.
-        slice_labels: Labels of the slice being modelled; at least one.
-        allow_broadcast: Accept a covariance calibrated for another or an
-            unrecorded slice, for an explicit frozen-slice policy.
-
-    Returns:
-        The checked covariance.
-
-    Raises:
-        ValueError: If no slice labels are given, or a label is unrecorded or
-            differs and ``allow_broadcast`` is false.
-    """
-    if not slice_labels:
-        raise ValueError("slice_labels must name the slice being modelled")
-    for name, label in slice_labels.items():
-        recorded = calibrated.calibrated_slice.get(name)
-        if allow_broadcast:
-            continue
-        if name not in calibrated.calibrated_slice:
-            raise ValueError(
-                f"covariance has no recorded {name!r} calibration slice; build it from amplitudes "
-                "that keep their slice label, or pass allow_broadcast=True for a frozen policy"
-            )
-        if not _same_label(recorded, label):
-            raise ValueError(
-                f"covariance was calibrated for {name}={recorded} but is used for {name}={label}; "
-                "pass allow_broadcast=True for a frozen policy"
-            )
-    return calibrated.covariance
 
 
 def _same_label(first: object, second: object) -> bool:
@@ -700,8 +540,12 @@ def _unit_components(
     extra = set(functional_weights.dims) - set(flux.dims) - {functional_dim}
     if extra:
         raise ValueError(f"functional_weights has unexpected dimensions {sorted(map(str, extra))}")
-    flux = flux.astype(float)
-    functional_weights = functional_weights.astype(float)
+    # Load once: every class and slice applies the kernel to these arrays,
+    # and a lazy graph would be recomputed for each application.
+    flux = flux.astype(float).compute()
+    functional_weights = functional_weights.astype(float).compute()
+    if class_labels is not None:
+        class_labels = class_labels.compute()
     try:
         flux, functional_weights = xr.align(flux, functional_weights, join="exact")
     except ValueError as error:
@@ -784,12 +628,17 @@ def _slice_indices(array: xr.DataArray, dims: Sequence[Hashable]) -> list[dict[H
     ]
 
 
-def _scalar_coords(array: xr.DataArray, *, exclude: Sequence[Hashable] = ()) -> dict[str, xr.Variable]:
-    """Return the scalar coordinates of ``array``, such as a selected ``time``."""
+def _scalar_coords(
+    array: xr.DataArray, *, include: Sequence[Hashable] | None = None
+) -> dict[str, xr.Variable]:
+    """Return the scalar coordinates of ``array``, such as a selected ``time``.
+
+    With ``include``, only scalar coordinates with those names are returned.
+    """
     return {
         str(name): coord.variable
         for name, coord in array.coords.items()
-        if coord.ndim == 0 and name not in exclude
+        if coord.ndim == 0 and (include is None or name in include)
     }
 
 
@@ -866,6 +715,7 @@ def _checked_slice_provenance(
     *,
     source_dim: str,
     class_dim: str,
+    slice_coords: Sequence[str],
     allow_broadcast: bool,
 ) -> xr.DataArray:
     """Refuse to apply one slice's amplitudes to other slices unless allowed.
@@ -878,6 +728,7 @@ def _checked_slice_provenance(
         flux_labels: Scalar coordinates of the flux.
         source_dim: Source dimension name.
         class_dim: Class dimension name.
+        slice_coords: Scalar coordinate names that record a slice.
         allow_broadcast: Permit broadcasting across slices.
 
     Returns:
@@ -885,7 +736,9 @@ def _checked_slice_provenance(
         scalar coordinates.
     """
     amplitude_slices = [dim for dim in amplitudes.dims if dim not in (source_dim, class_dim)]
-    recorded = {str(name): coord.values[()] for name, coord in amplitudes.coords.items() if coord.ndim == 0}
+    recorded = {
+        name: coord.values[()] for name, coord in _scalar_coords(amplitudes, include=slice_coords).items()
+    }
 
     def refuse(origin: str, used: str) -> None:
         if not allow_broadcast:
@@ -997,7 +850,7 @@ def _diagnostics(
     achieved = achieved.transpose(*totals.dims)
     used = targets.notnull() & (unit_sd > 0.0)
     ratio = (achieved / targets).where(used)
-    log_ratio = xr.apply_ufunc(np.log, ratio)
+    log_ratio = xr.apply_ufunc(np.log, ratio, dask="allowed")
     within = abs(log_ratio) <= np.log1p(target_rtol)
     if class_at_bound is None:
         touches_bound = xr.zeros_like(used)

@@ -353,12 +353,26 @@ formed. Relative targets refer to the cancellation-stabilized scale
 (``cancellation_floor``, 0.1 by default), so a mixed-sign total that nearly
 cancels is flagged ``cancellation`` rather than given a near-zero SD target.
 
-One amplitude per source uses either the least-squares fit in log SD, the
-closed form :math:`\log a_s = \operatorname{mean}_r \log(t_{sr} /
-\operatorname{SD}^{\mathrm{unit}}_{sr})` (``statistic="geometric-mean"``, the
-default), or ``statistic="median"``, which makes the median achieved-to-target
-ratio one and matches the median rules of ``calibrate_basis_prior_stdev`` and
-the verification-games prototype. Both are exact for one target. Per-class
+With one target per source every statistic gives the same, exact amplitude.
+With several targets (for example several countries) one amplitude cannot meet
+them all, and ``statistic`` (required, with no default) decides how the misses
+:math:`\rho_{sr} = \log(\operatorname{SD}_{sr} / t_{sr})` are shared:
+
+``"minimax"``
+   Makes the largest and smallest :math:`\rho` equal and opposite, which
+   minimises the worst region's miss. It is the most sensitive to an outlying
+   region, so no region is left far from its target, at the cost of the
+   typical region.
+``"geometric-mean"``
+   Makes the mean :math:`\rho` zero, the least-squares fit in log SD. An
+   outlying region pulls the amplitude part of the way towards itself.
+``"median"``
+   Makes the median ratio one, matching the median rules of
+   ``calibrate_basis_prior_stdev`` and the verification-games prototype. It
+   ignores how far outlying regions are, so one region can stay far off.
+
+Check ``log_sd_residual`` in the diagnostics whichever statistic is used.
+Per-class
 amplitudes use a bounded least-squares fit and require the targets to identify
 every class. Each target is reported ``met`` or ``unmet`` against
 ``target_rtol``, or ``at_bound`` when it depends on a class that the targets
@@ -368,20 +382,22 @@ residuals (``fit_status``); ``strict=True`` raises when a fit is ``unmet`` or
 ``at_bound``.
 
 Every combination of the flux's other dimensions, such as ``time``, is
-calibrated independently, so per-month calibration is the default, and
-``calibrated_source_covariances`` builds one
-:class:`~openghg_inversions.source_covariance.IndependentSourceCovariance` per
-month (``calibrated_source_covariance`` builds one for a single slice). Each
-covariance records the slice it was calibrated for, and native preparation must
-obtain it through ``require_calibrated_slice(calibrated, {"time": month})``,
-which refuses another month. A frozen policy, such as the verification-games
-production setting of a January-only calibration scaled by 1.7 for every month,
-is expressed by passing ``allow_broadcast=True`` to that check or to
-``evaluate_native_b_amplitudes``; without it, applying one slice's amplitudes
-to another slice, to several slices, or to a flux without the slice label is
-refused. The amplitudes depend on :math:`L`: with a fixed target, a
-longer correlation raises the unit SD of a same-signed total and lowers the
-amplitude.
+calibrated independently, so per-month calibration is the default. The
+amplitudes record the slice they were calibrated for, as a dimension or as a
+scalar coordinate named in ``slice_coords`` (``("time",)`` by default; other
+scalar coordinates, such as an inlet height, are ignored), and
+``evaluate_native_b_amplitudes`` refuses to apply them to another slice, to
+several slices, or to a flux without the slice label unless
+``allow_broadcast=True``. That opt-in lets you check a frozen policy, such as
+one month's amplitudes scaled by a factor for every month. The amplitudes
+depend on :math:`L`: with a fixed target, a longer correlation raises the unit
+SD of a same-signed total and lowers the amplitude, so build :math:`B` with the
+same kernel parameters that were used to calibrate it. Inputs are loaded into
+memory once, so a Dask-backed flux is computed once.
+
+To use the amplitudes, pass each source's value as ``sigma`` to
+:class:`~openghg_inversions.native_covariance.SeparableExponentialCovariance`
+with the same correlation lengths and class labels.
 
 This is the native counterpart of
 ``basis.prior_uncertainty.calibrate_basis_prior_stdev``, which calibrates
@@ -437,11 +453,15 @@ strategy.
    * - Native ``B`` amplitude calibration to regional targets
        (``direct-europe-sector`` mode of
        ``calibrate_regional_land_b_amplitudes``)
-     - Faithful port for per-source targets
-     - ``calibrate_native_b_amplitudes`` with one target per source reproduces
-       the prototype amplitudes. Its net-biosphere and net-land targets with a
-       GPP/TER cross-correlation, and the robust regularised fit, are not
-       ported because OGI sources are independent.
+     - Partial port: single-source targets only
+     - With one same-signed target per source (such as the inner-European FF,
+       GPP or TER total) ``calibrate_native_b_amplitudes`` reproduces the
+       prototype amplitudes. The prototype's cancellation floor applies to
+       cross-source net-biosphere and net-land totals, which are not ported
+       because OGI sources are independent; here ``cancellation_floor`` applies
+       within one source's total (for example mixed-sign ocean flux) and has no
+       prototype counterpart. The robust regularised fit of the
+       ``stabilized-regional`` mode is not ported either.
    * - Cross-source covariance, arbitrary reporting functionals :math:`Q`,
        :math:`B_\perp` products, coherent likelihood reduction, reconstruction,
        and covariance approximation
