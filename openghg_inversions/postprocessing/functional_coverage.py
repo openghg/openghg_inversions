@@ -3,8 +3,10 @@
 :func:`functional_coverage` is a per-run building block for synthetic (OSSE)
 inversions, where the true value of each reported functional is known. It checks
 that the reported posterior spread is calibrated: that the z-scores have unit
-RMS and that the central intervals contain the truth about as often as their
-nominal probability says.
+RMS, that the probability integral transform (PIT) values are uniform, and that
+the central intervals contain the truth about as often as their nominal
+probability says. The user guide page :doc:`/usage/posterior_calibration_checks`
+explains what each score means and how to read it.
 
 Grouped functionals, such as a country group or a sum over sectors, are formed
 by summing **joint draws** before any statistic is calculated. Means and SDs
@@ -17,9 +19,13 @@ Three things are flagged because they are known to make a score misleading:
   fraction of the prior SD. A tiny country with a near-zero SD gives an
   enormous z-score for a negligible absolute error.
 * ``retained_only``: the draws only carry the uncertainty of the retained
-  states, so the SD leaves out the unresolved part. The scope is read from the
-  ``uncertainty_scope`` attribute of ``draws`` (or an ``uncertainty_scope``
-  coordinate on the functional dimension).
+  states, so the SD leaves out the unresolved native variance. The scope is
+  read from the ``uncertainty_scope`` attribute of ``draws`` or from an
+  ``uncertainty_scope`` coordinate (scalar, or along non-sample dimensions).
+  ``"retained_state_conditional"``, the scope of current CO2 country products
+  built without unresolved conditioning, is retained-only, so for those
+  products every functional is flagged and the unflagged ``rms_z`` is NaN by
+  design.
 * A non-finite z-score, for example from a zero SD or a missing truth.
 
 The function is eager and read-only: inputs are borrowed and never modified,
@@ -35,10 +41,17 @@ import numpy as np
 import xarray as xr
 from scipy.stats import norm
 
+from openghg_inversions.basis.affine_flux_map import RETAINED_STATE_CONDITIONAL
+
 __all__ = ["RETAINED_ONLY_SCOPES", "functional_coverage", "wilson_interval"]
 
-#: ``uncertainty_scope`` values that mark draws as missing the unresolved variance.
-RETAINED_ONLY_SCOPES = ("retained_only", "retained_state_conditional")
+#: ``uncertainty_scope`` values that mark draws as missing the unresolved native
+#: variance. ``"retained_state_conditional"`` is the scope written by the CO2
+#: affine flux map and by ``co2_country_flux_outputs`` without ``unresolved``;
+#: ``"complete_native"`` (with ``unresolved``) and any other value count as complete.
+RETAINED_ONLY_SCOPES: tuple[str, ...] = (RETAINED_STATE_CONDITIONAL,)
+
+_SCOPE = "uncertainty_scope"
 
 
 def wilson_interval(successes: xr.DataArray, trials: xr.DataArray, confidence: float = 0.95) -> xr.Dataset:
@@ -101,58 +114,91 @@ def _group_sums(draws: xr.DataArray, dim: Hashable, groups: Mapping[str, Sequenc
     return xr.concat(pieces, dim=dim)
 
 
-def _retained_only(
+def _missing_scope_message() -> str:
+    return (
+        "draws declare no uncertainty_scope, so retained-only uncertainty cannot be detected. "
+        "Declare it with draws.assign_attrs(uncertainty_scope=...) or "
+        "draws.assign_coords(uncertainty_scope=...), using 'retained_state_conditional' for draws of "
+        "retained states only and, for example, 'complete_native' for draws that include the unresolved "
+        "native variance. xarray arithmetic drops attributes unless keep_attrs is set, so attach the "
+        "scope after forming the draws. Pass require_scope=False to score undeclared draws as complete."
+    )
+
+
+def _scope_flags(
     draws: xr.DataArray,
     dim: Hashable,
+    sum_dims: Sequence[Hashable],
+    sample_dims: Sequence[Hashable],
     groups: Mapping[str, Sequence[Hashable]] | None,
     scopes: Sequence[str],
     require_scope: bool,
 ) -> xr.DataArray:
     """Flag functionals whose uncertainty scope is retained-state only.
 
-    A group is flagged if any member is, because the group SD then also leaves
-    out unresolved variance. A missing scope warns, or raises if required.
+    The scope comes from an ``uncertainty_scope`` coordinate (scalar or along
+    non-sample dimensions) or from ``draws.attrs``. A sum or group is flagged
+    if any member is, because its SD then also leaves out unresolved
+    variance. A missing scope raises, or warns if not required.
     """
-    per_functional = "uncertainty_scope" in draws.coords and dim in draws["uncertainty_scope"].dims
-    if not per_functional and "uncertainty_scope" not in draws.attrs:
-        message = (
-            "draws declare no uncertainty_scope (attribute or coordinate), so retained-only "
-            "uncertainty cannot be detected and the functionals are scored as complete."
-        )
-        if require_scope:
-            raise ValueError(message)
-        warnings.warn(message, UserWarning, stacklevel=3)
-    if per_functional:
+    scopes = list(scopes)
+    attr = draws.attrs.get(_SCOPE)
+    if _SCOPE in draws.coords:
+        scope = draws.coords[_SCOPE]
+        varying = [d for d in scope.dims if d in sample_dims]
+        if varying:
+            raise ValueError(
+                f"The uncertainty_scope coordinate must not vary along sample dimensions {varying}."
+            )
+        if attr is not None and set(np.unique(scope.values).tolist()) != {attr}:
+            raise ValueError(
+                f"draws declare uncertainty_scope {attr!r} as an attribute and "
+                f"{sorted(set(np.unique(scope.values).tolist()))} as a coordinate; remove one."
+            )
         flags = xr.DataArray(
-            np.isin(draws["uncertainty_scope"].values, list(scopes)),
-            dims=(dim,),
-            coords={dim: draws[dim].values},
+            np.isin(scope.values, scopes),
+            dims=scope.dims,
+            coords={d: draws.indexes[d] for d in scope.dims if d in draws.indexes},
         )
+    elif attr is not None:
+        flags = xr.DataArray(attr in scopes)
     else:
-        flags = xr.DataArray(
-            np.full(draws.sizes[dim], draws.attrs.get("uncertainty_scope") in scopes),
-            dims=(dim,),
-            coords={dim: draws[dim].values},
+        if require_scope:
+            raise ValueError(_missing_scope_message())
+        warnings.warn(
+            "draws declare no uncertainty_scope (attribute or coordinate), so retained-only uncertainty "
+            "cannot be detected and the functionals are scored as complete.",
+            UserWarning,
+            stacklevel=3,
         )
-    if groups is None:
+        flags = xr.DataArray(False)
+    flags = flags.any([d for d in sum_dims if d in flags.dims])
+    if groups is None or dim not in flags.dims:
         return flags
     return xr.DataArray(
-        [bool(flags.sel({dim: list(members)}).any()) for members in groups.values()],
-        dims=(dim,),
-        coords={dim: list(groups)},
+        np.stack([flags.sel({dim: list(members)}).any(dim).values for members in groups.values()], axis=0),
+        dims=(dim, *(d for d in flags.dims if d != dim)),
+        coords={dim: list(groups)}
+        | {d: flags.indexes[d] for d in flags.dims if d != dim and d in flags.indexes},
     )
 
 
-def _align_truth(truth: xr.DataArray, draws: xr.DataArray, sample_dims: Sequence[Hashable]) -> xr.DataArray:
+def _align_truth(
+    truth: xr.DataArray, draws: xr.DataArray, sample_dims: Sequence[Hashable], sum_dims: Sequence[Hashable]
+) -> xr.DataArray:
     """Reindex the truth to the draws' labels, raising on missing or extra labels.
 
     This runs before any summing so that a label missing from the truth cannot
-    be dropped silently by a sum.
+    be dropped silently by a sum. The truth may already be summed over any of
+    ``sum_dims``; those dimensions are then not checked.
     """
     expected = [dim for dim in draws.dims if dim not in sample_dims]
+    presummed = [dim for dim in expected if dim in sum_dims and dim not in truth.dims]
+    expected = [dim for dim in expected if dim not in presummed]
     if set(truth.dims) != set(expected):
         raise ValueError(
-            f"truth dimensions {truth.dims} must match the non-sample draw dimensions {tuple(expected)}."
+            f"truth dimensions {truth.dims} must match the non-sample draw dimensions {tuple(expected)}, "
+            f"optionally without dimensions in sum_dims {tuple(sum_dims)}."
         )
     labelled = {}
     for dim in expected:
@@ -227,15 +273,17 @@ def functional_coverage(
     functional_dim: Hashable = "country",
     sum_dims: Sequence[Hashable] = (),
     sample_dims: Sequence[Hashable] = ("chain", "draw"),
+    aggregate_by: Sequence[Hashable] = (),
     confidence: float = 0.95,
-    retained_only_scopes: Sequence[str] = RETAINED_ONLY_SCOPES,
-    require_scope: bool = False,
+    retained_only_scopes: str | Sequence[str] = RETAINED_ONLY_SCOPES,
+    require_scope: bool = True,
 ) -> xr.Dataset:
     """Score the calibration of posterior functionals against a known truth.
 
     Order of operations: sum over ``sum_dims`` per draw, sum each group's
     members per draw, then calculate every statistic from the resulting draws.
-    The truth is summed in the same way.
+    The truth is summed in the same way. See
+    :doc:`/usage/posterior_calibration_checks` for what the scores mean.
 
     The draws must be joint posterior draws of the functionals, for example
     country totals calculated from the posterior samples in the trace. Posterior
@@ -244,21 +292,27 @@ def functional_coverage(
 
     A NaN in any draw of a functional makes that functional unscorable: its
     statistics are NaN and it is flagged ``nan_draws``, on grouped and
-    ungrouped paths alike. Coverage Wilson intervals treat the functionals as
-    independent, which countries and especially overlapping groups (FRA within
-    EU within ALL) are not, so the intervals are optimistic; a warning is
-    raised for overlapping groups.
+    ungrouped paths alike.
+
+    The aggregates pool every functional over every remaining dimension: with
+    a ``time`` dimension, each country-month is one more trial. Coverage
+    Wilson intervals treat these trials as independent, which countries,
+    overlapping groups (FRA within EU within ALL) and successive times of one
+    inversion are not, so the intervals are optimistic; a warning is raised
+    for overlapping groups. Use ``aggregate_by`` to keep a dimension unpooled.
 
     Args:
         draws: Posterior draws of the functionals, with the ``sample_dims``
             present and ``functional_dim``; for example country totals, with a
-            ``sector`` dimension to sum over. Set ``attrs["uncertainty_scope"]``
-            (or an ``uncertainty_scope`` coordinate) to say whether they are
-            complete; see ``require_scope``.
-        truth: True values with the dimensions of ``draws`` apart from the
-            sample dimensions, in the same units. Dimensions in ``sum_dims``
-            are summed. Labels are checked against ``draws`` before summing and
-            reordered to match; missing or extra labels raise.
+            ``sector`` dimension to sum over. Declare whether they are complete
+            with ``attrs["uncertainty_scope"]`` or an ``uncertainty_scope``
+            coordinate (scalar, or along non-sample dimensions, so it may
+            differ by country or sector); see ``retained_only_scopes``.
+        truth: True values in the units of ``draws``, with the dimensions of
+            ``draws`` apart from the sample dimensions. Dimensions in
+            ``sum_dims`` may be present, and are then summed, or already
+            summed away. Labels are checked against ``draws`` before summing
+            and reordered to match; missing or extra labels raise.
         groups: Optional mapping from a group name to the members of
             ``functional_dim`` it sums, such as ``{"EU": ["FRA", "DEU"]}``.
             Only the named groups are scored. Groups may overlap, but then the
@@ -268,21 +322,24 @@ def functional_coverage(
         min_sd: Flag functionals whose posterior SD is below this absolute
             value, in the units of ``draws``.
         min_sd_fraction_of_prior: Flag functionals whose posterior SD is below
-            this fraction of the prior SD. Requires ``prior_draws``.
-        prior_draws: Prior draws of the same functionals as ``draws``; they are
-            summed and grouped in the same way.
+            this fraction of the prior SD. Requires ``prior_draws``, and every
+            scored functional must then have a finite prior SD.
+        prior_draws: Prior draws of the same functionals as ``draws``, with at
+            least two draws; they are summed and grouped in the same way.
         functional_dim: Dimension of the functionals, or of the members that
             ``groups`` combine.
         sum_dims: Dimensions, such as ``sector``, to sum per draw before
             grouping. Those absent from an input are ignored.
         sample_dims: Draw dimensions; those absent from ``draws`` are ignored.
+        aggregate_by: Dimensions of the result, such as ``time`` or
+            ``functional_dim`` itself, along which the aggregates are reported
+            separately instead of pooled.
         confidence: Probability content of the Wilson intervals on coverage.
         retained_only_scopes: ``uncertainty_scope`` values that count as
-            ``retained_only``. The scope is read from ``draws.attrs`` (all
-            functionals) or from an ``uncertainty_scope`` coordinate along
-            ``functional_dim`` (per functional).
-        require_scope: Raise if ``draws`` declare no ``uncertainty_scope``
-            instead of warning and scoring them as complete.
+            retained-only; a single string is one value. Any other declared
+            value counts as complete.
+        require_scope: Raise if ``draws`` declare no ``uncertainty_scope``.
+            If false, undeclared draws are scored as complete with a warning.
 
     Returns:
         Dataset with, per functional (on ``functional_dim`` and any other
@@ -290,24 +347,28 @@ def functional_coverage(
         ``z`` = ``(mean - truth) / sd``, ``pit`` (fraction of draws below the
         truth, counting ties as half), ``in_interval`` (on ``interval``),
         ``sd_below_floor``, ``retained_only``, ``nan_draws`` and ``excluded``,
-        true where the functional is flagged or has a non-finite ``z``. ``prior_sd`` is
-        included when ``prior_draws`` is given.
+        true where the functional is flagged or has a non-finite ``z``.
+        ``prior_sd`` is included when ``prior_draws`` is given.
 
         Aggregates for ``subset`` ``"all"`` (every functional with a finite
-        ``z``) and ``"unflagged"`` (also excluding ``excluded``): ``n``,
-        ``coverage``, ``coverage_lower`` and ``coverage_upper`` (Wilson, per
-        ``interval``) and ``rms_z``. Coverage and ``rms_z`` use the same
-        functionals within a subset. ``n_unscored`` counts the functionals
-        left out of ``"all"`` because ``z`` is not finite (zero SD, NaN draws
-        or missing truth). The Wilson confidence level is in ``attrs``.
+        ``z``) and ``"unflagged"`` (also excluding ``excluded``), pooled over
+        every dimension not in ``aggregate_by``: ``n``, ``coverage``,
+        ``coverage_lower`` and ``coverage_upper`` (Wilson, per ``interval``)
+        and ``rms_z``. Coverage and ``rms_z`` use the same functionals within
+        a subset. ``n_unscored`` counts the functionals left out of ``"all"``
+        because ``z`` is not finite (zero SD, NaN draws or missing truth). The
+        Wilson confidence level is in ``attrs``.
 
     Raises:
         ValueError: If the draws have no sample dimension or fewer than two
             draws, ``intervals`` or ``confidence`` are outside (0, 1),
-            ``min_sd_fraction_of_prior`` is given without ``prior_draws``, a
+            ``min_sd_fraction_of_prior`` is given without ``prior_draws``,
+            ``prior_draws`` have fewer than two draws or a scored functional
+            has a non-finite prior SD under ``min_sd_fraction_of_prior``, a
             group is empty or has unknown members, ``require_scope`` is true
-            and no scope is declared, or the truth does not
-            align with the draws.
+            and no scope is declared, the attribute and coordinate scopes
+            disagree, ``aggregate_by`` names an unknown dimension, or the
+            truth does not align with the draws.
     """
     if any(not 0.0 < probability < 1.0 for probability in intervals):
         raise ValueError(f"intervals must be in (0, 1); got {tuple(intervals)!r}.")
@@ -315,15 +376,23 @@ def functional_coverage(
         raise ValueError("min_sd_fraction_of_prior requires prior_draws.")
     if functional_dim not in draws.dims:
         raise ValueError(f"draws have no {functional_dim!r} dimension; got {draws.dims}.")
+    if isinstance(retained_only_scopes, str):
+        retained_only_scopes = (retained_only_scopes,)
     sdims = _sample_dims(draws, sample_dims)
     if np.prod([draws.sizes[dim] for dim in sdims]) < 2:
         raise ValueError("At least two draws are needed to estimate a posterior SD.")
+    result_dims = [dim for dim in draws.dims if dim not in sdims and dim not in sum_dims]
+    unknown = [dim for dim in aggregate_by if dim not in result_dims]
+    if unknown:
+        raise ValueError(f"aggregate_by dimensions {unknown} are not in the scored dimensions {result_dims}.")
 
-    truth = _align_truth(truth, draws, sdims)
+    truth = _align_truth(truth, draws, sdims, sum_dims)
     if groups is not None:
         _warn_if_overlapping(groups)
+    retained = _scope_flags(
+        draws, functional_dim, sum_dims, sdims, groups, retained_only_scopes, require_scope
+    )
     grouped = _prepare(draws, functional_dim, sum_dims, groups)
-    retained = _retained_only(draws, functional_dim, groups, retained_only_scopes, require_scope)
     truth = _prepare(truth, functional_dim, sum_dims, groups)
     grouped, truth = xr.align(grouped, truth.reset_coords(drop=True), join="exact")
     grouped = grouped.reset_coords(drop=True)
@@ -346,14 +415,18 @@ def functional_coverage(
     below_floor = xr.zeros_like(sd, dtype=bool)
     result = {"mean": mean, "sd": sd, "truth": truth, "z": z, "pit": pit}
     if prior_draws is not None:
-        prior = _prepare(prior_draws, functional_dim, sum_dims, groups).reset_coords(drop=True)
-        prior_dims = _sample_dims(prior_draws, sample_dims)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)
-            prior_sd = prior.where(~prior.isnull().any(prior_dims)).std(prior_dims, ddof=1)
+        prior_sd = _prior_sd(prior_draws, functional_dim, sum_dims, sample_dims, groups)
         prior_sd, sd = xr.align(prior_sd, sd, join="exact")
         result["prior_sd"] = prior_sd
         if min_sd_fraction_of_prior is not None:
+            # A NaN prior SD would make the comparison False and silently switch the floor off.
+            missing = ~np.isfinite(prior_sd) & np.isfinite(z)
+            if missing.any():
+                labels = np.unique(sd.where(missing, drop=True)[functional_dim].values).tolist()
+                raise ValueError(
+                    "min_sd_fraction_of_prior needs a finite prior SD for every scored functional, but the "
+                    f"prior draws give none (NaN prior draws) for {functional_dim!r} {labels}."
+                )
             below_floor = below_floor | (sd < min_sd_fraction_of_prior * prior_sd)
     if min_sd is not None:
         below_floor = below_floor | (sd < min_sd)
@@ -368,18 +441,36 @@ def functional_coverage(
         excluded=excluded,
     )
     dataset = xr.Dataset(result)
-    dataset = xr.merge([dataset, _aggregate(dataset, confidence)])
+    dataset = xr.merge([dataset, _aggregate(dataset, confidence, aggregate_by)])
     dataset.attrs.update(
         intervals=[float(probability) for probability in intervals],
         wilson_confidence=confidence,
         n_draws=int(n_draws),
+        aggregate_by=[str(dim) for dim in aggregate_by],
     )
     return dataset
 
 
-def _aggregate(scores: xr.Dataset, confidence: float) -> xr.Dataset:
+def _prior_sd(
+    prior_draws: xr.DataArray,
+    dim: Hashable,
+    sum_dims: Sequence[Hashable],
+    sample_dims: Sequence[Hashable],
+    groups: Mapping[str, Sequence[Hashable]] | None,
+) -> xr.DataArray:
+    """Prior SD of each functional, NaN where any of its prior draws is NaN."""
+    prior_dims = _sample_dims(prior_draws, sample_dims)
+    if np.prod([prior_draws.sizes[d] for d in prior_dims]) < 2:
+        raise ValueError("At least two prior draws are needed to estimate a prior SD.")
+    prior = _prepare(prior_draws, dim, sum_dims, groups).reset_coords(drop=True)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        return prior.where(~prior.isnull().any(prior_dims)).std(prior_dims, ddof=1)
+
+
+def _aggregate(scores: xr.Dataset, confidence: float, aggregate_by: Sequence[Hashable]) -> xr.Dataset:
     """Coverage with Wilson intervals and RMS z over all and unflagged functionals."""
-    dims = list(scores["sd"].dims)
+    dims = [dim for dim in scores["sd"].dims if dim not in aggregate_by]
     pieces = []
     scored = np.isfinite(scores["z"])
     for subset, keep in (("all", scored), ("unflagged", ~scores["excluded"])):
@@ -387,13 +478,16 @@ def _aggregate(scores: xr.Dataset, confidence: float) -> xr.Dataset:
         hits = (scores["in_interval"] & keep).sum(dims)
         wilson = wilson_interval(hits, trials, confidence)
         kept_z = scores["z"].where(keep)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # an empty subset has no RMS
+            rms_z = np.sqrt((kept_z**2).mean(dims))
         piece = xr.Dataset(
             {
                 "n": trials,
                 "coverage": wilson["proportion"],
                 "coverage_lower": wilson["lower"],
                 "coverage_upper": wilson["upper"],
-                "rms_z": np.sqrt((kept_z**2).mean(dims)),
+                "rms_z": rms_z,
             }
         )
         pieces.append(piece.expand_dims(subset=[subset]))
