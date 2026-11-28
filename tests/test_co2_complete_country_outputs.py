@@ -26,6 +26,7 @@ from openghg_inversions.postprocessing.co2_flux_outputs import (
     co2_country_flux_outputs,
     co2_flux_country_functionals,
 )
+from openghg_inversions.postprocessing.border_countries import co2_border_check
 from openghg_inversions.postprocessing.countries import Countries
 from openghg_inversions.postprocessing.unresolved_functionals import dense_solve
 from openghg_inversions.rhime.co2 import handoffs
@@ -792,3 +793,25 @@ def test_traces_without_the_activity_mask_are_rejected(tmp_path) -> None:
     del trace["constant_data"]
     with pytest.raises(ValueError, match="activity mask"):
         _staged(tmp_path, prepared, affine, trace)
+
+
+def test_border_leak_coordinate_labels_complete_country_rows_only() -> None:
+    """The basis-design leak is a row label; complete totals and their scope are unchanged."""
+    _, _, prepared, affine = _case()
+    bound = BoundCo2AffineFluxMap(affine, prepared.inv_inputs["alpha_prior_mean"])
+    trace = _fit_fixture(prepared, count=2)
+    countries = _countries()
+    conditioning = co2_unresolved_conditioning(trace, prepared, bound=bound, countries=countries)
+    labels = {source: xr.DataArray(PARTITION[source], dims=("lat", "lon"), coords=GRID) for source in SOURCES}
+    _, check = co2_border_check(bound, countries, labels)
+
+    plain = co2_country_flux_outputs(trace, bound, countries, unresolved=conditioning)
+    labelled = co2_country_flux_outputs(trace, bound, countries, unresolved=conditioning, border_check=check)
+
+    assert labelled.attrs["uncertainty_scope"] == "complete_native"
+    xr.testing.assert_identical(labelled.drop_vars("border_leak_fraction"), plain)
+    expected = [check.leak_fraction(str(country)) for country in labelled["country"].values]
+    np.testing.assert_allclose(labelled["border_leak_fraction"].values, expected)
+    # These bases cross country borders, so no country is a sum of whole regions.
+    assert check.qualifying == ()
+    assert (labelled["border_leak_fraction"] > 0).all()
