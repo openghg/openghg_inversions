@@ -41,7 +41,7 @@ def test_installed_unequal_axis_sequence_retains_joint_science(tmp_path, monkeyp
     prepared.save(source)
     params = tmp_path / "choices.json"
     params.write_text(json.dumps({
-        "format_version": 1, "recipe": "co2_o2", "prepared_inputs": {"path": str(source)},
+        "format_version": 1, "recipe": "co2_o2", "data": {"path": str(source)},
         "channels": CHANNELS,
         "sampling": {"draws": 6, "tune": 6, "chains": 2, "nuts_sampler": "pymc",
                      "random_seed": 19, "sample_prior_predictive": 3, "sample_posterior_predictive": True},
@@ -114,7 +114,7 @@ def test_sample_ignores_inactive_preparation_and_outputs(tmp_path, monkeypatch):
     main(["sample", "--model", "co2_o2", "--preparation-manifest", str(manifest),
           "--output-dir", str(tmp_path / "sample"), "--kwargs", json.dumps({
               "recipe": "co2_o2", "channels": CHANNELS, "sampling": {"draws": 7, "chains": 1},
-              "prepared_inputs": {"path": 42}, "outputs": {"output_path": 42},
+              "data": {"path": 42}, "outputs": {"output_path": 42},
           })])
     assert calls[0][0] == str(manifest)
     assert isinstance(calls[0][1], Co2O2ModelConfig)

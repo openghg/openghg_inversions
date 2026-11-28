@@ -431,7 +431,7 @@ def test_staged_prepare_protects_its_request_file(full_run_files, tmp_path, mode
     else:
         source = tmp_path / "linked.nc"
         synthetic_inputs().save(source)
-        params = {"format_version": 1, "recipe": "co2_o2", "prepared_inputs": {"path": str(source)},
+        params = {"format_version": 1, "recipe": "co2_o2", "data": {"path": str(source)},
                   "channels": {"co2": {"units": "ppm"}, "o2": {"units": "ppm"}}}
     destination = tmp_path / "prepare"
     destination.mkdir()

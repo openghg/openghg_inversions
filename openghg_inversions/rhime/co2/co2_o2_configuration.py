@@ -70,9 +70,14 @@ def load_co2_o2_params(
             raise ValueError("Linked CO2/O2 params file must contain one JSON object.")
     else:
         options = _table(params, "config")
+    if "prepared_inputs" in options or "prepared_inputs" in (overrides or {}):
+        raise ValueError(
+            "Unknown configuration option(s): config.prepared_inputs. Linked CO2/O2 configuration uses "
+            "[data], [data.acquisition.<channel>] and [data.preparation] as on the CO2 route."
+        )
     _validate_co2_o2_option_names(options, overrides or {})
     for name, value in (overrides or {}).items():
-        if name in {"prepared_inputs", "channels", "outer_flux", "likelihood", "sampling", "outputs"} and isinstance(value, Mapping):
+        if name in {"data", "channels", "outer_flux", "likelihood", "sampling", "outputs"} and isinstance(value, Mapping):
             previous = _table(options.get(name, {}), name)
             if name == "channels":
                 for channel, choices in value.items():
@@ -97,7 +102,7 @@ def load_co2_o2_params(
 def _validate_co2_o2_option_names(*requests: Mapping[str, object]) -> None:
     """Check request names while deferring scientific and inactive values."""
     allowed = {
-        "format_version", "recipe", "variant", "prepared_inputs", "channels", "outer_flux", "likelihood",
+        "format_version", "recipe", "variant", "data", "channels", "outer_flux", "likelihood",
         "sampling", "outputs",
     }
     from .co2_o2_outputs import Co2O2OutputOptions
@@ -110,17 +115,16 @@ def _validate_co2_o2_option_names(*requests: Mapping[str, object]) -> None:
     }
     _validate_section_option_names(requests, {
         "": frozenset(allowed),
-        "prepared_inputs": _LINKED_PREPARATION_OPTION_NAMES,
-        "prepared_inputs.acquisition": frozenset(LINKED_CHANNELS),
-        **{f"prepared_inputs.acquisition.{channel}": _ACQUISITION_OPTION_NAMES | {"flux_sources", "use_bc"}
-           for channel in LINKED_CHANNELS},
-        "prepared_inputs.observations": frozenset(LINKED_CHANNELS),
-        **{f"prepared_inputs.observations.{channel}": frozenset({"filters", "averaging_error"})
-           for channel in LINKED_CHANNELS},
-        "prepared_inputs.basis": _BASIS_OPTION_NAMES,
-        "prepared_inputs.bc_basis": frozenset(field.name for field in fields(BcBasisOptions)),
-        "prepared_inputs.native_prior": _NATIVE_PRIOR_OPTION_NAMES | _MULTISOURCE_NATIVE_PRIOR_OPTION_NAMES,
-        "prepared_inputs.native_prior.calibration": _NATIVE_CALIBRATION_OPTION_NAMES,
+        "data": _LINKED_DATA_OPTION_NAMES,
+        "data.acquisition": frozenset(LINKED_CHANNELS),
+        "data.preparation": _LINKED_PREPARATION_OPTION_NAMES,
+        **{f"data.{channel}": frozenset({"flux_sources"}) for channel in LINKED_CHANNELS},
+        **{f"data.acquisition.{channel}": _ACQUISITION_OPTION_NAMES for channel in LINKED_CHANNELS},
+        **{f"data.preparation.{channel}": _LINKED_CHANNEL_PREPARATION_OPTION_NAMES for channel in LINKED_CHANNELS},
+        "data.preparation.basis": _BASIS_OPTION_NAMES,
+        "data.preparation.bc_basis": frozenset(field.name for field in fields(BcBasisOptions)),
+        "data.preparation.native_prior": _NATIVE_PRIOR_OPTION_NAMES | _MULTISOURCE_NATIVE_PRIOR_OPTION_NAMES,
+        "data.preparation.native_prior.calibration": _NATIVE_CALIBRATION_OPTION_NAMES,
         "outer_flux": _MODEL_SECTION_OPTION_NAMES["outer_flux"],
         "channels": frozenset({"co2", "o2"}),
         **{f"channels.{channel}" + (f".{path}" if path else ""): names
@@ -140,14 +144,17 @@ def _validate_co2_o2_option_names(*requests: Mapping[str, object]) -> None:
 LINKED_CHANNELS = ("co2", "o2")
 """Tracer channels of the linked recipe, in observation order."""
 
-# A saved linked preparation is imported with ``path``; a new one is built from these tables.
-_LINKED_NATIVE_OPTION_NAMES = frozenset({
-    "acquisition", "observations", "basis", "bc_basis", "native_prior", "source_states", "bc_centering_weights_path",
+# Names follow the CO2 ``[data]`` layout; a linked channel's own options sit in a
+# ``co2`` or ``o2`` subtable of the table where the CO2 route keeps them.
+_LINKED_DATA_OPTION_NAMES = frozenset({
+    "path", "reconstruction_path", "start_date", "end_date", "domain", "acquisition", "preparation",
+    *LINKED_CHANNELS,
 })
 _LINKED_PREPARATION_OPTION_NAMES = frozenset({
-    "path", "start_date", "end_date", "domain", "boundary_representation", "reconstruction_path",
-    "aggregation_error_rank",
-}) | _LINKED_NATIVE_OPTION_NAMES
+    "basis", "bc_basis", "native_prior", "source_states", "bc_centering_weights_path", "boundary_representation",
+    "aggregation_error_rank", *LINKED_CHANNELS,
+})
+_LINKED_CHANNEL_PREPARATION_OPTION_NAMES = frozenset({"use_bc", "filters", "averaging_error"})
 _SOURCE_STATE_OPTION_NAMES = frozenset({
     "source", "tracer_scope", "co2_flux_source", "o2_flux_source", "flux_tracer",
 })
@@ -180,7 +187,7 @@ class Co2O2SourceState:
 
     @classmethod
     def from_params(cls, value: object, path: str) -> Co2O2SourceState:
-        """Parse one ``[prepared_inputs.source_states.<source>]`` table."""
+        """Parse one ``[data.preparation.source_states.<source>]`` table."""
         options = _table(value, path)
         result: dict[str, Any] = {
             "source": _string(_take(options, "source", path), f"{path}.source"),
@@ -252,36 +259,69 @@ class Co2O2NativePreparationConfig:
     bc_centering_weights_path: Path | None = None
 
     @classmethod
-    def from_params(cls, prepared: dict[str, object], *, domain: str) -> Co2O2NativePreparationConfig:
-        """Pop and parse the build-route tables of a linked ``[prepared_inputs]``."""
-        path = "prepared_inputs"
-        if "aggregation_error_rank" in prepared:
+    def from_params(
+        cls, data: dict[str, object], preparation: dict[str, object], *, domain: str,
+    ) -> Co2O2NativePreparationConfig:
+        """Pop and parse the build-route options of a linked ``[data]`` table.
+
+        Args:
+            data: Remaining ``[data]`` options, with per-channel
+                ``[data.<channel>]`` flux sources and
+                ``[data.acquisition.<channel>]`` retrieval choices.
+            preparation: Remaining ``[data.preparation]`` options, with
+                per-channel ``[data.preparation.<channel>]`` observation
+                choices and the shared basis, native prior and source states.
+            domain: Requested transport domain.
+
+        Raises:
+            ValueError: If required options are absent or choices are invalid.
+            TypeError: If an option has an invalid type.
+        """
+        path = "data.preparation"
+        if "aggregation_error_rank" in preparation:
             raise ValueError(
                 f"{path}.aggregation_error_rank is not available for linked preparations, which keep the "
                 "dense joint aggregation error (low-rank linked A is #1079)."
             )
-        tables = _table(_take(prepared, "acquisition", path), f"{path}.acquisition")
+        tables = _table(_take(data, "acquisition", "data"), "data.acquisition")
         acquisition = {}
+        filters: dict[str, Any] = {}
+        averaging: dict[str, bool] = {}
         for channel in LINKED_CHANNELS:
-            channel_path = f"{path}.acquisition.{channel}"
-            table = _table(_take(tables, channel, f"{path}.acquisition"), channel_path)
-            sources = _take(table, "flux_sources", channel_path)
+            sources_path = f"data.{channel}"
+            channel_data = _table(_take(data, channel, "data"), sources_path)
+            sources = _take(channel_data, "flux_sources", sources_path)
             if isinstance(sources, str):
                 sources = [sources]
             if not isinstance(sources, list) or not sources:
-                raise TypeError(f"{channel_path}.flux_sources must be a non-empty list of source names.")
-            flux_sources = tuple(_string(source, f"{channel_path}.flux_sources item") for source in sources)
-            use_bc = _bool(table.pop("use_bc", True), f"{channel_path}.use_bc")
+                raise TypeError(f"{sources_path}.flux_sources must be a non-empty list of source names.")
+            flux_sources = tuple(_string(source, f"{sources_path}.flux_sources item") for source in sources)
+            _reject_unknown(channel_data, sources_path)
+            channel_path = f"{path}.{channel}"
+            options = _table(preparation.pop(channel, {}), channel_path)
+            use_bc = _bool(options.pop("use_bc", True), f"{channel_path}.use_bc")
+            if "filters" in options:
+                value = options.pop("filters")
+                if isinstance(value, Mapping):
+                    value = {str(site): item for site, item in value.items()}
+                elif not isinstance(value, str | list):
+                    raise TypeError(f"{channel_path}.filters must be a name, list or table.")
+                filters[channel] = value
+            if "averaging_error" in options:
+                averaging[channel] = _bool(options.pop("averaging_error"), f"{channel_path}.averaging_error")
+            _reject_unknown(options, channel_path)
+            acquisition_path = f"data.acquisition.{channel}"
             acquisition[channel] = {
-                **_acquisition(table, flux_sources=flux_sources, use_bc=use_bc, path=channel_path, species=channel),
+                **_acquisition(_take(tables, channel, "data.acquisition"), flux_sources=flux_sources,
+                               use_bc=use_bc, path=acquisition_path, species=channel),
                 "flux_sources": flux_sources,
             }
-        _reject_unknown(tables, f"{path}.acquisition")
-        prior_table = _table(_take(prepared, "native_prior", path), f"{path}.native_prior")
+        _reject_unknown(tables, "data.acquisition")
+        prior_table = _table(_take(preparation, "native_prior", path), f"{path}.native_prior")
         if "sources" not in prior_table:
             raise ValueError(f"Linked preparation requires per-source priors in {path}.native_prior.sources.")
         prior = Co2MultiSourceNativePrior.from_params(prior_table, path=f"{path}.native_prior")
-        states_table = _table(_take(prepared, "source_states", path), f"{path}.source_states")
+        states_table = _table(_take(preparation, "source_states", path), f"{path}.source_states")
         states = {
             _string(name, f"{path}.source_states key"): Co2O2SourceState.from_params(
                 value, f"{path}.source_states.{name}",
@@ -299,7 +339,7 @@ class Co2O2NativePreparationConfig:
             acquired = list(acquisition[channel]["flux_sources"])
             if sorted(mapped) != sorted(acquired) or len(set(mapped)) != len(mapped):
                 raise ValueError(
-                    f"{path}.source_states must map each {channel} flux source in {path}.acquisition.{channel}."
+                    f"{path}.source_states must map each {channel} flux source in data.{channel}."
                     f"flux_sources {sorted(acquired)!r} exactly once; got {sorted(mapped)!r}."
                 )
         weighted = prior.restriction == "absolute_flux_weighted_mean"
@@ -311,9 +351,9 @@ class Co2O2NativePreparationConfig:
                     f"{'absolute-flux-weighted restriction' if weighted else 'amplitude calibration'} weights "
                     "this shared source by one tracer's prior flux; set 'co2' or 'o2'."
                 )
-        use_bc = any(table.get("use_bc", True) for table in acquisition.values())
-        basis = _basis_options(prepared.pop("basis", {}), domain=domain, path=f"{path}.basis")
-        bc_basis = _bc_basis_options(prepared.pop("bc_basis", {}), use_bc=use_bc, path=f"{path}.bc_basis")
+        use_bc = any(table["use_bc"] for table in acquisition.values())
+        basis = _basis_options(preparation.pop("basis", {}), domain=domain, path=f"{path}.basis")
+        bc_basis = _bc_basis_options(preparation.pop("bc_basis", {}), use_bc=use_bc, path=f"{path}.bc_basis")
         if basis.basis_partition_path is None or basis.basis_path is not None or basis.fix_basis_outer_regions:
             raise ValueError(
                 f"Linked preparation requires {path}.basis.partition_path, with one partition per native source "
@@ -322,28 +362,11 @@ class Co2O2NativePreparationConfig:
         result: dict[str, Any] = {
             "acquisition": _frozen({channel: _frozen(value) for channel, value in acquisition.items()}),
             "basis": basis, "bc_basis": bc_basis, "native_prior": prior, "source_states": _frozen(states),
+            "filters": _frozen(filters), "averaging_error": _frozen(averaging),
         }
-        observations = _table(prepared.pop("observations", {}), f"{path}.observations")
-        filters: dict[str, Any] = {}
-        averaging: dict[str, bool] = {}
-        for channel in LINKED_CHANNELS:
-            table = _table(observations.pop(channel, {}), f"{path}.observations.{channel}")
-            if "filters" in table:
-                value = table.pop("filters")
-                if isinstance(value, Mapping):
-                    value = {str(site): item for site, item in value.items()}
-                elif not isinstance(value, str | list):
-                    raise TypeError(f"{path}.observations.{channel}.filters must be a name, list or table.")
-                filters[channel] = value
-            if "averaging_error" in table:
-                averaging[channel] = _bool(table.pop("averaging_error"), f"{path}.observations.{channel}.averaging_error")
-            _reject_unknown(table, f"{path}.observations.{channel}")
-        _reject_unknown(observations, f"{path}.observations")
-        result["filters"] = _frozen(filters)
-        result["averaging_error"] = _frozen(averaging)
-        if "bc_centering_weights_path" in prepared:
+        if "bc_centering_weights_path" in preparation:
             result["bc_centering_weights_path"] = _path(
-                prepared.pop("bc_centering_weights_path"), f"{path}.bc_centering_weights_path",
+                preparation.pop("bc_centering_weights_path"), f"{path}.bc_centering_weights_path",
             )
         return cls(**result)
 
@@ -367,12 +390,14 @@ class Co2O2NativePreparationConfig:
 class Co2O2PreparationConfig:
     """Import a saved linked artifact, or build one from configured native choices.
 
-    ``[prepared_inputs]`` either names a saved artifact with ``path`` or, with
-    ``acquisition`` tables, describes a new preparation (``native``). Each
-    channel's prepared boundary representation is resolved from its
-    ``[channels.<channel>.boundary]`` choice, or the explicit
-    ``boundary_representation``, as on the CO2 route. Only the channel
-    boundary tables are read from ``[channels]``.
+    ``[data]`` uses the CO2 route's layout. It either names a saved artifact
+    with ``path`` or describes a new preparation (``native``) with
+    ``[data.<channel>]`` flux sources, ``[data.acquisition.<channel>]`` tables
+    and ``[data.preparation]``. Each channel's prepared boundary
+    representation is resolved from its ``[channels.<channel>.boundary]``
+    choice, or the explicit ``data.preparation.boundary_representation``, as
+    on the CO2 route. Only the channel boundary tables are read from
+    ``[channels]``.
     """
 
     prepared_path: Path | None = None
@@ -385,35 +410,34 @@ class Co2O2PreparationConfig:
 
     @classmethod
     def from_params(cls, config: Mapping[str, object], *, require_source: bool = False) -> Co2O2PreparationConfig:
-        """Parse linked prepared-input options and the channel boundary choices they serve.
+        """Parse linked ``[data]`` options and the channel boundary choices they serve.
 
         Args:
             config: Complete linked request.
-            require_source: Require ``path`` or ``acquisition`` tables.
+            require_source: Require ``data.path`` or build options.
 
         Raises:
             ValueError: If options are missing, unknown or conflicting.
         """
         options = _table(config, "config")
-        prepared = _table(options.get("prepared_inputs", {}), "prepared_inputs")
-        if "reconstruction_path" in prepared:
-            raise ValueError("Linked CO2/O2 preparation does not support prepared_inputs.reconstruction_path.")
-        native = bool((_LINKED_NATIVE_OPTION_NAMES | {"aggregation_error_rank", "boundary_representation"}) & prepared.keys())
-        if native and "path" in prepared:
-            raise ValueError("prepared_inputs.path imports a saved preparation; remove the build options.")
-        if require_source and not native and "path" not in prepared:
-            raise ValueError(
-                "Missing required option prepared_inputs.path, or prepared_inputs.acquisition to build one."
-            )
+        data = _table(options.get("data", {}), "data")
+        preparation = _table(data.pop("preparation", {}), "data.preparation")
+        if "reconstruction_path" in data:
+            raise ValueError("Linked CO2/O2 preparation does not support data.reconstruction_path.")
+        native = bool(preparation or {"acquisition", *LINKED_CHANNELS} & data.keys())
+        if native and "path" in data:
+            raise ValueError("data.path imports a saved preparation; remove the build options.")
+        if require_source and not native and "path" not in data:
+            raise ValueError("Missing required option data.path, or data.acquisition to build one.")
         result: dict[str, Any] = {}
-        if "path" in prepared:
-            result["prepared_path"] = _path(prepared.pop("path"), "prepared_inputs.path")
+        if "path" in data:
+            result["prepared_path"] = _path(data.pop("path"), "data.path")
         for name in ("start_date", "end_date", "domain"):
-            if name in prepared:
-                result[name] = _string(prepared.pop(name), f"prepared_inputs.{name}")
+            if name in data:
+                result[name] = _string(data.pop(name), f"data.{name}")
         if native:
-            if "boundary_representation" in prepared:
-                result["boundary_representation"] = check_representation(prepared.pop("boundary_representation"))
+            if "boundary_representation" in preparation:
+                result["boundary_representation"] = check_representation(preparation.pop("boundary_representation"))
             channels = options.get("channels", {})
             boundary: dict[str, Choice | None] = {}
             if isinstance(channels, Mapping):
@@ -423,7 +447,7 @@ class Co2O2PreparationConfig:
                         continue
                     if channel == "o2" and table.get("observable") == DELTA_O2_N2:
                         raise ValueError(
-                            "Configured native preparation requires O2 mole fractions. Use prepared_inputs.path "
+                            "Configured native preparation requires O2 mole fractions. Use data.path "
                             "to import a preparation with a declared delta(O2/N2) channel."
                         )
                     if "boundary" in table:
@@ -433,22 +457,23 @@ class Co2O2PreparationConfig:
             result["boundary"] = _frozen(boundary)
             for name in ("start_date", "end_date", "domain"):
                 if name not in result:
-                    raise ValueError(f"Missing required option prepared_inputs.{name} for a new preparation.")
-            result["native"] = Co2O2NativePreparationConfig.from_params(prepared, domain=result["domain"])
+                    raise ValueError(f"Missing required option data.{name} for a new preparation.")
+            result["native"] = Co2O2NativePreparationConfig.from_params(data, preparation, domain=result["domain"])
             representation = result.get("boundary_representation")
             needs = {channel: boundary_preparation(boundary.get(channel), representation) for channel in LINKED_CHANNELS}
             weights = result["native"].bc_centering_weights_path
             if any(need.centering_weights for need in needs.values()) and weights is None:
-                raise ValueError("The weighted additive boundary requires prepared_inputs.bc_centering_weights_path.")
+                raise ValueError("The weighted additive boundary requires data.preparation.bc_centering_weights_path.")
             if weights is not None and not any(need.representation == "centered" for need in needs.values()):
-                raise ValueError("prepared_inputs.bc_centering_weights_path requires centered boundaries.")
+                raise ValueError("data.preparation.bc_centering_weights_path requires centered boundaries.")
             for channel in LINKED_CHANNELS:
-                if not result["native"].acquisition[channel].get("use_bc", True) and boundary.get(channel) is not None:
+                if not result["native"].acquisition[channel]["use_bc"] and boundary.get(channel) is not None:
                     raise ValueError(
-                        f"prepared_inputs.acquisition.{channel}.use_bc = false cannot serve "
+                        f"data.preparation.{channel}.use_bc = false cannot serve "
                         f"channels.{channel}.boundary; enable use_bc or disable that boundary."
                     )
-        _reject_unknown(prepared, "prepared_inputs")
+        _reject_unknown(preparation, "data.preparation")
+        _reject_unknown(data, "data")
         return cls(**result)
 
     def preparation_arguments(self) -> dict[str, Any]:
@@ -706,7 +731,7 @@ def resolve_co2_o2_sampler(config: Mapping[str, object], *, model: Co2O2ModelCon
 
     Fixed OU requires PyMC; fixed independent error defaults to NumPyro.
     ``target_accept`` defaults to 0.95; for fixed OU it tunes the state NUTS
-    step of the cached fixed-OU sampler. Channel, prepared-input and output
+    step of the cached fixed-OU sampler. Channel, data and output
     choices remain unused.
     """
     options = _table(config, "config")

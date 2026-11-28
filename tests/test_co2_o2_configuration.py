@@ -68,13 +68,13 @@ def test_loader_rejects_unsupported_headers(changes, message):
 def test_phase_resolution_ignores_inactive_choices_and_keeps_requested_facts(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert Co2O2PreparationConfig.from_params({
-        "prepared_inputs": {"path": "inputs.nc", "start_date": "2019-12-01", "end_date": "2020-02-01", "domain": "EUROPE"},
+        "data": {"path": "inputs.nc", "start_date": "2019-12-01", "end_date": "2020-02-01", "domain": "EUROPE"},
         "channels": "invalid", "sampling": "invalid", "outputs": "invalid",
     }, require_source=True).preparation_arguments() == {
         "prepared_path": tmp_path / "inputs.nc", "start_date": "2019-12-01", "end_date": "2020-02-01", "domain": "EUROPE",
         "boundary_representation": None, "boundary": {}, "native": None,
     }
-    config = {**_config(), "prepared_inputs": "invalid", "sampling": "invalid", "outputs": "invalid"}
+    config = {**_config(), "data": "invalid", "sampling": "invalid", "outputs": "invalid"}
     arguments = Co2O2ModelConfig.from_params(config).bind(_prepared())
     np.testing.assert_allclose(arguments["independent_error_sd"], [0.2, 0.2, 0.3, 0.3, 0.3])
     assert "sampler" not in arguments and "prepared_inputs" not in arguments
@@ -82,7 +82,7 @@ def test_phase_resolution_ignores_inactive_choices_and_keeps_requested_facts(tmp
     sampler = resolve_co2_o2_sampler({"sampling": {"draws": 8}, "channels": "invalid", "outputs": "invalid"}, model=Co2O2ModelConfig.from_params(_config()))
     assert sampler.draws == 8
     assert sampler.nuts_sampler == "numpyro"
-    with pytest.raises(ValueError, match="prepared_inputs.path"):
+    with pytest.raises(ValueError, match="data.path"):
         Co2O2PreparationConfig.from_params({}, require_source=True).preparation_arguments()
 
 

@@ -129,11 +129,15 @@ def partition_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return path
 
 
-def _acquisition(channel: str) -> dict:
+def _flux_sources(channel: str) -> list[str]:
     sources = [STATES[native][2 if channel == "co2" else 3] for native in NATIVE]
-    sources = [source for source in sources if source is not None]
+    return [source for source in sources if source is not None]
+
+
+def _acquisition(channel: str) -> dict:
+    sources = _flux_sources(channel)
     return {
-        "sites": ["TOY"], "averaging_period": "3h", "flux_sources": sources,
+        "sites": ["TOY"], "averaging_period": "3h",
         "surface_transport": dict.fromkeys(sources, "integrated"),
         "boundary_reference": 400.0 if channel == "co2" else 5.0, "boundary_reference_units": "ppm",
         "boundary_mass_tolerance": 1e-6,
@@ -168,13 +172,16 @@ def _native_prior(restriction: str = "bucket", **marginals: str) -> dict:
 def _request(partition_path: Path, *, restriction: str = "bucket", flux_tracer: str | None = None, **extra) -> dict:
     return {
         "format_version": 1, "recipe": "co2_o2",
-        "prepared_inputs": {
+        "data": {
             **WINDOW,
+            **{channel: {"flux_sources": _flux_sources(channel)} for channel in ("co2", "o2")},
             "acquisition": {channel: _acquisition(channel) for channel in ("co2", "o2")},
-            "basis": {"partition_path": str(partition_path)},
-            "native_prior": extra.pop("native_prior", _native_prior(restriction)),
-            "source_states": _source_states(flux_tracer),
-            **extra,
+            "preparation": {
+                "basis": {"partition_path": str(partition_path)},
+                "native_prior": extra.pop("native_prior", _native_prior(restriction)),
+                "source_states": _source_states(flux_tracer),
+                **extra,
+            },
         },
         "channels": {"co2": {"units": "ppm"}, "o2": {"units": "ppm"}},
     }
@@ -200,27 +207,42 @@ def test_configuration_parses_each_channel_and_source_state(partition_path: Path
     assert native.source_states["o2_ocean"].tracer_scope == "o2"
     assert native.native_prior.sources["o2_ocean"].sigma == 0.8
     assert native.acquisition["o2"]["reference"] == 5.0
+    assert native.filters == {} and native.averaging_error == {}
+
+
+def test_channel_preparation_choices_sit_under_data_preparation(partition_path: Path) -> None:
+    request = _request(partition_path, o2={"filters": ["daytime9to5"], "averaging_error": False, "use_bc": False})
+    native = Co2O2PreparationConfig.from_params(load_co2_o2_params(params=request), require_source=True).native
+    assert native.filters == {"o2": ["daytime9to5"]} and native.averaging_error == {"o2": False}
+    assert not native.acquisition["o2"]["use_bc"] and native.acquisition["co2"]["use_bc"]
+
+
+def test_old_prepared_inputs_table_is_rejected_with_the_data_layout(partition_path: Path) -> None:
+    request = _request(partition_path)
+    request["prepared_inputs"] = request.pop("data")
+    with pytest.raises(ValueError, match=r"config\.prepared_inputs.*uses \[data\]"):
+        load_co2_o2_params(params=request)
 
 
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda r: r["prepared_inputs"]["native_prior"].update(restriction="absolute_flux_weighted_mean"),
+        (lambda r: r["data"]["preparation"]["native_prior"].update(restriction="absolute_flux_weighted_mean"),
          r"source_states.gpp.flux_tracer is required"),
-        (lambda r: r["prepared_inputs"]["source_states"]["co2_ocean"].update(o2_flux_source="o2_ocean"),
+        (lambda r: r["data"]["preparation"]["source_states"]["co2_ocean"].update(o2_flux_source="o2_ocean"),
          r"o2_flux_source is not allowed"),
-        (lambda r: r["prepared_inputs"]["source_states"]["ff"].pop("o2_flux_source"),
+        (lambda r: r["data"]["preparation"]["source_states"]["ff"].pop("o2_flux_source"),
          r"o2_flux_source is required"),
-        (lambda r: r["prepared_inputs"]["source_states"]["co2_ocean"].update(flux_tracer="co2"),
+        (lambda r: r["data"]["preparation"]["source_states"]["co2_ocean"].update(flux_tracer="co2"),
          r"flux_tracer applies only to shared"),
-        (lambda r: r["prepared_inputs"]["source_states"]["ff"].update(co2_flux_source="co2_gpp"),
+        (lambda r: r["data"]["preparation"]["source_states"]["ff"].update(co2_flux_source="co2_gpp"),
          r"map each co2 flux source .* exactly once"),
-        (lambda r: r["prepared_inputs"]["source_states"].pop("o2_ocean"),
+        (lambda r: r["data"]["preparation"]["source_states"].pop("o2_ocean"),
          r"source_states must name exactly the native sources"),
-        (lambda r: r["prepared_inputs"].update(aggregation_error_rank=256), r"aggregation_error_rank is not available"),
-        (lambda r: r["prepared_inputs"]["basis"].pop("partition_path"),
-         r"requires prepared_inputs.basis.partition_path"),
-        (lambda r: r["prepared_inputs"].update(path="saved.nc"), r"remove the build options"),
+        (lambda r: r["data"]["preparation"].update(aggregation_error_rank=256), r"aggregation_error_rank is not available"),
+        (lambda r: r["data"]["preparation"]["basis"].pop("partition_path"),
+         r"requires data.preparation.basis.partition_path"),
+        (lambda r: r["data"].update(path="saved.nc"), r"remove the build options"),
     ],
 )
 def test_configuration_rejects_inconsistent_choices(partition_path: Path, change, message) -> None:
