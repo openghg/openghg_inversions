@@ -25,6 +25,7 @@ from openghg_inversions.models.boundary.additive_anomalies import AnomalyStructu
 from openghg_inversions.models.boundary.anomaly_scaling import ReferencePolicy
 from openghg_inversions.models.fixed_ou import add_fixed_ou_gaussian_likelihood
 from openghg_inversions.models.outer_flux import OuterFluxChoice, OuterMode
+from openghg_inversions.native_b_calibration import AMPLITUDE_STATISTICS
 from openghg_inversions.models.priors import positive_prior_args
 from openghg_inversions.models.scalar_sigma import add_scalar_sigma_eigen_likelihood
 from openghg_inversions.models.site_sigma import add_site_sigma_gaussian_likelihood
@@ -92,7 +93,7 @@ _MULTISOURCE_NATIVE_PRIOR_OPTION_NAMES = frozenset({
     "sources", "gpp_ter_correlation", "gpp_source", "ter_source", "restriction", "class_labels_path",
     "retained_regions_path", "calibration", "latent_correlation_floor",
 })
-_NATIVE_CALIBRATION_OPTION_NAMES = frozenset({"targets_path", "statistic"})
+_NATIVE_CALIBRATION_OPTION_NAMES = frozenset({"targets_path", "statistic", "cancellation_floor"})
 NATIVE_RESTRICTIONS = ("bucket", "absolute_flux_weighted_mean")
 _SAMPLING_OPTION_NAMES = frozenset({
     "draws", "burn", "tune", "chains", "nuts_sampler", "progressbar", "sample_prior_predictive",
@@ -381,7 +382,7 @@ class Co2NativeSourcePrior:
     ``geodesic_correlation_length_km`` use a dense great-circle exponential
     kernel with that length in km instead; a single number makes every class
     geodesic. Without ``sigma`` the amplitude is calibrated against the
-    configured functional SD targets.
+    configured functional SD targets, using this same kernel with unit amplitude.
 
     ``marginal`` sets the distribution of this source's retained states in the
     sampled model: a Gaussian copula with these arithmetic moments and the
@@ -465,15 +466,27 @@ class Co2NativeBCalibration:
     ``target_relative_sd``, on ``(source, functional)`` or ``(functional,)``.
     Each calibrated source gets one amplitude
     (:func:`~openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes`)
-    using its own separable kernel, class labels and the window-mean prior flux.
+    using its own unit-amplitude kernel (separable or geodesic, with its class
+    labels) and the window-mean prior flux, so the amplitude is the ``sigma`` of
+    the covariance the preparation uses.
 
     Attributes:
         targets_path: NetCDF file with the functionals and their targets.
-        statistic: ``"geometric-mean"`` (the A1-style anchor) or ``"median"``.
+        statistic: How several targets of one source are combined:
+            ``"minimax"`` (bounds the worst region's miss),
+            ``"geometric-mean"`` (least squares in log SD) or ``"median"``.
+            Required, because it changes the prior whenever a source has more
+            than one target.
+        cancellation_floor: Fraction of a source's absolute weighted total
+            below which its signed total counts as cancelling, so a relative
+            target refers to ``max(|sum q|, cancellation_floor * sum |q|)``.
+            Between 0 and 1; ``0`` uses the plain ``|sum q|``. Required,
+            because it changes the target of every mixed-sign total.
     """
 
     targets_path: Path
-    statistic: str = "geometric-mean"
+    statistic: str
+    cancellation_floor: float
 
     @classmethod
     def from_params(cls, value: object) -> Co2NativeBCalibration:
@@ -483,17 +496,24 @@ class Co2NativeBCalibration:
         result: dict[str, Any] = {
             "targets_path": _path(_take(options, "targets_path", path), f"{path}.targets_path"),
         }
-        if "statistic" in options:
-            statistic = _string(options.pop("statistic"), f"{path}.statistic")
-            if statistic not in ("geometric-mean", "median"):
-                raise ValueError(f"{path}.statistic must be 'geometric-mean' or 'median'.")
-            result["statistic"] = statistic
+        statistic = _string(_take(options, "statistic", path), f"{path}.statistic")
+        if statistic not in AMPLITUDE_STATISTICS:
+            raise ValueError(f"{path}.statistic must be one of {', '.join(map(repr, AMPLITUDE_STATISTICS))}.")
+        result["statistic"] = statistic
+        floor = _number(_take(options, "cancellation_floor", path), f"{path}.cancellation_floor")
+        if not 0.0 <= floor <= 1.0:
+            raise ValueError(f"{path}.cancellation_floor must be between 0 and 1.")
+        result["cancellation_floor"] = floor
         _reject_unknown(options, path)
         return cls(**result)
 
     def to_params(self) -> dict[str, Any]:
         """Return the table :meth:`from_params` reads back."""
-        return {"targets_path": str(self.targets_path), "statistic": self.statistic}
+        return {
+            "targets_path": str(self.targets_path),
+            "statistic": self.statistic,
+            "cancellation_floor": self.cancellation_floor,
+        }
 
 
 @dataclass(frozen=True)
@@ -621,12 +641,6 @@ class Co2MultiSourceNativePrior:
             )
         if self.calibration is not None and not uncalibrated:
             raise ValueError(f"{path}.calibration has no source to calibrate; every source sets sigma.")
-        for name in uncalibrated:
-            if self.sources[name].geodesic_correlation_length_km is not None:
-                raise ValueError(
-                    f"{path}.sources.{name}: calibration supports separable kernels only; set sigma for a "
-                    "source with geodesic classes."
-                )
         if self.class_labels_path is None:
             for name, source in self.sources.items():
                 if isinstance(source.geodesic_correlation_length_km, Mapping):
