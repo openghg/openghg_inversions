@@ -480,21 +480,15 @@ convert per-meg or APO observations. Column, satellite and flask preparation
 continue to use their existing owners.</p>
 <section id="dependency-and-precision">
 <h2>Dependency and precision<a class="headerlink" href="#dependency-and-precision" title="Link to this heading">#</a></h2>
-<p>Ordinary boundary sensitivities, observation alignment and flux convolution reuse
-OpenGHG helpers. Accurate centered boundary normalization and anomaly/mass
-arithmetic are owned by OGI. The normal
-installation temporarily pins OpenGHG devel commit
-<code class="docutils literal notranslate"><span class="pre">b9a9d1f21f22d2f8dcca714283eb936c22338c57</span></code>. This pilot calls its xarray
-integrated and time-resolved convolution operations. Both pip and uv installs receive that revision; VG
-callers need no separate dependency override. Replace this pin with a suitable
-released minimum before publishing OGI to PyPI. The local curtain kernel does
-not depend on an unmerged upstream change:</p>
+<p>OpenGHG supplies ordinary boundary sensitivities, observation alignment and
+flux convolution. OGI owns centered boundary normalization and anomaly/mass
+arithmetic. OGI requires OpenGHG 0.20.0 or newer. The lockfile uses the
+0.20.0 release, which provides the bounded Numba operator:</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre><span></span>uv<span class="w"> </span>sync<span class="w"> </span>--locked
 </pre></div>
 </div>
-<p>The required surface tests exercise the installed provider. Missing required
-operations fail explicitly. Private provider imports may migrate to public
-operations later; that transition does not block this workflow.</p>
+<p>Surface tests exercise the installed provider. Missing required operations
+fail explicitly.</p>
 <p>Centered boundary provenance records
 <code class="docutils literal notranslate"><span class="pre">boundary_operator_owner=&quot;openghg_inversions&quot;</span></code>.
 The operation uses native boundary/transport inputs, never rounded absolute
@@ -567,7 +561,10 @@ Reconstructed absolute contributions retain the joint mass normalization of
 the centered acquisition.</p>
 <p>Each source and boundary contribution is calculated at native footprint release
 times, then averaged to the chosen observation cadence. Each source is convolved
-independently. <code class="docutils literal notranslate"><span class="pre">time_resolved</span></code> includes both its
+independently. Float32 native inputs with hourly lags starting at zero, a
+shared grid and the same hourly timestamp phase use OpenGHG’s blockwise
+Numba convolution. Other supported time-resolved inputs use the legacy
+convolution to preserve their alignment and precision. <code class="docutils literal notranslate"><span class="pre">time_resolved</span></code> includes both its
 resolved history and its monthly residual; adding an integrated response for
 that same physical contribution would double count it. Modes describe distinct
 physical contributions, not inference state groups. <code class="docutils literal notranslate"><span class="pre">fp_x_flux_sectoral</span></code> retains

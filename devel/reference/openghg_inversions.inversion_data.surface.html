@@ -597,9 +597,8 @@
   <section id="module-openghg_inversions.inversion_data.surface">
 <span id="openghg-inversions-inversion-data-surface"></span><h1>openghg_inversions.inversion_data.surface<a class="headerlink" href="#module-openghg_inversions.inversion_data.surface" title="Link to this heading">#</a></h1>
 <p>Explicit continuous-surface CO2/O2 preparation beside ModelScenario.</p>
-<p>This pilot uses OpenGHG’s public integrated convolution and private alignment
-and resolved convolution helpers. Missing named operations fail explicitly;
-private imports can migrate when equivalent public operations become available.</p>
+<p>OpenGHG owns the alignment and convolution. Native float32 hourly histories
+on matching grids use its public Numba operator with bounded chunks.</p>
 <dl class="py function">
 <dt class="sig sig-object py" id="openghg_inversions.inversion_data.surface.prepare_surface_site">
 <span class="sig-name descname"><span class="pre">prepare_surface_site</span></span><span class="sig-paren">(</span>
