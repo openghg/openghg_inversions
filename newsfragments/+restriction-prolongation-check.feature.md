@@ -1,0 +1,1 @@
+`NativeCovarianceProducts` now checks on construction that its restriction and prolongation are a coherent pair (`Pi U_* = I` within `RESTRICTION_PROLONGATION_IDENTITY_ATOL`, with matching labels), so a hand-built pair that breaks the identity every reduced product relies on is rejected. The derived prolongation always passes; the check forms the `d x d` product once.

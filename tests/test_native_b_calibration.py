@@ -1,16 +1,17 @@
 """Tests for native prior covariance amplitude calibration."""
 
+import warnings
+
 import numpy as np
 import pytest
 import xarray as xr
 
 from openghg_inversions.native_b_calibration import (
     calibrate_native_b_amplitudes,
-    calibrated_source_covariance,
-    calibrated_source_covariances,
     evaluate_native_b_amplitudes,
-    require_calibrated_slice,
 )
+from openghg_inversions.native_covariance import SeparableExponentialCovariance
+from openghg_inversions.source_covariance import IndependentSourceCovariance
 
 SOURCES = ["co2_FF", "co2_GPP", "co2_TER", "co2_ocean"]
 FUNCTIONALS = ["EUROPE_INNER", "AAA", "BBB"]
@@ -63,6 +64,48 @@ def _dense_kernel(case: dict[str, xr.DataArray], length: float, *, blocked: bool
     return kernel
 
 
+def _kernel(case: dict[str, xr.DataArray], length: float, *, blocked: bool = True):
+    """Return the unit-amplitude separable kernel, class blocked by default."""
+    return SeparableExponentialCovariance(
+        latitude=case["flux"]["lat"],
+        longitude=case["flux"]["lon"],
+        sigma=1.0,
+        correlation_length=length,
+        class_labels=case["classes"] if blocked else None,
+    )
+
+
+class _DenseAction:
+    """A dense, non-separable covariance action (test only)."""
+
+    def __init__(self, case: dict[str, xr.DataArray], matrix: np.ndarray):
+        self._lat = case["flux"]["lat"]
+        self._lon = case["flux"]["lon"]
+        self._matrix = matrix
+
+    @property
+    def native_dims(self) -> tuple[str, str]:
+        return ("lat", "lon")
+
+    def apply(self, rhs: xr.DataArray) -> xr.DataArray:
+        xr.align(rhs, self._lat, self._lon, join="exact")
+        other = [dim for dim in rhs.dims if dim not in self.native_dims]
+        ordered = rhs.transpose(*other, "lat", "lon")
+        flat = ordered.values.reshape(-1, self._lat.size * self._lon.size)
+        return ordered.copy(data=(flat @ self._matrix.T).reshape(ordered.shape)).transpose(*rhs.dims)
+
+
+def _great_circle_kernel(case: dict[str, xr.DataArray], length_km: float) -> np.ndarray:
+    """Return a dense unit exponential kernel in great-circle distance."""
+    lat, lon = np.meshgrid(case["flux"]["lat"].values, case["flux"]["lon"].values, indexing="ij")
+    phi, lam = np.deg2rad(lat.reshape(-1)), np.deg2rad(lon.reshape(-1))
+    cos_angle = np.sin(phi)[:, None] * np.sin(phi)[None, :] + np.cos(phi)[:, None] * np.cos(phi)[
+        None, :
+    ] * np.cos(lam[:, None] - lam[None, :])
+    distance = 6371.0 * np.arccos(np.clip(cos_angle, -1.0, 1.0))
+    return np.exp(-distance / length_km)
+
+
 def _dense_unit_sd(case, length, source, functional, *, blocked=True):
     """Return ``sqrt(q.T K q)`` for one source and functional with dense ``K``."""
     q = (case["flux"].sel(source=source) * case["weights"].sel(functional=functional)).values.reshape(-1)
@@ -80,9 +123,10 @@ def test_single_target_matches_dense_oracle_exactly():
     result = calibrate_native_b_amplitudes(
         case["flux"],
         case["weights"],
-        correlation_length=1.5,
+        covariance=_kernel(case, 1.5),
+        cancellation_floor=0.1,
         target_relative_sd=target,
-        class_labels=case["classes"],
+        statistic="geometric-mean",
     )
     diagnostics = result.diagnostics.sel(functional="EUROPE_INNER")
     np.testing.assert_allclose(diagnostics["achieved_relative_sd"], [0.10, 0.06, 0.06, 0.50], rtol=1e-12)
@@ -105,7 +149,12 @@ def test_absolute_target_without_class_labels():
     case = _toy_case()
     target_sd = xr.DataArray([2.0], dims="functional", coords={"functional": ["AAA"]})
     result = calibrate_native_b_amplitudes(
-        case["flux"], case["weights"], correlation_length=2.0, target_sd=target_sd
+        case["flux"],
+        case["weights"],
+        covariance=_kernel(case, 2.0, blocked=False),
+        cancellation_floor=0.1,
+        target_sd=target_sd,
+        statistic="geometric-mean",
     )
     for source in SOURCES:
         unit_sd, _ = _dense_unit_sd(case, 2.0, source, "AAA", blocked=False)
@@ -119,9 +168,10 @@ def test_several_regions_use_least_squares_in_log_sd():
     result = calibrate_native_b_amplitudes(
         case["flux"],
         case["weights"],
-        correlation_length=1.5,
+        covariance=_kernel(case, 1.5),
+        cancellation_floor=0.1,
         target_relative_sd=0.2,
-        class_labels=case["classes"],
+        statistic="geometric-mean",
     )
     for source in SOURCES:
         ratios = []
@@ -134,7 +184,9 @@ def test_several_regions_use_least_squares_in_log_sd():
     np.testing.assert_allclose(residual.mean("functional"), 0.0, atol=1e-12)
     rms = np.sqrt((residual**2).mean("functional"))
     np.testing.assert_allclose(result.diagnostics["fit_rms_log_residual"], rms, rtol=1e-12)
-    expected = np.where(rms <= np.log1p(0.05), "met", "unmet")
+    worst = np.abs(residual).max("functional")
+    np.testing.assert_allclose(result.diagnostics["fit_max_abs_log_residual"], worst, rtol=1e-12)
+    expected = np.where(worst <= np.log1p(0.05), "met", "unmet")
     np.testing.assert_array_equal(result.diagnostics["fit_status"], expected)
 
 
@@ -160,9 +212,10 @@ def test_parity_with_verification_games_direct_europe_sector(length, expected):
     result = calibrate_native_b_amplitudes(
         case["flux"],
         case["weights"],
-        correlation_length=length,
+        covariance=_kernel(case, length),
+        cancellation_floor=0.1,
         target_relative_sd=target,
-        class_labels=case["classes"],
+        statistic="geometric-mean",
     )
     np.testing.assert_allclose(result.amplitudes.sel(source=SOURCES), expected, rtol=1e-12)
     # The VG formula, sigma = target * |total| / sqrt(q.T K_blocked q), reimplemented.
@@ -179,9 +232,10 @@ def test_correlation_length_changes_amplitude_as_dense_kernel_predicts():
         calibrate_native_b_amplitudes(
             case["flux"].sel(source=["co2_FF"]),
             case["weights"],
-            correlation_length=length,
+            covariance=_kernel(case, length),
+            cancellation_floor=0.1,
             target_relative_sd=0.1,
-            class_labels=case["classes"],
+            statistic="geometric-mean",
         )
         .amplitudes.squeeze()
         .item()
@@ -213,17 +267,21 @@ def test_per_month_calibration_is_independent_and_frozen_policy_is_expressible()
     time = xr.DataArray(np.array(["2021-01-01", "2021-07-01"], dtype="datetime64[ns]"), dims="time")
     flux = xr.concat([january, july], dim=time)
     target = xr.DataArray([0.1], dims="functional", coords={"functional": ["EUROPE_INNER"]})
-    kwargs = {"correlation_length": 1.5, "class_labels": case["classes"]}
-    both = calibrate_native_b_amplitudes(flux, case["weights"], target_relative_sd=target, **kwargs)
+    kwargs = {"covariance": _kernel(case, 1.5), "cancellation_floor": 0.1}
+    both = calibrate_native_b_amplitudes(
+        flux, case["weights"], target_relative_sd=target, **kwargs, statistic="geometric-mean"
+    )
     assert both.amplitudes.dims == ("source", "time")
     for month, single in enumerate((january, july)):
-        alone = calibrate_native_b_amplitudes(single, case["weights"], target_relative_sd=target, **kwargs)
+        alone = calibrate_native_b_amplitudes(
+            single, case["weights"], target_relative_sd=target, **kwargs, statistic="geometric-mean"
+        )
         np.testing.assert_allclose(both.amplitudes.isel(time=month), alone.amplitudes, rtol=1e-12)
     assert not np.allclose(both.amplitudes.isel(time=0), both.amplitudes.isel(time=1))
 
     assert both.calibration_slices == {"time": tuple(time.values)}
 
-    # The frozen January x 1.7 policy needs an explicit opt-in.
+    # A frozen policy (one month's amplitudes times a factor) needs an explicit opt-in.
     frozen = both.amplitudes.isel(time=0) * 1.7
     with pytest.raises(ValueError, match="allow_broadcast"):
         evaluate_native_b_amplitudes(flux, case["weights"], frozen, target_relative_sd=target, **kwargs)
@@ -267,34 +325,6 @@ def test_per_month_calibration_is_independent_and_frozen_policy_is_expressible()
     assert set(diagnostics["status"].sel(functional="EUROPE_INNER").values.ravel()) == {"unmet"}
     assert not np.allclose(achieved.isel(time=1), 0.17)
 
-    # Per-month amplitudes are directly usable: one covariance per month.
-    covariances = calibrated_source_covariances(
-        both.amplitudes,
-        slice_dim="time",
-        latitude=flux["lat"],
-        longitude=flux["lon"],
-        **kwargs,
-    )
-    assert list(covariances) == list(time.values)
-    for month, (label, calibrated) in enumerate(covariances.items()):
-        assert calibrated.calibrated_slice == {"time": label}
-        covariance = require_calibrated_slice(calibrated, {"time": flux["time"].values[month]})
-        sigmas = [covariance.source_covariances[source].sigma for source in SOURCES]
-        np.testing.assert_allclose(sigmas, both.amplitudes.isel(time=month))
-    january_covariance = covariances[time.values[0]]
-    with pytest.raises(ValueError, match="calibrated for time="):
-        require_calibrated_slice(january_covariance, {"time": time.values[1]})
-    assert (
-        require_calibrated_slice(january_covariance, {"time": time.values[1]}, allow_broadcast=True)
-        is january_covariance.covariance
-    )
-    # The single-slice builder records the month left by isel.
-    single = calibrated_source_covariance(
-        both.amplitudes.isel(time=0), latitude=flux["lat"], longitude=flux["lon"], **kwargs
-    )
-    with pytest.raises(ValueError, match="calibrated for time="):
-        require_calibrated_slice(single, {"time": time.values[1]})
-
 
 def test_length_one_slice_dimension_is_supported():
     """A single selected month keeps its slice dimension and label."""
@@ -304,16 +334,18 @@ def test_length_one_slice_dimension_is_supported():
     result = calibrate_native_b_amplitudes(
         flux.sel(time=["2021-01-01"]),
         case["weights"],
-        correlation_length=1.5,
+        covariance=_kernel(case, 1.5),
+        cancellation_floor=0.1,
         target_relative_sd=0.1,
-        class_labels=case["classes"],
+        statistic="geometric-mean",
     )
     alone = calibrate_native_b_amplitudes(
         case["flux"],
         case["weights"],
-        correlation_length=1.5,
+        covariance=_kernel(case, 1.5),
+        cancellation_floor=0.1,
         target_relative_sd=0.1,
-        class_labels=case["classes"],
+        statistic="geometric-mean",
     )
     assert result.amplitudes.sizes == {"source": 4, "time": 1}
     np.testing.assert_array_equal(result.amplitudes["time"], time)
@@ -327,25 +359,13 @@ def test_scalar_selected_slice_keeps_its_label():
     time = xr.DataArray(np.array(["2021-01-01", "2021-07-01"], dtype="datetime64[ns]"), dims="time")
     flux = xr.concat([case["flux"], case["flux"] * 1.3], dim=time)
     target = xr.DataArray([0.1], dims="functional", coords={"functional": ["EUROPE_INNER"]})
-    kwargs = {"correlation_length": 1.5, "class_labels": case["classes"]}
+    kwargs = {"covariance": _kernel(case, 1.5), "cancellation_floor": 0.1}
     january = calibrate_native_b_amplitudes(
-        flux.isel(time=0), case["weights"], target_relative_sd=target, **kwargs
+        flux.isel(time=0), case["weights"], target_relative_sd=target, **kwargs, statistic="geometric-mean"
     )
     assert january.amplitudes.dims == ("source",)
     assert january.amplitudes["time"].values == time.values[0]
     assert january.calibration_slices == {"time": (time.values[0],)}
-
-    calibrated = calibrated_source_covariance(
-        january.amplitudes, latitude=flux["lat"], longitude=flux["lon"], **kwargs
-    )
-    assert calibrated.calibrated_slice == {"time": time.values[0]}
-    assert require_calibrated_slice(calibrated, {"time": time.values[0]}) is calibrated.covariance
-    with pytest.raises(ValueError, match="calibrated for time="):
-        require_calibrated_slice(calibrated, {"time": time.values[1]})
-    assert (
-        require_calibrated_slice(calibrated, {"time": time.values[1]}, allow_broadcast=True)
-        is calibrated.covariance
-    )
 
     same_month = evaluate_native_b_amplitudes(
         flux.isel(time=0), case["weights"], january.amplitudes, target_relative_sd=target, **kwargs
@@ -370,7 +390,13 @@ def test_scalar_slice_coordinates_are_kept_beside_slice_dimensions():
     case = _toy_case()
     flux = case["flux"].expand_dims(member=["a", "b"], time=[1, 2]).sel(member="b")
     result = calibrate_native_b_amplitudes(
-        flux, case["weights"], correlation_length=1.5, target_relative_sd=0.1, class_labels=case["classes"]
+        flux,
+        case["weights"],
+        covariance=_kernel(case, 1.5),
+        cancellation_floor=0.1,
+        target_relative_sd=0.1,
+        slice_coords=("member",),
+        statistic="geometric-mean",
     )
     assert result.amplitudes.dims == ("source", "time")
     assert result.amplitudes["member"].values == "b"
@@ -386,16 +412,18 @@ def test_two_slice_dimensions_keep_their_labels():
     result = calibrate_native_b_amplitudes(
         flux,
         case["weights"],
-        correlation_length=1.5,
+        covariance=_kernel(case, 1.5),
+        cancellation_floor=0.1,
         target_relative_sd=0.1,
-        class_labels=case["classes"],
+        statistic="geometric-mean",
     )
     alone = calibrate_native_b_amplitudes(
         flux.sel(member="b", time=3),
         case["weights"],
-        correlation_length=1.5,
+        covariance=_kernel(case, 1.5),
+        cancellation_floor=0.1,
         target_relative_sd=0.1,
-        class_labels=case["classes"],
+        statistic="geometric-mean",
     )
     np.testing.assert_allclose(result.amplitudes.sel(member="b", time=3), alone.amplitudes, rtol=1e-12)
     np.testing.assert_allclose(
@@ -426,10 +454,11 @@ def test_per_class_amplitudes_match_class_targets():
     result = calibrate_native_b_amplitudes(
         flux,
         weights,
-        correlation_length=1.5,
+        covariance=_kernel(case, 1.5),
         target_relative_sd=target,
-        class_labels=case["classes"],
-        per_class=True,
+        amplitude_classes=case["classes"],
+        cancellation_floor=0.1,
+        statistic="geometric-mean",
     )
     assert result.amplitudes.dims == ("source", "class")
     assert not result.class_at_bound.any()
@@ -455,71 +484,97 @@ def test_per_class_amplitudes_match_class_targets():
         calibrate_native_b_amplitudes(
             flux,
             weights,
-            correlation_length=1.5,
+            covariance=_kernel(case, 1.5),
             target_relative_sd=target.sel(functional=["LAND", "SEA"]),
-            class_labels=case["classes"],
-            per_class=True,
+            amplitude_classes=case["classes"],
+            cancellation_floor=0.1,
+            statistic="geometric-mean",
         )
 
 
-def test_calibrated_source_covariance_reproduces_achieved_sd():
-    """The configuration hook builds a covariance whose ``q.T B q`` matches."""
+def test_amplitudes_used_as_kernel_sigma_reproduce_achieved_sd():
+    """A covariance built with the calibrated amplitudes as ``sigma`` gives ``q.T B q``."""
     case = _toy_case()
     result = calibrate_native_b_amplitudes(
         case["flux"],
         case["weights"],
-        correlation_length=1.5,
+        covariance=_kernel(case, 1.5),
+        cancellation_floor=0.1,
         target_relative_sd=0.1,
-        class_labels=case["classes"],
+        statistic="geometric-mean",
     )
-    covariance = calibrated_source_covariance(
-        result.amplitudes,
-        latitude=case["flux"]["lat"],
-        longitude=case["flux"]["lon"],
-        correlation_length=1.5,
-        class_labels=case["classes"],
-    )
-    assert covariance.calibrated_slice == {}
-    with pytest.raises(ValueError, match="no recorded 'time' calibration slice"):
-        require_calibrated_slice(covariance, {"time": 1})
-    with pytest.raises(ValueError, match="must name the slice"):
-        require_calibrated_slice(covariance, {})
-    assert covariance.covariance.source_labels == tuple(SOURCES)
-    q = case["flux"] * case["weights"]
-    variance = (q * covariance.covariance.apply(q)).sum(("lat", "lon"))
-    np.testing.assert_allclose(np.sqrt(variance), result.diagnostics["achieved_sd"], rtol=1e-12)
+    for source in SOURCES:
+        covariance = SeparableExponentialCovariance(
+            latitude=case["flux"]["lat"],
+            longitude=case["flux"]["lon"],
+            sigma=float(result.amplitudes.sel(source=source)),
+            correlation_length=1.5,
+            class_labels=case["classes"],
+        )
+        q = case["flux"].sel(source=source) * case["weights"]
+        variance = (q * covariance.apply(q)).sum(("lat", "lon"))
+        np.testing.assert_allclose(
+            np.sqrt(variance), result.diagnostics["achieved_sd"].sel(source=source), rtol=1e-12
+        )
 
 
 def test_invalid_inputs_are_rejected():
     """Ambiguous, misspelt or unsupported requests fail clearly."""
     case = _toy_case()
-    kwargs = {"correlation_length": 1.5}
+    kwargs = {"covariance": _kernel(case, 1.5), "cancellation_floor": 0.1}
     with pytest.raises(ValueError, match="exactly one"):
-        calibrate_native_b_amplitudes(case["flux"], case["weights"], **kwargs)
+        calibrate_native_b_amplitudes(case["flux"], case["weights"], **kwargs, statistic="geometric-mean")
     with pytest.raises(ValueError, match="unknown 'source' labels"):
         calibrate_native_b_amplitudes(
             case["flux"],
             case["weights"],
             target_relative_sd=xr.DataArray([0.1], dims="source", coords={"source": ["co2_XX"]}),
             **kwargs,
+            statistic="geometric-mean",
         )
-    with pytest.raises(ValueError, match="requires class_labels"):
+    with pytest.raises(ValueError, match="unit amplitude"):
         calibrate_native_b_amplitudes(
-            case["flux"], case["weights"], target_relative_sd=0.1, per_class=True, **kwargs
+            case["flux"],
+            case["weights"],
+            target_relative_sd=0.1,
+            covariance=SeparableExponentialCovariance(
+                latitude=case["flux"]["lat"], longitude=case["flux"]["lon"], sigma=0.5, correlation_length=1.5
+            ),
+            cancellation_floor=0.1,
+            statistic="geometric-mean",
+        )
+    with pytest.raises(ValueError, match=r"no action for source \['co2_ocean'\]"):
+        calibrate_native_b_amplitudes(
+            case["flux"],
+            case["weights"],
+            target_relative_sd=0.1,
+            covariance={source: _kernel(case, 1.5) for source in SOURCES[:3]},
+            cancellation_floor=0.1,
+            statistic="geometric-mean",
+        )
+    with pytest.raises(ValueError, match="cancellation_floor must lie between"):
+        calibrate_native_b_amplitudes(
+            case["flux"],
+            case["weights"],
+            target_relative_sd=0.1,
+            covariance=_kernel(case, 1.5),
+            cancellation_floor=1.5,
+            statistic="geometric-mean",
         )
     with pytest.raises(ValueError, match="only statistic='geometric-mean'"):
         calibrate_native_b_amplitudes(
             case["flux"],
             case["weights"],
             target_relative_sd=0.1,
-            per_class=True,
+            amplitude_classes=case["classes"],
             statistic="median",
-            class_labels=case["classes"],
             **kwargs,
         )
     zero = case["weights"].isel(functional=[0]) * 0.0
     with pytest.raises(ValueError, match="No usable target"):
-        calibrate_native_b_amplitudes(case["flux"], zero, target_relative_sd=0.1, **kwargs)
+        calibrate_native_b_amplitudes(
+            case["flux"], zero, target_relative_sd=0.1, **kwargs, statistic="geometric-mean"
+        )
 
 
 def test_cancelling_total_uses_stabilized_scale():
@@ -533,9 +588,10 @@ def test_cancelling_total_uses_stabilized_scale():
     result = calibrate_native_b_amplitudes(
         flux,
         weights,
-        correlation_length=1.5,
+        covariance=_kernel(case, 1.5),
+        cancellation_floor=0.1,
         target_relative_sd=0.5,
-        class_labels=case["classes"],
+        statistic="geometric-mean",
     )
     row = result.diagnostics.sel(source="co2_ocean", functional="EUROPE_INNER")
     q = (flux.squeeze("source") * weights.squeeze("functional")).values
@@ -553,10 +609,10 @@ def test_cancelling_total_uses_stabilized_scale():
     plain = calibrate_native_b_amplitudes(
         flux,
         weights,
-        correlation_length=1.5,
-        target_relative_sd=0.5,
-        class_labels=case["classes"],
+        covariance=_kernel(case, 1.5),
         cancellation_floor=0.0,
+        target_relative_sd=0.5,
+        statistic="geometric-mean",
     )
     assert plain.diagnostics["total_status"].item() == "ok"
     ratio = 0.125 / (0.1 * absolute)
@@ -568,8 +624,10 @@ def test_unmet_and_infeasible_targets_are_reported():
     case = _toy_case()
     flux = case["flux"].sel(source=["co2_FF"])
     inconsistent = xr.DataArray([0.05, 0.30], dims="functional", coords={"functional": ["AAA", "BBB"]})
-    kwargs = {"correlation_length": 1.5, "class_labels": case["classes"]}
-    result = calibrate_native_b_amplitudes(flux, case["weights"], target_relative_sd=inconsistent, **kwargs)
+    kwargs = {"covariance": _kernel(case, 1.5), "cancellation_floor": 0.1}
+    result = calibrate_native_b_amplitudes(
+        flux, case["weights"], target_relative_sd=inconsistent, **kwargs, statistic="geometric-mean"
+    )
     status = result.diagnostics["status"].squeeze()
     assert status.sel(functional=["AAA", "BBB"]).values.tolist() == ["unmet", "unmet"]
     ratio = result.diagnostics["achieved_to_target_ratio"].squeeze()
@@ -578,12 +636,22 @@ def test_unmet_and_infeasible_targets_are_reported():
     rms = result.diagnostics["fit_rms_log_residual"].item()
     assert rms == pytest.approx(abs(float(np.log(ratio.sel(functional="AAA")))), rel=1e-12)
     loose = calibrate_native_b_amplitudes(
-        flux, case["weights"], target_relative_sd=inconsistent, target_rtol=np.expm1(rms) * 1.01, **kwargs
+        flux,
+        case["weights"],
+        target_relative_sd=inconsistent,
+        target_rtol=np.expm1(rms) * 1.01,
+        **kwargs,
+        statistic="geometric-mean",
     )
     assert loose.diagnostics["fit_status"].item() == "met"
     with pytest.raises(ValueError, match="1 source calibration fits were not met"):
         calibrate_native_b_amplitudes(
-            flux, case["weights"], target_relative_sd=inconsistent, strict=True, **kwargs
+            flux,
+            case["weights"],
+            target_relative_sd=inconsistent,
+            strict=True,
+            **kwargs,
+            statistic="geometric-mean",
         )
 
     inner = case["weights"].sel(functional="EUROPE_INNER", drop=True)
@@ -594,7 +662,14 @@ def test_unmet_and_infeasible_targets_are_reported():
     target = xr.DataArray(
         [0.10, 0.02, 0.5], dims="functional", coords={"functional": ["LAND", "ALL", "OUTER"]}
     )
-    result = calibrate_native_b_amplitudes(flux, weights, target_relative_sd=target, per_class=True, **kwargs)
+    result = calibrate_native_b_amplitudes(
+        flux,
+        weights,
+        target_relative_sd=target,
+        amplitude_classes=case["classes"],
+        **kwargs,
+        statistic="geometric-mean",
+    )
     bound = result.class_at_bound.squeeze()
     assert bound.sel({"class": "sea"}) and not bound.sel({"class": ["land", "outer"]}).any()
     sea = float(result.amplitudes.squeeze().sel({"class": "sea"}))
@@ -607,7 +682,13 @@ def test_unmet_and_infeasible_targets_are_reported():
     assert status.sel(functional="OUTER").item() == "met"
     with pytest.raises(ValueError, match="not met"):
         calibrate_native_b_amplitudes(
-            flux, weights, target_relative_sd=target, per_class=True, strict=True, **kwargs
+            flux,
+            weights,
+            target_relative_sd=target,
+            amplitude_classes=case["classes"],
+            strict=True,
+            **kwargs,
+            statistic="geometric-mean",
         )
 
 
@@ -629,9 +710,9 @@ def test_median_statistic_matches_verification_games_over_two_countries(length, 
     result = calibrate_native_b_amplitudes(
         case["flux"].sel(source=list(expected)),
         case["weights"],
-        correlation_length=length,
+        covariance=_kernel(case, length),
+        cancellation_floor=0.1,
         target_relative_sd=target,
-        class_labels=case["classes"],
         statistic="median",
     )
     np.testing.assert_allclose(
@@ -647,3 +728,320 @@ def test_median_statistic_matches_verification_games_over_two_countries(length, 
         assert 0.5 / np.mean(relative) == pytest.approx(frozen, rel=1e-12)
     ratio = result.diagnostics["achieved_to_target_ratio"].sel(functional=["AAA", "BBB"])
     np.testing.assert_allclose(ratio.median("functional"), 1.0, rtol=1e-12)
+
+
+def test_statistics_order_by_sensitivity_to_the_worst_region():
+    """Minimax bounds the worst region's miss; geometric mean and median do not."""
+    case = _toy_case()
+    flux = case["flux"].sel(source=["co2_FF"])
+    target = xr.DataArray([0.1, 0.1, 0.4], dims="functional", coords={"functional": FUNCTIONALS})
+    worst = {}
+    for statistic in ("minimax", "geometric-mean", "median"):
+        result = calibrate_native_b_amplitudes(
+            flux,
+            case["weights"],
+            covariance=_kernel(case, 1.5),
+            cancellation_floor=0.1,
+            target_relative_sd=target,
+            statistic=statistic,
+        )
+        residual = result.diagnostics["log_sd_residual"].squeeze("source").values
+        worst[statistic] = np.abs(residual).max()
+        if statistic == "minimax":
+            assert residual.max() == pytest.approx(-residual.min(), rel=1e-12)
+        if statistic == "geometric-mean":
+            assert residual.mean() == pytest.approx(0.0, abs=1e-12)
+    assert worst["minimax"] < worst["geometric-mean"] <= worst["median"]
+
+
+def test_statistic_and_cancellation_floor_are_required():
+    """Both change the prior, so neither has a default."""
+    case = _toy_case()
+    with pytest.raises(TypeError, match="statistic"):
+        calibrate_native_b_amplitudes(  # type: ignore[call-arg]
+            case["flux"],
+            case["weights"],
+            covariance=_kernel(case, 1.5),
+            cancellation_floor=0.1,
+            target_relative_sd=0.1,
+        )
+    with pytest.raises(TypeError, match="cancellation_floor"):
+        calibrate_native_b_amplitudes(  # type: ignore[call-arg]
+            case["flux"],
+            case["weights"],
+            covariance=_kernel(case, 1.5),
+            statistic="geometric-mean",
+            target_relative_sd=0.1,
+        )
+    with pytest.raises(TypeError, match="cancellation_floor"):
+        evaluate_native_b_amplitudes(  # type: ignore[call-arg]
+            case["flux"],
+            case["weights"],
+            xr.ones_like(case["flux"]["source"], dtype=float),
+            covariance=_kernel(case, 1.5),
+        )
+
+
+def test_dask_backed_inputs_match_eager_inputs():
+    """Chunked inputs are loaded once and give the eager result."""
+    pytest.importorskip("dask")
+    case = _toy_case()
+    time = xr.DataArray(np.array(["2021-01-01", "2021-07-01"], dtype="datetime64[ns]"), dims="time")
+    flux = xr.concat([case["flux"], case["flux"] * 1.3], dim=time)
+    kwargs = {"covariance": _kernel(case, 1.5), "cancellation_floor": 0.1, "target_relative_sd": 0.1}
+    eager = calibrate_native_b_amplitudes(flux, case["weights"], statistic="geometric-mean", **kwargs)
+    lazy = calibrate_native_b_amplitudes(
+        flux.chunk({"time": 1}),
+        case["weights"].chunk(),
+        statistic="geometric-mean",
+        **kwargs,
+    )
+    xr.testing.assert_allclose(lazy.amplitudes, eager.amplitudes, rtol=1e-12)
+    evaluated = evaluate_native_b_amplitudes(
+        flux.chunk({"time": 1}), case["weights"], eager.amplitudes, **kwargs
+    )
+    xr.testing.assert_allclose(evaluated["achieved_sd"], eager.diagnostics["achieved_sd"], rtol=1e-12)
+
+
+def test_unrelated_scalar_coordinates_are_not_calibration_provenance():
+    """An inlet height on the calibration flux does not block evaluation without it."""
+    case = _toy_case()
+    time = xr.DataArray(np.array(["2021-01-01", "2021-07-01"], dtype="datetime64[ns]"), dims="time")
+    flux = xr.concat([case["flux"], case["flux"] * 1.3], dim=time)
+    kwargs = {"covariance": _kernel(case, 1.5), "cancellation_floor": 0.1, "target_relative_sd": 0.1}
+    january = calibrate_native_b_amplitudes(
+        flux.isel(time=0).assign_coords(height="10m"), case["weights"], statistic="geometric-mean", **kwargs
+    )
+    assert january.calibration_slices == {"time": (time.values[0],)}
+    assert "height" not in january.amplitudes.coords
+    same = evaluate_native_b_amplitudes(flux.isel(time=0), case["weights"], january.amplitudes, **kwargs)
+    np.testing.assert_allclose(same["achieved_sd"], january.diagnostics["achieved_sd"], rtol=1e-12)
+    # The real slice guard still applies.
+    with pytest.raises(ValueError, match="allow_broadcast"):
+        evaluate_native_b_amplitudes(flux.isel(time=1), case["weights"], january.amplitudes, **kwargs)
+
+
+def test_any_covariance_action_is_calibrated_exactly():
+    """A non-separable great-circle action is calibrated against its own ``q.T K q``."""
+    case = _toy_case()
+    matrix = _great_circle_kernel(case, 150.0)
+    target = xr.DataArray([0.1], dims="functional", coords={"functional": ["EUROPE_INNER"]})
+    result = calibrate_native_b_amplitudes(
+        case["flux"],
+        case["weights"],
+        covariance=_DenseAction(case, matrix),
+        cancellation_floor=0.1,
+        target_relative_sd=target,
+        statistic="geometric-mean",
+    )
+    for source in SOURCES:
+        q = (case["flux"].sel(source=source) * case["weights"].sel(functional="EUROPE_INNER")).values.ravel()
+        expected = 0.1 * max(abs(q.sum()), 0.1 * np.abs(q).sum()) / np.sqrt(q @ matrix @ q)
+        assert float(result.amplitudes.sel(source=source)) == pytest.approx(expected, rel=1e-12)
+    # The calibration only applies the action: a separable kernel gives a different answer.
+    separable = calibrate_native_b_amplitudes(
+        case["flux"],
+        case["weights"],
+        covariance=_kernel(case, 1.5, blocked=False),
+        cancellation_floor=0.1,
+        target_relative_sd=target,
+        statistic="geometric-mean",
+    )
+    assert not np.allclose(separable.amplitudes, result.amplitudes)
+
+
+def test_per_source_covariances_match_separate_calls():
+    """A mapping gives each source its own kernel, as one call per source would."""
+    case = _toy_case()
+    covariances = {
+        "co2_FF": _kernel(case, 0.5),
+        "co2_GPP": _kernel(case, 1.5),
+        "co2_TER": _kernel(case, 3.0, blocked=False),
+        "co2_ocean": _DenseAction(case, _great_circle_kernel(case, 300.0)),
+        "unused": _kernel(case, 9.0),
+    }
+    kwargs = {"cancellation_floor": 0.1, "target_relative_sd": 0.1, "statistic": "minimax"}
+    together = calibrate_native_b_amplitudes(case["flux"], case["weights"], covariance=covariances, **kwargs)
+    for source in SOURCES:
+        alone = calibrate_native_b_amplitudes(
+            case["flux"].sel(source=[source]), case["weights"], covariance=covariances[source], **kwargs
+        )
+        np.testing.assert_allclose(together.amplitudes.sel(source=[source]), alone.amplitudes, rtol=1e-12)
+    # The source blocks of a unit-sigma IndependentSourceCovariance can be passed directly.
+    separable = {source: covariances[source] for source in SOURCES[:3]}
+    composite = IndependentSourceCovariance(separable)
+    from_composite = calibrate_native_b_amplitudes(
+        case["flux"].sel(source=SOURCES[:3]),
+        case["weights"],
+        covariance=composite.source_covariances,
+        **kwargs,
+    )
+    xr.testing.assert_allclose(from_composite.amplitudes, together.amplitudes.sel(source=SOURCES[:3]))
+
+
+def test_per_class_amplitudes_refuse_cross_class_correlation():
+    """Correlated classes make per-class targets ambiguous, so they are refused."""
+    # Review example: two cells in different classes with correlation 0.9 and
+    # weights (1, 0) and (1, -1).  Targets 1 and sqrt(0.68) are met by class
+    # amplitudes (1, 0.2) and (1, 1.6) alike.
+    coords = {"lat": [0.0], "lon": [0.0, 1.0]}
+    two = {
+        "flux": xr.DataArray(
+            [[[1.0, 1.0]]], dims=("source", "lat", "lon"), coords={"source": ["s"], **coords}
+        )
+    }
+    matrix = np.array([[1.0, 0.9], [0.9, 1.0]])
+    for a2 in (0.2, 1.6):
+        assert 1.0 + a2**2 - 2 * 0.9 * a2 == pytest.approx(0.68)
+    weights = xr.DataArray(
+        [[[1.0, 0.0]], [[1.0, -1.0]]],
+        dims=("functional", "lat", "lon"),
+        coords={"functional": ["A", "B"], **coords},
+    )
+    classes = xr.DataArray([["x", "y"]], dims=("lat", "lon"), coords=coords)
+    kwargs = {
+        "cancellation_floor": 0.0,
+        "target_sd": xr.DataArray([1.0, np.sqrt(0.68)], dims="functional", coords={"functional": ["A", "B"]}),
+        "amplitude_classes": classes,
+        "statistic": "geometric-mean",
+    }
+    with pytest.raises(ValueError, match="no correlation between amplitude classes"):
+        calibrate_native_b_amplitudes(two["flux"], weights, covariance=_DenseAction(two, matrix), **kwargs)
+    case = _toy_case()
+    flux = case["flux"].sel(source=["co2_GPP"])
+    unblocked = _DenseAction(case, _dense_kernel(case, 1.5, blocked=False))
+    with pytest.raises(ValueError, match="no correlation between amplitude classes"):
+        calibrate_native_b_amplitudes(
+            flux,
+            case["weights"],
+            covariance=unblocked,
+            cancellation_floor=0.1,
+            target_relative_sd=0.1,
+            amplitude_classes=case["classes"],
+            statistic="geometric-mean",
+        )
+    per_class = xr.DataArray(
+        [[0.1, 0.2, 0.3]],
+        dims=("source", "class"),
+        coords={"source": ["co2_GPP"], "class": ["land", "outer", "sea"]},
+    )
+    evaluate_kwargs = {
+        "covariance": unblocked,
+        "cancellation_floor": 0.1,
+        "amplitude_classes": case["classes"],
+    }
+    with pytest.raises(ValueError, match="no correlation between amplitude classes"):
+        evaluate_native_b_amplitudes(flux, case["weights"], per_class, **evaluate_kwargs)
+    # One amplitude per source does not split correlated cells, so it is evaluated.
+    single = evaluate_native_b_amplitudes(
+        flux, case["weights"], per_class.isel({"class": 0}, drop=True), **evaluate_kwargs
+    )
+    assert np.all(single["achieved_sd"] > 0.0)
+
+
+def test_targets_without_flux_warn_and_fail_strict_calibration():
+    """A positive target where the source has no flux cannot be met by any amplitude."""
+    case = _toy_case()
+    flux = case["flux"].sel(source=["co2_FF"])
+    inner = case["weights"].sel(functional="EUROPE_INNER", drop=True)
+    empty = xr.zeros_like(inner)
+    weights = xr.concat([inner, empty], dim=xr.DataArray(["INNER", "EMPTY"], dims="functional"))
+    target = xr.DataArray([1.0, 1.0], dims="functional", coords={"functional": ["INNER", "EMPTY"]})
+    kwargs = {"covariance": _kernel(case, 1.5), "cancellation_floor": 0.1, "statistic": "geometric-mean"}
+    with pytest.warns(
+        UserWarning, match="1 targets are on functionals where the source has no weighted flux"
+    ):
+        result = calibrate_native_b_amplitudes(flux, weights, target_sd=target, **kwargs)
+    status = result.diagnostics["status"].squeeze("source")
+    assert status.sel(functional="EMPTY").item() == "no_flux"
+    assert status.sel(functional="INNER").item() == "met"
+    assert result.diagnostics["fit_status"].item() == "met"
+    with pytest.warns(UserWarning), pytest.raises(ValueError, match="1 targets cannot be met"):
+        calibrate_native_b_amplitudes(flux, weights, target_sd=target, strict=True, **kwargs)
+    with pytest.warns(UserWarning, match="no weighted flux"):
+        evaluate_native_b_amplitudes(
+            flux,
+            weights,
+            result.amplitudes,
+            covariance=kwargs["covariance"],
+            cancellation_floor=0.1,
+            target_sd=target,
+        )
+    # A relative target on a zero total asks for zero SD, which is met trivially.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        relative = calibrate_native_b_amplitudes(flux, weights, target_relative_sd=0.1, strict=True, **kwargs)
+    assert relative.diagnostics["status"].squeeze("source").sel(functional="EMPTY").item() == "zero"
+
+
+def test_evaluation_on_a_subset_of_calibrated_months():
+    """Each requested month uses its own amplitudes; unused months are ignored."""
+    case = _toy_case()
+    time = xr.DataArray(
+        np.array(["2021-01-01", "2021-02-01", "2021-03-01"], dtype="datetime64[ns]"), dims="time"
+    )
+    flux = xr.concat(
+        [case["flux"], case["flux"] * 1.3, case["flux"] * (1.0 + 0.2 * case["flux"]["lat"] - 10.0)], dim=time
+    )
+    kwargs = {"covariance": _kernel(case, 1.5), "cancellation_floor": 0.1, "target_relative_sd": 0.1}
+    calibrated = calibrate_native_b_amplitudes(flux, case["weights"], statistic="minimax", **kwargs)
+    for allow_broadcast in (False, True):
+        subset = evaluate_native_b_amplitudes(
+            flux.isel(time=[1, 2]),
+            case["weights"],
+            calibrated.amplitudes,
+            allow_broadcast=allow_broadcast,
+            **kwargs,
+        )
+        xr.testing.assert_allclose(
+            subset["achieved_sd"], calibrated.diagnostics["achieved_sd"].isel(time=[1, 2]), rtol=1e-12
+        )
+
+
+def test_sparse_masks_match_dense_masks():
+    """Eager sparse and sparse-chunked Dask masks give the dense result."""
+    sparse = pytest.importorskip("sparse")
+    pytest.importorskip("dask")
+    case = _toy_case()
+    kwargs = {
+        "covariance": _kernel(case, 1.5),
+        "cancellation_floor": 0.1,
+        "target_relative_sd": 0.1,
+        "statistic": "geometric-mean",
+    }
+    dense = calibrate_native_b_amplitudes(case["flux"], case["weights"], **kwargs)
+    eager = case["weights"].copy(data=sparse.COO.from_numpy(case["weights"].values))
+    for weights in (eager, eager.chunk({"functional": 1})):
+        result = calibrate_native_b_amplitudes(case["flux"], weights, **kwargs)
+        xr.testing.assert_allclose(result.amplitudes, dense.amplitudes, rtol=1e-12)
+        evaluated = evaluate_native_b_amplitudes(
+            case["flux"],
+            weights,
+            dense.amplitudes,
+            covariance=kwargs["covariance"],
+            cancellation_floor=0.1,
+        )
+        xr.testing.assert_allclose(evaluated["achieved_sd"], dense.diagnostics["achieved_sd"], rtol=1e-12)
+
+
+def test_fit_is_judged_by_its_worst_region():
+    """A fit whose RMS residual is within tolerance is unmet if one region is not."""
+    case = _toy_case()
+    flux = case["flux"].sel(source=["co2_FF"])
+    target = xr.DataArray([0.1, 0.1, 0.13], dims="functional", coords={"functional": FUNCTIONALS})
+    kwargs = {"covariance": _kernel(case, 1.5), "cancellation_floor": 0.1, "target_relative_sd": target}
+    probe = calibrate_native_b_amplitudes(flux, case["weights"], statistic="geometric-mean", **kwargs)
+    rms = probe.diagnostics["fit_rms_log_residual"].item()
+    worst = probe.diagnostics["fit_max_abs_log_residual"].item()
+    assert rms < worst
+    between = np.expm1(0.5 * (rms + worst))
+    result = calibrate_native_b_amplitudes(
+        flux, case["weights"], statistic="geometric-mean", target_rtol=between, **kwargs
+    )
+    assert result.diagnostics["fit_rms_log_residual"].item() <= np.log1p(between)
+    assert result.diagnostics["fit_status"].item() == "unmet"
+    assert "unmet" in result.diagnostics["status"].values
+    loose = calibrate_native_b_amplitudes(
+        flux, case["weights"], statistic="geometric-mean", target_rtol=np.expm1(worst) * 1.01, **kwargs
+    )
+    assert loose.diagnostics["fit_status"].item() == "met"

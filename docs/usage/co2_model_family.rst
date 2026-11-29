@@ -410,13 +410,30 @@ per-source basis, and the per-source native priors of the configured CO₂
 route (:class:`~openghg_inversions.rhime.co2.configuration.Co2MultiSourceNativePrior`,
 including ``marginal`` and ``latent_correlation_floor``). It also takes an
 explicit map from each native source to its retained ``(source,
-tracer_scope)``. GPP, TER and fossil fuel are ``"shared"``. The CO₂ and O₂
-ocean sources are separate sources scoped ``"co2"`` and ``"o2"``, each with its
-own prior, and they are uncorrelated. Nothing is copied from one to the other.
-One coherent reduction over both tracers' rows gives the retained prior, both
-effective sensitivities and the joint unresolved covariance with its CO₂/O₂
-cross block. The O₂ responses must already contain each source's signed O₂
-flux, so no oxidative ratio is applied.
+tracer_scope)``. One coherent reduction over both tracers' rows gives the
+retained prior, both effective sensitivities and the joint unresolved
+covariance with its CO₂/O₂ cross block.
+
+The source states encode two different scientific choices:
+
+- **Land and fossil sources are shared.** GPP, TER and fossil fuel are scoped
+  ``"shared"``: one scaling field multiplies both the source's CO₂ prior flux
+  map and its O₂ prior flux map. OpenGHG Inversions applies no O₂:CO₂
+  oxidative ratio itself. The O₂ flux maps you supply (for example the
+  verification-games O₂ fluxes) must already have the oxidative ratio built
+  in, and the O₂ responses must therefore contain each source's signed O₂
+  flux. Supplying an oxidative ratio to apply to the CO₂ flux instead is a
+  planned follow-up
+  (`#1148 <https://github.com/openghg/openghg_inversions/issues/1148>`_).
+- **Ocean CO₂ and ocean O₂ are separate, independent sources.** They are
+  scoped ``"co2"`` and ``"o2"``, each has its own prior, they are
+  uncorrelated, and nothing is copied from one to the other. The air–sea
+  exchanges are driven by different processes. Ocean CO₂ exchange is buffered
+  by seawater carbonate chemistry, so the air–sea CO₂ flux is not a simple
+  function of the O₂ flux. Ocean O₂ exchange is driven mainly by
+  partial-pressure gradients and solubility, which is largely controlled by
+  temperature, together with biology and ventilation. A fixed ratio would
+  wrongly couple them.
 
 ``rhime prepare --model co2_o2`` builds this preparation from configuration when
 ``[data]`` has build tables instead of ``path``. The layout is the CO₂ route's
@@ -483,11 +500,18 @@ sources:
 - ``source_states`` must map every acquired flux source of each tracer exactly
   once. A shared native source scales both its CO₂ flux source and its O₂ flux
   source.
-- ``flux_tracer`` names the tracer whose prior flux weights a shared source.
-  It is required exactly when that flux is used: by
-  ``restriction = "absolute_flux_weighted_mean"``, or by amplitude calibration
-  of a source without ``sigma``. Tracer-scoped sources are weighted by their
-  own tracer's flux.
+- ``flux_tracer`` picks which of a shared source's two prior flux maps
+  weights it, ``"co2"`` or ``"o2"``. A shared state has a CO₂ prior flux map
+  and an O₂ prior flux map, the latter with the oxidative ratio built in. The
+  flux-weighted restriction (``restriction = "absolute_flux_weighted_mean"``)
+  and amplitude calibration of a source without ``sigma`` each need one map to
+  weight by, so ``flux_tracer`` is required exactly when one of them is used.
+  Because the built-in oxidative ratio varies in space, the choice changes the
+  prior weights. Once an oxidative ratio can be supplied and applied to the
+  CO₂ flux (`#1148 <https://github.com/openghg/openghg_inversions/issues/1148>`_),
+  the CO₂ flux would always be used. Tracer-scoped sources, such as the two
+  ocean sources, are weighted by their own tracer's flux and do not accept
+  ``flux_tracer``.
 - Each channel's boundary representation follows its
   ``[channels.<channel>.boundary]`` choice, or
   ``data.preparation.boundary_representation``.

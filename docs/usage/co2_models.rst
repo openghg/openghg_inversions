@@ -812,7 +812,8 @@ amplitude and kernel, reduced jointly so that the retained state is
 
    [data.preparation.native_prior.calibration]   # amplitudes for sources without sigma
    targets_path = "country-sd-targets.nc"
-   statistic = "geometric-mean"
+   statistic = "geometric-mean"                 # required: "minimax", "geometric-mean" or "median"
+   cancellation_floor = 0.0                     # required, 0 to 1; 0 uses the plain |sum q|
 
    [data.preparation.native_prior.sources.co2_BASE_GPP]
    latitude_correlation_length = 3.0
@@ -861,10 +862,15 @@ sources must have the same lengths and geodesic classes (and class partition).
 
 Sources without ``sigma`` are calibrated with
 :func:`~openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes`
-using their own separable kernel and the window-mean prior flux; the targets
-file holds ``functional_weights`` on ``(functional, lat, lon)`` and
-``target_sd`` or ``target_relative_sd`` on ``(source, functional)``. The
-geometric mean over country totals reproduces the A1-style gross anchor.
+against their own unit-amplitude kernel (separable or geodesic, with their class
+labels) and the window-mean prior flux, so the calibrated amplitude is the
+``sigma`` of the covariance the preparation uses; the targets file holds
+``functional_weights`` on ``(functional, lat, lon)`` and ``target_sd`` or
+``target_relative_sd`` on ``(source, functional)``. ``statistic`` and
+``cancellation_floor`` have no defaults (see :doc:`native_covariance`). The
+geometric mean over country totals reproduces the A1-style gross anchor. A
+source fit is reported ``met`` only when every targeted country is within
+tolerance; the provenance records the worst and the RMS log residual.
 
 ``restriction = "bucket"`` keeps the basis buckets as the conditional-mean lift
 and the bucket affine companion. ``"absolute_flux_weighted_mean"`` uses

@@ -628,3 +628,25 @@ def test_two_basis_choices_recover_projected_posteriors_and_equal_evidence() -> 
         )
 
     np.testing.assert_allclose(reduced_log_evidence, native_log_evidence)
+
+
+def test_native_covariance_products_reject_an_incoherent_pair():
+    """A hand-built restriction and prolongation must satisfy Pi U_* = I."""
+    import dataclasses
+
+    covariance = np.array(
+        [[1.0, 0.2, 0.1, 0.0], [0.2, 1.3, 0.3, 0.1], [0.1, 0.3, 1.5, 0.4], [0.0, 0.1, 0.4, 1.2]]
+    )
+    sensitivity = np.array(
+        [[0.31, -0.27, 0.83, 0.14], [0.22, 0.71, -0.19, 0.53], [-0.41, 0.29, 0.67, 0.91]]
+    )
+    restriction = np.array([[0.5, 0.5, 0.0, 0.0], [0.0, 0.0, 0.3, 0.7]])
+    products = _dense_products(
+        covariance=covariance, sensitivity=sensitivity, restriction=restriction, state_labels=["x", "y"]
+    )
+    with pytest.raises(ValueError, match="not a coherent pair"):
+        dataclasses.replace(products, prolongation=products.prolongation * 1.1)
+    with pytest.raises(ValueError, match="labels differ"):
+        dataclasses.replace(
+            products, prolongation=products.prolongation.assign_coords(state=["y", "x"])
+        )
