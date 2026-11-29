@@ -403,6 +403,130 @@ Dense batches still fill a preallocated complete quadratic observation
 covariance. Changing the batch size changes execution only, not the scientific
 inputs or requested numerical form.
 
+Calibrating native amplitudes
+-----------------------------
+
+:func:`openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes`
+chooses the native grid-cell standard deviation of each source, and optionally
+of each amplitude class, so that the prior SD of declared total-flux
+functionals matches requested relative or absolute targets. For source
+:math:`s` and functional weights :math:`w_r` (for example a country mask times
+cell area) the native weights are :math:`q_{sr} = F_s w_r`, and
+
+.. math::
+
+   \operatorname{SD}_{sr} = \sqrt{q_{sr}^\mathsf{T} B_s q_{sr}}
+   = a_s \sqrt{q_{sr}^\mathsf{T} K_s q_{sr}},
+
+where :math:`K_s` is a unit-amplitude covariance action that the caller
+supplies as ``covariance``: one action for every source, or a mapping from
+source label to its own action. Any
+:class:`~openghg_inversions.native_covariance.NativeCovarianceAction` with a
+unit diagonal works, for example a
+:class:`~openghg_inversions.native_covariance.SeparableExponentialCovariance`
+built with ``sigma=1``, with or without class blocking, or a non-separable
+geodesic kernel. The calibration only applies the action, so the kernel is
+the caller's choice and the calibrated amplitude is exactly the ``sigma`` of
+the covariance built with the same kernel. Each functional costs one action
+per source and amplitude class, so dense :math:`B` is never formed.
+
+With ``amplitude_classes`` the amplitude varies by class,
+:math:`B_s = D_s K_s D_s` with :math:`D_s` holding :math:`a_{sc}` on the cells
+of class :math:`c`. The functionals used in the fit must see no correlation
+between amplitude classes in :math:`K_s`, as when it is blocked by the same
+classes; otherwise the calibration refuses. With cross-class correlation the
+squared SD is quadratic in the amplitudes, and the same targets can be met by
+very different amplitudes. Without it the squared SD is linear in the squared
+amplitudes, and targets that separate the classes determine them uniquely.
+Untargeted (diagnostic) functionals may span correlated classes, and
+``evaluate_native_b_amplitudes`` accepts per-class amplitudes on any kernel:
+for given amplitudes the SD :math:`\sqrt{q^T D K D q}`, cross-class terms
+included, is unique.
+
+Relative targets refer to the cancellation-stabilized scale
+:math:`\max(|\sum q|, f \sum |q|)` with floor fraction :math:`f`
+(``cancellation_floor``, required, with no default), so a mixed-sign total that
+nearly cancels is flagged ``cancellation`` rather than given a near-zero SD
+target. ``cancellation_floor=0`` uses the plain :math:`|\sum q|` scale; the
+choice changes only mixed-sign totals, such as ocean, but there it changes the
+prior, so it is never implied.
+
+With one target per source every statistic gives the same, exact amplitude.
+With several targets (for example several countries) one amplitude cannot meet
+them all, and ``statistic`` (required, with no default) decides how the misses
+:math:`\rho_{sr} = \log(\operatorname{SD}_{sr} / t_{sr})` are shared:
+
+``"minimax"``
+   Makes the largest and smallest :math:`\rho` equal and opposite, which
+   minimises the worst region's miss. It is the most sensitive to an outlying
+   region, so no region is left far from its target, at the cost of the
+   typical region.
+``"geometric-mean"``
+   Makes the mean :math:`\rho` zero, the least-squares fit in log SD. An
+   outlying region pulls the amplitude part of the way towards itself.
+``"median"``
+   Makes the median ratio one, matching the median rules of
+   ``calibrate_basis_prior_stdev`` and the verification-games prototype. It
+   ignores how far outlying regions are, so one region can stay far off.
+
+Check ``log_sd_residual`` in the diagnostics whichever statistic is used.
+Per-class amplitudes use a bounded least-squares fit and require the targets
+to identify every class. Each target is reported ``met`` or ``unmet`` against
+``target_rtol``, or ``at_bound`` when it depends on a class that the targets
+drove towards zero. Each source fit (``fit_status``) is judged by its worst
+declared target: it is ``met`` only when every targeted region is within
+``target_rtol``, so a single region far from its target is never hidden by an
+average. ``fit_max_abs_log_residual`` (over every declared target) and
+``fit_rms_log_residual`` (over the fitted targets) are reported beside it.
+
+Two kinds of target cannot be met by any amplitude. Each is left out of the
+fit, so the source's other targets are still met (one target broadcast over
+every region still calibrates where there is flux), and each kind raises one
+warning:
+
+``no_flux``
+   A positive target on a functional where the source has no weighted flux,
+   for example an absolute ocean target on a landlocked country.
+``zero_reference``
+   A relative target on a functional with flux whose target scale is zero.
+   This needs ``cancellation_floor=0`` and a signed total of exactly zero: the
+   target asks for zero SD, which no positive amplitude gives. Use a positive
+   floor or an absolute target.
+
+A source with such a target has ``fit_status`` ``no_flux`` or
+``zero_reference`` (``unmet`` or ``at_bound`` take precedence when a fitted
+region also fails), never ``met``, and its worst log residual is infinite.
+``strict=True`` raises whenever a source fit is not ``met``. A relative target
+on a functional without weighted flux asks for zero SD and gets it; it is
+reported ``zero``.
+With one amplitude, inconsistent regional targets therefore give an ``unmet``
+fit whichever statistic is chosen; ``"minimax"`` makes the worst miss as small
+as it can be.
+
+Every combination of the flux's other dimensions, such as ``time``, is
+calibrated independently, so per-month calibration is the default. The
+amplitudes record the slice they were calibrated for, as a dimension or as a
+scalar coordinate named in ``slice_coords`` (``("time",)`` by default; other
+scalar coordinates, such as an inlet height, are ignored), and
+``evaluate_native_b_amplitudes`` refuses to apply them to another slice, to
+several slices, or to a flux without the slice label unless
+``allow_broadcast=True``. That opt-in lets you check a frozen policy, such as
+one month's amplitudes scaled by a factor for every month. The amplitudes
+depend on the kernel: with a fixed target, a longer correlation raises the unit
+SD of a same-signed total and lowers the amplitude, so build :math:`B` from the
+same action that was used to calibrate it, with its ``sigma`` replaced by the
+amplitude. Inputs are densified and loaded into memory once, so a Dask-backed
+or sparse flux or mask is computed once. Evaluating on a subset of the
+calibrated slices uses each slice's own amplitudes.
+
+This is the native counterpart of
+``basis.prior_uncertainty.calibrate_basis_prior_stdev``, which calibrates
+independent retained basis-state widths instead. Native amplitudes fix
+:math:`B` before coherent reduction, so the reduced prior they induce is
+already calibrated; do not also apply a retained-prior recalibration to the
+same sources, or their uncertainty is calibrated twice. Sources are
+independent, so a GPP/TER native cross-correlation is not modelled.
+
 Correspondence with ``verification-games``
 -------------------------------------------
 
@@ -446,6 +570,20 @@ strategy.
        unresolved observation covariance for separable and class-blocked
        covariance. The compatibility-oriented ``PreserveBucketProlongation``
        remains available for bucket bases.
+   * - Native ``B`` amplitude calibration to regional targets
+       (``direct-europe-sector`` mode of
+       ``calibrate_regional_land_b_amplitudes``)
+     - Partial port: single-source targets only
+     - With one same-signed target per source (such as the inner-European FF,
+       GPP or TER total) ``calibrate_native_b_amplitudes`` reproduces the
+       prototype amplitudes for any ``cancellation_floor`` (``0`` matches the
+       prototype's plain absolute total exactly). The prototype's cancellation
+       floor applies to
+       cross-source net-biosphere and net-land totals, which are not ported
+       because OGI sources are independent; here ``cancellation_floor`` applies
+       within one source's total (for example mixed-sign ocean flux) and has no
+       prototype counterpart. The robust regularised fit of the
+       ``stabilized-regional`` mode is not ported either.
    * - Cross-source covariance, arbitrary reporting functionals :math:`Q`,
        :math:`B_\perp` products, coherent likelihood reduction, reconstruction,
        and covariance approximation
@@ -457,5 +595,6 @@ API reference
 -------------
 
 See :mod:`openghg_inversions.native_covariance`,
-:mod:`openghg_inversions.source_covariance`, and
+:mod:`openghg_inversions.source_covariance`,
+:mod:`openghg_inversions.native_b_calibration`, and
 :mod:`openghg_inversions.basis.covariance_products` for the public interfaces.
