@@ -273,7 +273,9 @@ def prepare_surface_site(
             Duplicate aliases for any role are rejected; unrelated fields are preserved.
         retain_temporal_footprints: Retain the first 24 resolved hours for
             temporal aggregation error. Requires native footprint releases to
-            coincide with the aligned observations.
+            coincide with the aligned observations. The output adds
+            ``fp_temporal_aggregation(temporal_source, time, lat, lon, temporal_lag)``
+            in ``s m2 / mol``, with a ``temporal_lag_count`` coordinate per source.
 
     Returns:
         Dataset with aligned ``mf``, available errors/filter fields,
@@ -509,6 +511,8 @@ def _surface_site_responses(
         site["fp_temporal_aggregation"] = xr.concat(
             footprints, dim=xr.IndexVariable("temporal_source", list(temporal_footprints)),
             join="outer", fill_value=0.0,
+        ).transpose("temporal_source", "time", "lat", "lon", "temporal_lag").assign_coords(
+            temporal_lag_count=("temporal_source", [fp.sizes["temporal_lag"] for fp in footprints]),
         ).assign_attrs({**first.attrs, "units": "s m2 / mol"})
     site["fp_x_flux_sectoral"] = sectoral
     site["fp_x_flux"] = sectoral.sum("source", skipna=False, keep_attrs=True)

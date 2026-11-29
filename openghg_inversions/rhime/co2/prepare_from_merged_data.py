@@ -141,7 +141,7 @@ def prepare_co2_from_merged_data(
     )
     # Hourly operands are selected by the final retained labels after normal filtering.
     site_data = {
-        site: dataset.drop_vars(("fp_temporal_aggregation", "temporal_source", "temporal_lag"), errors="ignore")
+        site: dataset.drop_vars(("fp_temporal_aggregation", "temporal_source", "temporal_lag", "temporal_lag_count"), errors="ignore")
         for site, dataset in merged_data.site_data.items()
     }
     if use_bc:
@@ -205,7 +205,7 @@ def prepare_co2_from_merged_data(
         temporal = temporal_aggregation_covariance(
             template=reduction.unresolved_observation_covariance,
             site_data=merged_data.site_data,
-            flux_data=merged_data.flux_data,
+            flux_data={**merged_data.flux_data, **merged_data.temporal_flux_data},
             spatial=SeparableExponentialCovariance(
                 native_sensitivity.lat, native_sensitivity.lon, sigma=config.temporal_aggregation_stdev,
                 correlation_length=prior.correlation_length,

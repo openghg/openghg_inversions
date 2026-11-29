@@ -23,7 +23,8 @@ def test_temporal_covariance_matches_mass_conserving_native_contrasts():
         data[site] = xr.Dataset(
             {"fp_temporal_aggregation": (("temporal_source", "time", "lat", "lon", "temporal_lag"),
                                          fields[row:row + 1][None])},
-            coords={"temporal_source": ["a"], "time": [time], "temporal_lag": [0, 1], **grid},
+            coords={"temporal_source": ["a"], "temporal_lag_count": ("temporal_source", [2]),
+                    "time": [time], "temporal_lag": [0, 1], **grid},
         ).chunk({"time": 1})
     fluxes = {"a": xr.Dataset(
         {"flux": (("time", "lat", "lon"), flux, {"units": "mol / m2 / s"})},
@@ -58,3 +59,37 @@ def test_temporal_covariance_matches_mass_conserving_native_contrasts():
         np.testing.assert_allclose(contrast.sum(axis=0), 0, atol=1e-13)
         expected += np.einsum("hrc,cd,hsd->rs", contrast, spatial_dense, contrast)
     xr.testing.assert_allclose(got, template.copy(data=expected))
+
+
+def test_padded_lags_do_not_extend_short_source_months():
+    """Only the long source spans December when fields share a padded lag axis."""
+    when = pd.Timestamp("2020-01-01T02")
+    grid = {"lat": [0.0], "lon": [0.0]}
+    labels = pd.MultiIndex.from_tuples([("A", when)], names=("site", "time"))
+    template = xr.DataArray(
+        [[0.0]], dims=("observation", "observation_col"),
+        coords={
+            **xr.Coordinates.from_pandas_multiindex(labels, "observation"),
+            **xr.Coordinates.from_pandas_multiindex(labels.set_names(["site_col", "time_col"]), "observation_col"),
+        },
+        attrs={"units": "ppm^2"},
+    )
+    site = xr.Dataset(
+        {"fp_temporal_aggregation": (("temporal_source", "time", "lat", "lon", "temporal_lag"), np.ones((2, 1, 1, 1, 5)))},
+        coords={"temporal_source": ["short", "long"], "temporal_lag_count": ("temporal_source", [2, 5]),
+                "time": [when], "temporal_lag": np.arange(5), **grid},
+    )
+    flux = {}
+    for source, start in (("short", "2020-01-01"), ("long", "2019-12-01")):
+        time = pd.date_range(start, "2020-02-01", freq="h", inclusive="left")
+        flux[source] = xr.Dataset(
+            {"flux": (("time", "lat", "lon"), np.full((len(time), 1, 1), 1e-6), {"units": "mol m-2 s-1"})},
+            coords={"time": time, **grid},
+        )
+    spatial = SeparableExponentialCovariance(site.lat, site.lon)
+    got = temporal_aggregation_covariance(
+        template=template, site_data={"A": site}, flux_data=flux, spatial=spatial, observation_units="ppm",
+    )
+    hours_per_month = 31 * 24
+    expected = 7 - (2**2 + 3**2 + 2**2) / hours_per_month
+    np.testing.assert_allclose(got.item(), expected)

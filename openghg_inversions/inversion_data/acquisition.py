@@ -39,7 +39,7 @@ from openghg_inversions.inversion_data.surface import (
     TransportMode, _attach_surface_provenance, _dataset, _observation_roles,
     _resolve_surface_observations, _surface_site_responses, _validate_platform,
 )
-from openghg_inversions.inversion_data._surface_support import _time_index, required_flux_support
+from openghg_inversions.inversion_data._surface_support import _resolved_hours, _time_index, required_flux_support
 from openghg_inversions.inversion_data._surface_schema import _validate_surface_forcing, _validate_surface_transport
 
 logger = logging.getLogger(__name__)
@@ -90,6 +90,8 @@ class MergedData:
             and data-version identities. Missing input records default to
             unknown identities; unexpected input labels are rejected. These
             descriptions do not establish scientific compatibility.
+        temporal_flux_data: Complete hourly source-month flux views for sources
+            needing extra coverage. Other sources use their ordinary flux view.
         acquisition: Known retrieval choices, checked by
             :meth:`validate_for_preparation` when a caller supplies this record
             to a runner. Missing facts remain unknown.
@@ -102,15 +104,18 @@ class MergedData:
     split_by_sectors: bool = False
     provenance: MergedDataProvenance = field(default_factory=MergedDataProvenance)
     acquisition: AcquisitionFacts = field(default_factory=AcquisitionFacts)
+    temporal_flux_data: dict[str, xr.Dataset] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if set(self.site_data) != set(self.site_options.sites):
             raise ValueError("Site datasets must match retained SiteOptions labels.")
-        datasets = [*self.site_data.values(), *self.flux_data.values()]
+        datasets = [*self.site_data.values(), *self.flux_data.values(), *self.temporal_flux_data.values()]
         if self.boundary_data is not None:
             datasets.append(self.boundary_data)
         if any(not isinstance(data, xr.Dataset) for data in datasets):
             raise TypeError("MergedData accepts xarray datasets, not OpenGHG wrappers.")
+        if not self.temporal_flux_data.keys() <= self.flux_data.keys():
+            raise ValueError("Temporal flux sources must also have ordinary flux data.")
         if any(not isinstance(source, str) for source in self.flux_data):
             raise TypeError("Flux source labels must be strings.")
         if (
@@ -298,6 +303,7 @@ class MergedData:
             split_by_sectors=self.split_by_sectors,
             provenance=self.provenance.retain_sites(site_data),
             acquisition=self.acquisition,
+            temporal_flux_data=dict(self.temporal_flux_data),
         )
 
     @classmethod
@@ -381,6 +387,7 @@ class MergedData:
             boundary_data=acquired.boundary_data, site_options=acquired.site_options,
             split_by_sectors=acquired.split_by_sectors, provenance=acquired.provenance,
             acquisition=acquired.acquisition,
+            temporal_flux_data=acquired.temporal_flux_data,
         )
 
 
@@ -817,8 +824,6 @@ def acquire_surface_data(
         for mode in set(transport.values())
     ]
     flux_first = min(first for first, _ in support)
-    if retain_temporal_footprints:
-        flux_first = flux_first.to_period("M").start_time
     flux_last = max(last for _, last in support)
     # OpenGHG 0.17 subtracts one second from end_date twice, once when searching the metastore
     # (retrieve/_search.py) and again when slicing the retrieved data (dataobjects/_basedata.py,
@@ -832,6 +837,23 @@ def acquire_surface_data(
         flux_non_finite_check=flux_non_finite_check,
         allow_older_flux=False, include_previous_interval=True,
     )
+    temporal_flux = {}
+    if retain_temporal_footprints:
+        first_hour = min(
+            native.indexes["time"][0] - pd.Timedelta(hours=int(_resolved_hours(native)[:24][-1]))
+            for _, _, native in resolved_sites.values()
+        )
+        month_start = first_hour.to_period("M").start_time
+        extra_sources = [
+            source for source, mode in transport.items()
+            if mode == "time_resolved" and retrieved_flux[source].data.indexes["time"][0] > month_start
+        ]
+        if extra_sources:
+            temporal_flux = get_flux_data(
+                sources=extra_sources, species=species, domain=domain,
+                start_date=str(month_start), end_date=str(query_end), store=flux_store,
+                flux_non_finite_check=flux_non_finite_check, allow_older_flux=False,
+            )
     flux_provenance = {source: selected_provenance(value, flux_store) for source, value in retrieved_flux.items()}
     flux_dict = {
         source: _with_selected_provenance(value, flux_provenance[source])
@@ -891,6 +913,7 @@ def acquire_surface_data(
     return MergedData(
         site_data=merged_sites,
         flux_data={source: value.data for source, value in flux_dict.items()},
+        temporal_flux_data={source: value.data for source, value in temporal_flux.items()},
         boundary_data=bc_data.data if bc_data is not None else None,
         site_options=retained, split_by_sectors=split_by_sectors,
         provenance=MergedDataProvenance.from_retrieval(

@@ -19,6 +19,7 @@ from typing import Any, Literal, Self, cast
 import pandas as pd
 import numpy as np
 import xarray as xr
+from scipy.linalg import cho_factor
 from openghg.util import (  # pyright: ignore[reportPrivateImportUsage, reportAttributeAccessIssue]
     cf_ureg,
 )
@@ -1157,6 +1158,18 @@ def prepare_co2_inputs(
         values = np.asarray(temporal.values)
         if not np.isfinite(values).all() or not np.allclose(values, values.T, atol=0):
             raise ValueError("Temporal aggregation covariance must be finite and symmetric.")
+        # A diagonal shift tolerates roundoff in rank-deficient covariance products.
+        scale = np.max(np.abs(np.diag(values)), initial=0.0)
+        if scale == 0:
+            if np.any(values):
+                raise ValueError("Temporal aggregation covariance must be positive semidefinite.")
+        else:
+            regularized = np.array(values, dtype=np.float64, order="F")
+            regularized.flat[::len(regularized) + 1] += _PSD_TOLERANCE * scale
+            try:
+                cho_factor(regularized, overwrite_a=True, check_finite=False)
+            except np.linalg.LinAlgError as exc:
+                raise ValueError("Temporal aggregation covariance must be positive semidefinite.") from exc
         functionals = reduction.functional_products
         if functionals is not None and functionals.reduction_identity != reduction.identity:
             raise ValueError("Country functional products belong to a different coherent reduction.")

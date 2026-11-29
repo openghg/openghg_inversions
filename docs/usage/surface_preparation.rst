@@ -176,8 +176,10 @@ support across retained sites and sources. A 24-hour history is the usual case;
 120-hour histories also use their actual lag coordinates. No fixed history cap
 or preceding-month assumption is imposed. Legacy ``fp_HiTRes`` excludes its final
 residual entry when deriving resolved history. Unused releases and dropped sites
-do not enlarge the request. A history that crosses a month boundary requires its
-actual preceding hours, rather than the full preceding month.
+do not enlarge the ordinary request. A history that crosses a month boundary
+requires its actual preceding hours. Opt-in :ref:`co2-temporal-aggregation`
+also requires complete months for the hourly lags used by that term. Those
+extra flux hours serve temporal covariance only.
 
 All sources are queried over the common required span so mixed integrated and
 resolved modes can retain compatible native axes. Retrieval includes the
@@ -185,7 +187,12 @@ preceding declared intervals, including calendar labels offset from month or yea
 starts. The getter resolves one common effective span for all sources; when
 period metadata are absent, a returned cadence can trigger one bounded common
 earlier request without applying source padding again.
-The full retrieved native flux support is retained. Explicit surface native
+The ordinary native flux support is retained for forward modelling, basis
+fitting and reporting. With ``retain_temporal_footprints=True``, the site
+dataset also carries ``fp_temporal_aggregation`` in ``s m2 / mol`` with
+dimensions ``(temporal_source, time, lat, lon, temporal_lag)``.
+The ``temporal_lag_count`` coordinate records each source's valid length on
+the lag axis, in hours from zero. Explicit surface native
 prior-flux reporting sorts source labels and converts to the first sorted
 source's flux units. Default acquisition retains source insertion order.
 Older-inventory relabelling and climatological year reuse are disabled.

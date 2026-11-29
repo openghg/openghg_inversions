@@ -438,17 +438,26 @@ def test_sparse_boundary_weights_through_surface_preparation(inputs, lazy):
 
 
 
-@pytest.mark.parametrize("retain_temporal", [False, True])
+@pytest.mark.parametrize(("retain_temporal", "lag_count", "shift_days", "extra"), [
+    (False, 2, 0, False),
+    (True, 2, 0, True),
+    (True, 120, 4, False),
+])
 def test_resolved_acquisition_requests_history_and_complete_months(
-    inputs, monkeypatch, compatible_provider, retain_temporal,
+    inputs, monkeypatch, compatible_provider, retain_temporal, lag_count, shift_days, extra,
 ):
     obs, fp, flux = resolved_inputs(inputs)
-    obs = obs.rename({"co2": "o2"})
+    shift = pd.Timedelta(days=shift_days)
+    obs = obs.rename({"co2": "o2"}).assign_coords(time=obs.time + shift)
+    resolved = fp.fp_time_resolved.isel(H_back=0, drop=True).expand_dims(H_back=np.arange(lag_count))
+    fp = fp.drop_dims("H_back").assign(fp_time_resolved=resolved).assign_coords(time=fp.time + shift)
+    ordinary_start = obs.indexes["time"][0] - pd.Timedelta(hours=lag_count)
     requests = []
 
     def get_flux(**kwargs):
         requests.append(kwargs)
-        return {"a": SimpleNamespace(data=flux, metadata={})}
+        span = flux.sel(time=slice(pd.Timestamp(kwargs["start_date"]), None))
+        return {"a": SimpleNamespace(data=span, metadata={})}
 
     monkeypatch.setattr(acquisition, "get_flux_data", get_flux)
     monkeypatch.setattr(acquisition, "get_obs_data", lambda **kw: SimpleNamespace(data=obs, metadata={}))
@@ -465,11 +474,16 @@ def test_resolved_acquisition_requests_history_and_complete_months(
         retain_temporal_footprints=retain_temporal,
     )
     assert requests[0]["allow_older_flux"] is False
-    expected_start = "2019-12-01" if retain_temporal else "2019-12-31 22:00"
-    assert pd.Timestamp(requests[0]["start_date"]) == pd.Timestamp(expected_start)
+    assert pd.Timestamp(requests[0]["start_date"]) == ordinary_start
+    assert result.flux_data["a"].indexes["time"][0] == ordinary_start
+    assert len(requests) == (2 if extra else 1)
+    if extra:
+        assert pd.Timestamp(requests[1]["start_date"]) == pd.Timestamp("2019-12-01")
+        assert result.temporal_flux_data["a"].indexes["time"][0] == pd.Timestamp("2019-12-01")
+    else:
+        assert not result.temporal_flux_data
     assert ("fp_temporal_aggregation" in result.site_data["MHD"]) == retain_temporal
     assert pd.Timestamp(requests[0]["end_date"]) - pd.Timedelta(seconds=2) + pd.Timedelta("1ns") == pd.Timestamp("2020-02-01")
-    assert result.flux_data["a"] is flux
 
 
 @pytest.mark.parametrize("representation", ["split", "legacy"])
