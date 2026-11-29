@@ -359,8 +359,12 @@ per source and amplitude class, so dense :math:`B` is never formed.
 
 With ``amplitude_classes`` the amplitude varies by class,
 :math:`B_s = D_s K_s D_s` with :math:`D_s` holding :math:`a_{sc}` on the cells
-of class :math:`c`. The classes need not match any blocking of :math:`K_s`:
-cross-class correlations of :math:`K_s` are kept in the functional variances.
+of class :math:`c`. The targeted functionals must see no correlation between
+amplitude classes in :math:`K_s`, as when it is blocked by the same classes;
+otherwise the calibration refuses. With cross-class correlation the squared SD
+is quadratic in the amplitudes, and the same targets can be met by very
+different amplitudes. Without it the squared SD is linear in the squared
+amplitudes, and targets that separate the classes determine them uniquely.
 
 Relative targets refer to the cancellation-stabilized scale
 :math:`\max(|\sum q|, f \sum |q|)` with floor fraction :math:`f`
@@ -397,6 +401,11 @@ region: it is ``met`` only when every targeted region is within
 ``target_rtol``, so a single region far from its target is never hidden by an
 average. ``fit_max_abs_log_residual`` and ``fit_rms_log_residual`` are reported
 beside it, and ``strict=True`` raises when a fit is ``unmet`` or ``at_bound``.
+A positive target on a functional where the source has no weighted flux (for
+example an absolute ocean target on a landlocked country) cannot be met by any
+amplitude: it is reported ``no_flux`` with a warning and left out of the fit,
+so one target broadcast over every region still works, and ``strict=True``
+raises.
 With one amplitude, inconsistent regional targets therefore give an ``unmet``
 fit whichever statistic is chosen; ``"minimax"`` makes the worst miss as small
 as it can be.
@@ -413,8 +422,9 @@ one month's amplitudes scaled by a factor for every month. The amplitudes
 depend on the kernel: with a fixed target, a longer correlation raises the unit
 SD of a same-signed total and lowers the amplitude, so build :math:`B` from the
 same action that was used to calibrate it, with its ``sigma`` replaced by the
-amplitude. Inputs are loaded into memory once, so a Dask-backed flux is
-computed once.
+amplitude. Inputs are densified and loaded into memory once, so a Dask-backed
+or sparse flux or mask is computed once. Evaluating on a subset of the
+calibrated slices uses each slice's own amplitudes.
 
 This is the native counterpart of
 ``basis.prior_uncertainty.calibrate_basis_prior_stdev``, which calibrates
