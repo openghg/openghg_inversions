@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from openghg.util._units import cf_ureg
+from numba import njit
 
 from openghg_inversions._timing import timed
 from openghg_inversions.array_ops import to_dense
@@ -50,6 +51,58 @@ def _add_gram(
         rhs = xr.DataArray(response[block], dims=("row", "lat", "lon"), coords={"lat": lat, "lon": lon})
         applied = spatial.apply(rhs).values.reshape(len(rows[block]), -1)
         target[np.ix_(rows, rows[block])] += weight * (flat @ applied.T)
+
+
+def _unblocked_spatial_correlations(
+    spatial: SeparableExponentialCovariance,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Return adjacent covariances for the separable exponential factors."""
+    if spatial.class_labels is not None:
+        return None
+    dy = np.abs(np.diff(spatial.latitude.values.astype(float)))
+    dx = np.abs(np.diff(spatial.longitude.values.astype(float)))
+    return np.exp(-dy / spatial.latitude_correlation_length), np.exp(-dx / spatial.longitude_correlation_length)
+
+
+@njit(cache=True)
+def _apply_exponential_factor(response: np.ndarray, rho_y: np.ndarray, rho_x: np.ndarray) -> None:
+    """Right-multiply by the two exponential Cholesky factors in place."""
+    ny, nx = response.shape[1:]
+    y_weight = np.ones(ny)
+    x_weight = np.ones(nx)
+    y_weight[1:] = np.sqrt(1.0 - rho_y**2)
+    x_weight[1:] = np.sqrt(1.0 - rho_x**2)
+    for grid in response:
+        for y in range(ny):
+            for x in range(nx - 2, -1, -1):
+                grid[y, x] += rho_x[x] * grid[y, x + 1]
+        for y in range(ny - 2, -1, -1):
+            for x in range(nx):
+                grid[y, x] += rho_y[y] * grid[y + 1, x]
+        for y in range(ny):
+            for x in range(nx):
+                grid[y, x] *= y_weight[y] * x_weight[x]
+
+
+def _hourly_gram(
+    response: np.ndarray,
+    spatial: SeparableExponentialCovariance,
+    correlations: tuple[np.ndarray, np.ndarray],
+) -> np.ndarray:
+    """Form H S H.T via the separable square root of the occupied grid."""
+    if not np.isfinite(response).all():
+        raise ValueError("Temporal footprint response must be finite.")
+    y, x = np.nonzero(np.any(response, axis=0))
+    if not y.size:
+        return np.zeros((len(response), len(response)))
+
+    # The kernel of the cropped grid is exactly the corresponding submatrix.
+    south, north, west, east = y.min(), y.max(), x.min(), x.max()
+    cropped = response[:, south:north + 1, west:east + 1].copy(order="C")
+    rho_y, rho_x = correlations
+    _apply_exponential_factor(cropped, rho_y[south:north], rho_x[west:east])
+    factor = cropped.reshape(len(cropped), -1)
+    return spatial.sigma**2 * (factor @ factor.T)
 
 
 def temporal_aggregation_covariance(
@@ -101,6 +154,7 @@ def temporal_aggregation_covariance(
     if not times.equals(times.floor("h")):
         raise ValueError("Temporal aggregation requires releases on UTC hour boundaries.")
     native_shape = (spatial.latitude.size, spatial.longitude.size)
+    correlations = _unblocked_spatial_correlations(spatial)
 
     footprints = {}
     for site in sites.unique():
@@ -165,7 +219,10 @@ def temporal_aggregation_covariance(
                         hourly_rows = np.concatenate(row_parts)
                         response = np.concatenate(response_parts) * monthly_scale
                         np.nan_to_num(response, copy=False, nan=0, posinf=np.inf, neginf=-np.inf)
-                        _add_gram(output, hourly_rows, response, spatial)
+                        if correlations is None:
+                            _add_gram(output, hourly_rows, response, spatial)
+                        else:
+                            output[np.ix_(hourly_rows, hourly_rows)] += _hourly_gram(response, spatial, correlations)
                         monthly_response[np.searchsorted(month_rows, hourly_rows)] += response
             with timed("co2.temporal.monthly_covariance", source=source, month=str(month)):
                 _add_gram(output, month_rows, monthly_response, spatial, weight=-1 / ((end - start) / pd.Timedelta("1h")))

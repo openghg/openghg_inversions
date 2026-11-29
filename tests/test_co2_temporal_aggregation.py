@@ -5,7 +5,11 @@ import pandas as pd
 import xarray as xr
 
 from openghg_inversions.native_covariance import SeparableExponentialCovariance
-from openghg_inversions.rhime.co2.temporal_aggregation import temporal_aggregation_covariance
+from openghg_inversions.rhime.co2.temporal_aggregation import (
+    _hourly_gram,
+    _unblocked_spatial_correlations,
+    temporal_aggregation_covariance,
+)
 
 
 def test_temporal_covariance_matches_mass_conserving_native_contrasts():
@@ -59,6 +63,21 @@ def test_temporal_covariance_matches_mass_conserving_native_contrasts():
         np.testing.assert_allclose(contrast.sum(axis=0), 0, atol=1e-13)
         expected += np.einsum("hrc,cd,hsd->rs", contrast, spatial_dense, contrast)
     xr.testing.assert_allclose(got, template.copy(data=expected))
+
+
+def test_hourly_gram_matches_full_spatial_action_after_cropping():
+    """Check the two-axis Cholesky action when the occupied grid is offset."""
+    rng = np.random.default_rng(671)
+    h = np.zeros((4, 5, 6))
+    h[:, 1:4, 2:5] = rng.normal(size=(4, 3, 3))
+    response = xr.DataArray(
+        h, dims=("row", "lat", "lon"), coords={"lat": [0, .2, .5, .75, 1], "lon": [0, .5, 1, 1.45, 2, 2.5]},
+    )
+    spatial = SeparableExponentialCovariance(response.lat, response.lon, sigma=0.3, correlation_length=3.0)
+    correlations = _unblocked_spatial_correlations(spatial)
+    assert correlations is not None
+    expected = h.reshape(len(h), -1) @ spatial.apply(response).values.reshape(len(h), -1).T
+    np.testing.assert_allclose(_hourly_gram(h, spatial, correlations), expected, rtol=1e-13)
 
 
 def test_padded_lags_do_not_extend_short_source_months():
