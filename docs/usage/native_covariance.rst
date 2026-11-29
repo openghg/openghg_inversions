@@ -413,7 +413,12 @@ warning:
 
 ``no_flux``
    A positive target on a functional where the source has no weighted flux,
-   for example an absolute ocean target on a landlocked country.
+   for example an absolute ocean target on a landlocked country. More
+   precisely, no admissible amplitude gives the functional a positive SD. With
+   one amplitude per source that is a zero ``unit_sd``. With per-class
+   amplitudes it means every class's own variance is zero: correlated classes
+   can cancel at equal amplitudes (``unit_sd`` zero) and still give a positive
+   SD at unequal ones, and regions are scored on the achieved SD.
 ``zero_reference``
    A relative target on a functional with flux whose target scale is zero.
    This needs ``cancellation_floor=0`` and a signed total of exactly zero: the
