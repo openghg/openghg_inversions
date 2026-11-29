@@ -1,8 +1,7 @@
 """Explicit continuous-surface CO2/O2 preparation beside ModelScenario.
 
-This pilot uses OpenGHG's public integrated convolution and private alignment
-and resolved convolution helpers. Missing named operations fail explicitly;
-private imports can migrate when equivalent public operations become available.
+OpenGHG owns the alignment and convolution. Native float32 hourly histories
+on matching grids use its public Numba operator with bounded chunks.
 """
 
 from __future__ import annotations
@@ -19,6 +18,8 @@ from openghg.dataobjects import BoundaryConditionsData, FluxData, FootprintData,
 import numpy as np
 import pandas as pd
 import xarray as xr
+
+from openghg_inversions.array_ops import to_dense
 
 from ._surface_support import _time_index, validate_flux_coverage as _coverage
 from ._provenance import footprint_metadata, selected_provenance
@@ -49,14 +50,55 @@ def _surface_operations() -> tuple[
     """Small dependency seam for provider-owned alignment and convolution."""
     try:
         from openghg.analyse._alignment import resample_obs_and_other
-        from openghg.analyse import fp_x_flux_integrated
+        from openghg.analyse import fp_x_flux_integrated, fp_x_flux_time_resolved_numba
         from openghg.analyse._modelled_obs import fp_x_flux_time_resolved
     except ImportError as exc:
         raise RuntimeError(
             "Surface preparation requires OpenGHG alignment and integrated/time-resolved "
-            "convolution helpers. Install a compatible OpenGHG development revision."
+            "convolution helpers. Install OpenGHG 0.20.0 or newer."
         ) from exc
-    return resample_obs_and_other, partial(fp_x_flux_integrated, allow_climatology=False), fp_x_flux_time_resolved
+    return (
+        resample_obs_and_other,
+        partial(fp_x_flux_integrated, allow_climatology=False),
+        partial(_resolved_surface_response, bounded=fp_x_flux_time_resolved_numba, legacy=fp_x_flux_time_resolved),
+    )
+
+
+def _resolved_surface_response(
+    footprint: xr.DataArray | xr.Dataset,
+    flux: xr.Dataset,
+    *,
+    bounded: Callable[..., xr.DataArray],
+    legacy: Callable[[xr.DataArray | xr.Dataset, xr.Dataset], xr.DataArray],
+) -> xr.DataArray:
+    """Select the bounded provider for compatible hourly transport inputs.
+
+    The legacy operator owns spatial remapping, other lag/phase conventions
+    and higher precision. The Numba provider stores its monthly mean in float32
+    and multiplies numeric values directly, so convert both operands to SI.
+    """
+    resolved = footprint if isinstance(footprint, xr.DataArray) else footprint.fp_time_resolved
+    lags = resolved.H_back.values[:-1] if isinstance(footprint, xr.DataArray) else resolved.H_back.values
+    fields = (footprint,) if isinstance(footprint, xr.DataArray) else footprint.data_vars.values()
+    inventory = flux.flux
+    same_grid = all(resolved.indexes[dim].equals(inventory.indexes[dim]) for dim in ("lat", "lon"))
+    phase = resolved.indexes["time"][0] - inventory.indexes["time"][0]
+    float32_inputs = all(field.dtype == np.dtype("float32") for field in (*fields, inventory))
+    if (not same_grid or phase % pd.Timedelta("1h") or not float32_inputs
+            or not np.array_equal(lags, np.arange(len(lags)))):
+        return legacy(footprint, flux)
+    normalized: xr.DataArray | xr.Dataset
+    if isinstance(footprint, xr.DataArray):
+        normalized = to_dense(_convert(footprint, "s m2 / mol"))
+    else:
+        normalized = footprint.map(lambda field: to_dense(_convert(field, "s m2 / mol")))
+    inventory = to_dense(_convert(inventory, "mol / m2 / s"))
+    # The released halo kernel reads footprint blocks in time/lat/lon/lag order.
+    return bounded(
+        normalized.transpose("time", "lat", "lon", "H_back"),
+        inventory.transpose("time", "lat", "lon"),
+        time_chunk=24, lat_chunk=128, lon_chunk=128,
+    ).isel(source=0, drop=True).transpose(*inventory.dims)
 
 
 def _regular_footprint_times(footprint: xr.Dataset) -> pd.DatetimeIndex:
