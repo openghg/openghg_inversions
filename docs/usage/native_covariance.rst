@@ -359,12 +359,16 @@ per source and amplitude class, so dense :math:`B` is never formed.
 
 With ``amplitude_classes`` the amplitude varies by class,
 :math:`B_s = D_s K_s D_s` with :math:`D_s` holding :math:`a_{sc}` on the cells
-of class :math:`c`. The targeted functionals must see no correlation between
-amplitude classes in :math:`K_s`, as when it is blocked by the same classes;
-otherwise the calibration refuses. With cross-class correlation the squared SD
-is quadratic in the amplitudes, and the same targets can be met by very
-different amplitudes. Without it the squared SD is linear in the squared
+of class :math:`c`. The functionals used in the fit must see no correlation
+between amplitude classes in :math:`K_s`, as when it is blocked by the same
+classes; otherwise the calibration refuses. With cross-class correlation the
+squared SD is quadratic in the amplitudes, and the same targets can be met by
+very different amplitudes. Without it the squared SD is linear in the squared
 amplitudes, and targets that separate the classes determine them uniquely.
+Untargeted (diagnostic) functionals may span correlated classes, and
+``evaluate_native_b_amplitudes`` accepts per-class amplitudes on any kernel:
+for given amplitudes the SD :math:`\sqrt{q^T D K D q}`, cross-class terms
+included, is unique.
 
 Relative targets refer to the cancellation-stabilized scale
 :math:`\max(|\sum q|, f \sum |q|)` with floor fraction :math:`f`
@@ -397,15 +401,31 @@ Per-class amplitudes use a bounded least-squares fit and require the targets
 to identify every class. Each target is reported ``met`` or ``unmet`` against
 ``target_rtol``, or ``at_bound`` when it depends on a class that the targets
 drove towards zero. Each source fit (``fit_status``) is judged by its worst
-region: it is ``met`` only when every targeted region is within
+declared target: it is ``met`` only when every targeted region is within
 ``target_rtol``, so a single region far from its target is never hidden by an
-average. ``fit_max_abs_log_residual`` and ``fit_rms_log_residual`` are reported
-beside it, and ``strict=True`` raises when a fit is ``unmet`` or ``at_bound``.
-A positive target on a functional where the source has no weighted flux (for
-example an absolute ocean target on a landlocked country) cannot be met by any
-amplitude: it is reported ``no_flux`` with a warning and left out of the fit,
-so one target broadcast over every region still works, and ``strict=True``
-raises.
+average. ``fit_max_abs_log_residual`` (over every declared target) and
+``fit_rms_log_residual`` (over the fitted targets) are reported beside it.
+
+Two kinds of target cannot be met by any amplitude. Each is left out of the
+fit, so the source's other targets are still met (one target broadcast over
+every region still calibrates where there is flux), and each kind raises one
+warning:
+
+``no_flux``
+   A positive target on a functional where the source has no weighted flux,
+   for example an absolute ocean target on a landlocked country.
+``zero_reference``
+   A relative target on a functional with flux whose target scale is zero.
+   This needs ``cancellation_floor=0`` and a signed total of exactly zero: the
+   target asks for zero SD, which no positive amplitude gives. Use a positive
+   floor or an absolute target.
+
+A source with such a target has ``fit_status`` ``no_flux`` or
+``zero_reference`` (``unmet`` or ``at_bound`` take precedence when a fitted
+region also fails), never ``met``, and its worst log residual is infinite.
+``strict=True`` raises whenever a source fit is not ``met``. A relative target
+on a functional without weighted flux asks for zero SD and gets it; it is
+reported ``zero``.
 With one amplitude, inconsistent regional targets therefore give an ``unmet``
 fit whichever statistic is chosen; ``"minimax"`` makes the worst miss as small
 as it can be.

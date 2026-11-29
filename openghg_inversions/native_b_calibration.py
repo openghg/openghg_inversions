@@ -66,13 +66,28 @@ Because ``SD`` is linear in a shared amplitude, calibration is simple:
   reported.
 
 Every target is classified as ``met`` or ``unmet`` against ``target_rtol``,
-or ``at_bound`` when it depends on a class driven towards zero.  A target on a
-functional whose SD is zero for any amplitude (the source has no weighted flux
-there) cannot be met: it is reported ``no_flux`` with a warning, left out of
-the fit, and makes ``strict`` calibration raise.  Each source
-fit (``fit_status``) is judged by its worst region: it is ``met`` only when
-every targeted region is within ``target_rtol``.  The RMS log residual is
-reported beside the worst one.
+or ``at_bound`` when it depends on a class driven towards zero.  Two kinds of
+target cannot be met by any amplitude.  They are left out of the fit, so that
+the other targets of the source are still met, and each kind raises one
+warning:
+
+* ``no_flux``: a target on a functional whose SD is zero for any amplitude,
+  because the source has no weighted flux there;
+* ``zero_reference``: a relative target on a functional whose target scale is
+  zero although the source has flux there.  This happens only with
+  ``cancellation_floor=0`` and a signed total of exactly zero; use a positive
+  floor or an absolute target.
+
+A relative target on a functional without weighted flux asks for zero SD and
+is met; it is reported ``zero``.
+
+Each source fit (``fit_status``) is judged by its worst declared target: it is
+``met`` only when every targeted region is within ``target_rtol``.  It is
+``unmet`` or ``at_bound`` when a fitted region fails, otherwise ``no_flux`` or
+``zero_reference`` when a declared target cannot be met, so an impossible
+target never gives a passing fit.  ``strict`` raises on any of these.  The
+worst absolute log residual covers every declared target (it is infinite for
+an impossible one); the RMS log residual beside it covers the fitted targets.
 
 Every combination of the flux's remaining dimensions (for example ``time``) is
 calibrated independently, so per-month calibration is the default.  Amplitudes
@@ -123,6 +138,8 @@ STATUS_AT_BOUND = "at_bound"
 STATUS_DIAGNOSTIC = "diagnostic"
 STATUS_ZERO = "zero"
 STATUS_NO_FLUX = "no_flux"
+STATUS_ZERO_REFERENCE = "zero_reference"
+IMPOSSIBLE_STATUSES = (STATUS_NO_FLUX, STATUS_ZERO_REFERENCE)
 TOTAL_OK = "ok"
 TOTAL_CANCELLATION = "cancellation"
 TOTAL_ZERO = "zero"
@@ -158,7 +175,9 @@ class NativeBAmplitudeCalibration:
             signed and absolute totals, the target scale and ``total_status``,
             unit-amplitude SDs, requested and achieved SDs, their ratio and log
             residual, the per-functional ``status`` and the per-source
-            ``fit_status``.  ``to_dataframe()`` gives a table.
+            ``fit_status`` with its worst and RMS log residuals.  A relative
+            target on a zero target scale is recorded as a requested SD of
+            zero.  ``to_dataframe()`` gives a table.
         calibration_slices: Labels of every slice dimension that was
             calibrated, in order, and the one label of every scalar slice
             coordinate.  ``amplitudes`` carries the same labels.
@@ -249,15 +268,17 @@ def calibrate_native_b_amplitudes(
             ``target_relative_sd`` and ``target_sd``.
         amplitude_classes: Optional native class labels, with an optional
             source dimension, giving one amplitude per source and class.  The
-            targeted functionals must see no correlation between these
+            functionals used in the fit must see no correlation between these
             classes in ``covariance``, as when it is blocked by the same
-            classes.  Only the geometric-mean statistic applies.
+            classes; diagnostic-only functionals may span correlated classes,
+            and their SDs include the cross-class terms.  Only the
+            geometric-mean statistic applies.
         target_rtol: Relative tolerance on achieved over target SD.  It
             applies to each region's ``status``, and a source fit
             (``fit_status``) is ``met`` only when every targeted region is
             within it.
-        strict: Raise if any source fit is ``unmet`` or ``at_bound``, or any
-            target is ``no_flux``.
+        strict: Raise if any source fit is not ``met``: ``unmet``,
+            ``at_bound``, ``no_flux`` or ``zero_reference``.
         source_dim: Source dimension name.
         functional_dim: Functional dimension name.
         class_dim: Name of the class dimension of per-class amplitudes.
@@ -272,8 +293,8 @@ def calibrate_native_b_amplitudes(
         ValueError: If inputs are misaligned or non-finite, the covariance
             does not have unit amplitude, the targets are ambiguous or
             invalid, a source has no usable target, per-class amplitudes are
-            not identified or see correlation between classes, or ``strict``
-            and a source fit or target is not met.
+            not identified or the fitted functionals see correlation between
+            classes, or ``strict`` and a source fit is not met.
     """
     if (target_relative_sd is None) == (target_sd is None):
         raise ValueError("Supply exactly one of target_relative_sd and target_sd")
@@ -293,11 +314,12 @@ def calibrate_native_b_amplitudes(
         class_dim=class_dim,
         cancellation_floor=cancellation_floor,
     )
-    if per_class:
-        _require_uncorrelated_classes(components["unit_class_variance"], class_dim=class_dim)
     targets = _absolute_targets(components, target_relative_sd=target_relative_sd, target_sd=target_sd)
     totals = components["native_signed_total"]
     unit_variance = components["unit_class_variance"]
+    if per_class:
+        fitted = (targets > 0.0) & (unit_variance.sum([class_dim, CLASS_PAIR_DIM]) > 0.0)
+        _require_uncorrelated_classes(unit_variance.where(fitted), class_dim=class_dim)
     slice_dims = [str(dim) for dim in totals.dims if dim not in (source_dim, functional_dim)]
     scalar_slices = _scalar_coords(flux, include=slice_coords)
     class_values = unit_variance[class_dim].values
@@ -315,7 +337,7 @@ def calibrate_native_b_amplitudes(
         target = targets.isel(index).transpose(functional_dim).values
         present = components["class_present"].isel(index).transpose(class_dim).values
         total_variance = variance.sum(axis=(1, 2))
-        usable = np.isfinite(target) & (total_variance > 0.0)
+        usable = np.isfinite(target) & (target > 0.0) & (total_variance > 0.0)
         where = ", ".join(f"{dim}={totals[dim].values[i]}" for dim, i in index.items())
         if not usable.any():
             raise ValueError(f"No usable target functional for {where}")
@@ -352,7 +374,7 @@ def calibrate_native_b_amplitudes(
         functional_dim=functional_dim,
         class_dim=class_dim,
     )
-    _warn_if_no_flux(diagnostics)
+    _warn_if_impossible(diagnostics)
     if strict:
         _raise_if_not_met(diagnostics)
     return NativeBAmplitudeCalibration(
@@ -433,8 +455,7 @@ def evaluate_native_b_amplitudes(
     Raises:
         ValueError: If inputs are misaligned, amplitudes would be broadcast
             across slices without ``allow_broadcast``, amplitudes are
-            missing, non-positive, or non-finite for a source or class in use,
-            or per-class amplitudes see correlation between classes.
+            missing, non-positive, or non-finite for a source or class in use.
     """
     if target_relative_sd is not None and target_sd is not None:
         raise ValueError("Supply at most one of target_relative_sd and target_sd")
@@ -473,9 +494,8 @@ def evaluate_native_b_amplitudes(
         allow_broadcast=allow_broadcast,
     )
     # A per-source amplitude broadcast over classes gives the same SD, so one
-    # per-class layout serves both cases.
-    if class_dim in amplitudes.dims:
-        _require_uncorrelated_classes(components["unit_class_variance"], class_dim=class_dim)
+    # per-class layout serves both cases.  Supplied amplitudes give one SD,
+    # cross-class terms included, so correlated classes are allowed here.
     amplitudes = _labelled_on(amplitudes, in_use, name="amplitudes")
     values = np.asarray(amplitudes.where(in_use, 1.0).values, dtype=float)
     if not np.all(np.isfinite(values)) or np.any(values <= 0.0):
@@ -489,7 +509,7 @@ def evaluate_native_b_amplitudes(
         functional_dim=functional_dim,
         class_dim=class_dim,
     )
-    _warn_if_no_flux(diagnostics)
+    _warn_if_impossible(diagnostics)
     return diagnostics
 
 
@@ -743,8 +763,8 @@ def _absolute_targets(
 ) -> xr.DataArray:
     """Broadcast targets to the functional layout as absolute SDs.
 
-    Relative targets become ``relative * target_scale``; they are missing
-    where the functional has no weighted flux.
+    Relative targets become ``relative * target_scale``, which is zero where
+    the target scale is zero: such a target asks for zero SD.
     """
     totals = components["native_signed_total"]
     supplied = target_relative_sd if target_sd is None else target_sd
@@ -756,8 +776,7 @@ def _absolute_targets(
         raise ValueError("targets must be positive where supplied")
     if target_sd is not None:
         return requested
-    scale = components["target_scale"]
-    return (requested * scale).where(scale > 0.0)
+    return requested * components["target_scale"]
 
 
 def _labelled_on(
@@ -929,10 +948,13 @@ def _diagnostics(
     """Return achieved-versus-target SDs and statuses.
 
     ``status`` judges each region; ``fit_status`` judges each source and
-    slice by its worst targeted region, and is ``met`` only when every
-    targeted region is.  The RMS log residual is reported beside it.  A
-    positive target on a functional with zero unit SD is ``no_flux`` and is
-    not part of the fit.
+    slice by its worst declared target, and is ``met`` only when every
+    targeted region is.  A positive target on a functional with zero unit SD
+    is ``no_flux``, and a zero target (a relative target on a zero target
+    scale) on a functional with positive unit SD is ``zero_reference``.
+    Neither is part of the fit, but either keeps the source fit from being
+    ``met``.  The worst log residual covers every declared target and is
+    infinite for these; the RMS log residual covers the fitted targets.
     """
     totals = components["native_signed_total"]
     unit_variance = components["unit_class_variance"]
@@ -947,9 +969,16 @@ def _diagnostics(
     else:
         achieved = amplitudes * unit_sd
     achieved = achieved.transpose(*totals.dims)
-    used = targets.notnull() & (unit_sd > 0.0)
-    ratio = (achieved / targets).where(used)
-    log_ratio = xr.apply_ufunc(np.log, ratio, dask="allowed")
+    used = (targets > 0.0) & (unit_sd > 0.0)
+    no_flux = (targets > 0.0) & (unit_sd <= 0.0)
+    zero_reference = (targets == 0.0) & (unit_sd > 0.0)
+    impossible = no_flux | zero_reference
+    # Impossible targets have achieved/target ratio 0 (no flux) or infinity
+    # (zero reference); they are set explicitly to avoid dividing by zero.
+    fitted_ratio = achieved / targets.where(used)
+    ratio = xr.where(no_flux, 0.0, xr.where(zero_reference, np.inf, fitted_ratio))
+    fitted_log_ratio = xr.apply_ufunc(np.log, fitted_ratio, dask="allowed")
+    log_ratio = xr.where(no_flux, -np.inf, xr.where(zero_reference, np.inf, fitted_log_ratio))
     within = abs(log_ratio) <= np.log1p(target_rtol)
     if class_at_bound is None:
         touches_bound = xr.zeros_like(used)
@@ -959,24 +988,42 @@ def _diagnostics(
         ).sum(CLASS_PAIR_DIM)
         touches_bound = ((own_variance > 0.0) & class_at_bound).any(class_dim)
     n_used = used.sum(functional_dim)
-    rms = ((log_ratio.fillna(0.0) ** 2).sum(functional_dim) / n_used.where(n_used > 0)) ** 0.5
-    worst = abs(log_ratio).fillna(0.0).max(functional_dim).where(n_used > 0)
+    n_declared = (used | impossible).sum(functional_dim)
+    rms = ((fitted_log_ratio.fillna(0.0) ** 2).sum(functional_dim) / n_used.where(n_used > 0)) ** 0.5
+    fitted_worst = abs(fitted_log_ratio).fillna(0.0).max(functional_dim)
+    worst = xr.where(impossible.any(functional_dim), np.inf, fitted_worst).where(n_declared > 0)
     fit_status = xr.where(
-        n_used == 0,
-        STATUS_DIAGNOSTIC,
+        (touches_bound & used).any(functional_dim),
+        STATUS_AT_BOUND,
         xr.where(
-            (touches_bound & used).any(functional_dim),
-            STATUS_AT_BOUND,
-            xr.where(worst <= np.log1p(target_rtol), STATUS_MET, STATUS_UNMET),
+            (n_used > 0) & (fitted_worst > np.log1p(target_rtol)),
+            STATUS_UNMET,
+            xr.where(
+                no_flux.any(functional_dim),
+                STATUS_NO_FLUX,
+                xr.where(
+                    zero_reference.any(functional_dim),
+                    STATUS_ZERO_REFERENCE,
+                    xr.where(n_used > 0, STATUS_MET, STATUS_DIAGNOSTIC),
+                ),
+            ),
         ),
     )
     status = xr.where(
-        unit_sd <= 0.0,
-        xr.where(targets > 0.0, STATUS_NO_FLUX, STATUS_ZERO),
+        no_flux,
+        STATUS_NO_FLUX,
         xr.where(
-            ~used,
-            STATUS_DIAGNOSTIC,
-            xr.where(touches_bound, STATUS_AT_BOUND, xr.where(within, STATUS_MET, STATUS_UNMET)),
+            zero_reference,
+            STATUS_ZERO_REFERENCE,
+            xr.where(
+                unit_sd <= 0.0,
+                STATUS_ZERO,
+                xr.where(
+                    ~used,
+                    STATUS_DIAGNOSTIC,
+                    xr.where(touches_bound, STATUS_AT_BOUND, xr.where(within, STATUS_MET, STATUS_UNMET)),
+                ),
+            ),
         ),
     )
     return xr.Dataset(
@@ -1004,41 +1051,52 @@ def _diagnostics(
 
 
 def _raise_if_not_met(diagnostics: xr.Dataset) -> None:
-    """Raise when a source fit is unmet or at the floor, or a target has no flux."""
-    failed = diagnostics["fit_status"].isin([STATUS_UNMET, STATUS_AT_BOUND])
+    """Raise when a source fit is not met: unmet, at the floor, or with an impossible target."""
+    fit_status = diagnostics["fit_status"]
+    failed = ~fit_status.isin([STATUS_MET, STATUS_DIAGNOSTIC])
     if bool(failed.any()):
         columns = ["fit_status", "fit_max_abs_log_residual", "fit_rms_log_residual"]
-        table = diagnostics[columns].where(failed).to_dataframe().dropna()
-        raise ValueError(f"{len(table)} source calibration fits were not met:\n{table.head(10)}")
-    labels = _no_flux_labels(diagnostics)
-    if labels:
-        raise ValueError(
-            f"{len(labels)} targets cannot be met because the source has no weighted flux there: "
-            f"{labels[:10]}"
-        )
+        table = diagnostics[columns].where(failed).to_dataframe()
+        table = table[table["fit_status"].isin([STATUS_UNMET, STATUS_AT_BOUND, *IMPOSSIBLE_STATUSES])]
+        impossible = [
+            f"{status}: {label}"
+            for status in IMPOSSIBLE_STATUSES
+            for label in _status_labels(diagnostics, status)
+        ]
+        detail = f"\nTargets no amplitude can meet: {impossible[:10]}" if impossible else ""
+        raise ValueError(f"{len(table)} source calibration fits were not met:\n{table.head(10)}{detail}")
 
 
-def _no_flux_labels(diagnostics: xr.Dataset) -> list[str]:
-    """Return a label for every target whose functional has zero unit SD."""
+def _status_labels(diagnostics: xr.Dataset, value: str) -> list[str]:
+    """Return a label for every target whose region status is ``value``."""
     status = diagnostics["status"]
-    flagged = np.argwhere(np.asarray(status.values) == STATUS_NO_FLUX)
+    flagged = np.argwhere(np.asarray(status.values) == value)
     return [
         ", ".join(f"{dim}={status[dim].values[i]}" for dim, i in zip(status.dims, index, strict=True))
         for index in flagged
     ]
 
 
-def _warn_if_no_flux(diagnostics: xr.Dataset) -> None:
-    """Warn about targets on functionals where the source has no weighted flux."""
-    labels = _no_flux_labels(diagnostics)
-    if labels:
-        warnings.warn(
-            f"{len(labels)} targets are on functionals where the source has no weighted flux, so no "
-            f"amplitude can meet them; they are reported 'no_flux' and left out of the fit (strict=True "
-            f"raises): {labels[:10]}",
-            UserWarning,
-            stacklevel=3,
-        )
+def _warn_if_impossible(diagnostics: xr.Dataset) -> None:
+    """Warn once for each kind of target that no amplitude can meet."""
+    reasons = {
+        STATUS_NO_FLUX: "are on functionals where the source has no weighted flux",
+        STATUS_ZERO_REFERENCE: (
+            "are relative targets on functionals with flux but a zero target scale (a signed total "
+            "of exactly zero with cancellation_floor=0), so they ask for zero SD; use a positive "
+            "cancellation_floor or an absolute target"
+        ),
+    }
+    for status, reason in reasons.items():
+        labels = _status_labels(diagnostics, status)
+        if labels:
+            warnings.warn(
+                f"{len(labels)} targets {reason}. No amplitude can meet them: they are reported "
+                f"{status!r}, left out of the fit, and keep the source fit from being 'met' "
+                f"(strict=True raises): {labels[:10]}",
+                UserWarning,
+                stacklevel=3,
+            )
 
 
 def _require_uncorrelated_classes(unit_variance: xr.DataArray, *, class_dim: str) -> None:
