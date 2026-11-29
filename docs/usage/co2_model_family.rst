@@ -423,7 +423,8 @@ The source states encode two different scientific choices:
   verification-games O₂ fluxes) must already have the oxidative ratio built
   in, and the O₂ responses must therefore contain each source's signed O₂
   flux. Supplying an oxidative ratio to apply to the CO₂ flux instead is a
-  planned follow-up.
+  planned follow-up
+  (`#1148 <https://github.com/openghg/openghg_inversions/issues/1148>`_).
 - **Ocean CO₂ and ocean O₂ are separate, independent sources.** They are
   scoped ``"co2"`` and ``"o2"``, each has its own prior, they are
   uncorrelated, and nothing is copied from one to the other. The air–sea

@@ -51,6 +51,7 @@ from .co2_native_preparation import (
     _source_covariance,
     _source_flux,
     _source_sigmas,
+    _unit_source_actions,
 )
 from .co2_o2_preparation import Co2O2PreparedInputs, _stack, prepare_co2_o2_inputs
 
@@ -180,8 +181,9 @@ def prepare_multisource_native_co2_o2_inputs(
         attrs={"units": "1"},
     )
     classes = {source: _source_class_labels(resources.class_labels, source, grid) for source in sources}
-    sigmas, calibration = _source_sigmas(prior, sources, flux, classes, resources.calibration_targets, grid)
-    covariance = _source_covariance(prior, sources, sigmas, classes, latitude, longitude)
+    unit_actions = _unit_source_actions(prior, sources, classes, latitude, longitude)
+    sigmas, calibration = _source_sigmas(prior, sources, flux, unit_actions, resources.calibration_targets, grid)
+    covariance = _source_covariance(prior, sources, sigmas, unit_actions)
 
     state_dim = operator.meta.state_dim
     strategy: RetainedProjectionStrategy
