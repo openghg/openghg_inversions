@@ -1190,9 +1190,10 @@ workflows; the historical HBMCMC wrapper is removed.</p>
 </section>
 <section id="correlated-positive-reduced-states">
 <h2>Correlated Positive Reduced States<a class="headerlink" href="#correlated-positive-reduced-states" title="Link to this heading">#</a></h2>
-<p><code class="docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior</span></code> is the low-level contract for one labelled joint
-positive state. It accepts an arithmetic mean vector <code class="docutils literal notranslate"><span class="pre">m</span></code> and covariance
-<code class="docutils literal notranslate"><span class="pre">C</span></code> and constructs the latent Gaussian moments</p>
+<p><code class="docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code> is the contract for one labelled joint state. It accepts an
+arithmetic mean vector <code class="docutils literal notranslate"><span class="pre">m</span></code> and covariance <code class="docutils literal notranslate"><span class="pre">C</span></code>. With the default lognormal
+marginal on every state (see <a class="reference internal" href="flux_prior.html#sampled-marginals"><span class="std std-ref">Sampled marginals</span></a> for other families), it
+constructs the latent Gaussian moments</p>
 <div class="math notranslate nohighlight">
 \[\Sigma_{ij} = \log\left(1 + \frac{C_{ij}}{m_i m_j}\right),
 \qquad
@@ -1208,7 +1209,7 @@ public state <code class="docutils literal notranslate"><span class="pre">&lt;na
 <span class="kn">import</span><span class="w"> </span><span class="nn">xarray</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">xr</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">openghg_inversions.models</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
-    <span class="n">CorrelatedLognormalPrior</span><span class="p">,</span>
+    <span class="n">CorrelatedPrior</span><span class="p">,</span>
     <span class="n">add_correlated_lognormal_state</span><span class="p">,</span>
     <span class="n">registered_model</span><span class="p">,</span>
 <span class="p">)</span>
@@ -1218,7 +1219,7 @@ public state <code class="docutils literal notranslate"><span class="pre">&lt;na
     <span class="n">dims</span><span class="o">=</span><span class="s2">"state"</span><span class="p">,</span>
     <span class="n">coords</span><span class="o">=</span><span class="p">{</span><span class="s2">"state"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"region-a"</span><span class="p">,</span> <span class="s2">"region-b"</span><span class="p">]},</span>
 <span class="p">)</span>
-<span class="n">prior</span> <span class="o">=</span> <span class="n">CorrelatedLognormalPrior</span><span class="p">(</span>
+<span class="n">prior</span> <span class="o">=</span> <span class="n">CorrelatedPrior</span><span class="p">(</span>
     <span class="n">mean</span><span class="p">,</span>
     <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="mf">0.16</span><span class="p">,</span> <span class="mf">0.03</span><span class="p">],</span> <span class="p">[</span><span class="mf">0.03</span><span class="p">,</span> <span class="mf">0.09</span><span class="p">]]),</span>
 <span class="p">)</span>

@@ -479,10 +479,10 @@
 <a class="reference internal" href="../reference/openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a>: the retained
 arithmetic mean <span class="math notranslate nohighlight">\(m\)</span> and covariance <span class="math notranslate nohighlight">\(B\)</span> from preparation, with a
 marginal family per state. The ordinary and cached CO₂ builders and the linked
-CO₂/O₂ builders take one <code class="docutils literal notranslate"><span class="pre">retained_prior</span></code> value. They also accept a validated
-<a class="reference internal" href="../reference/openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior</span></code></a> directly.
-The CO₂ runners build the prior from the prepared mean and covariance. The
-linked runners use the lognormal prior from their prepared inputs.</p>
+CO₂/O₂ builders take one <code class="docutils literal notranslate"><span class="pre">retained_prior</span></code> value. The CO₂ runners build the
+prior from the prepared mean and covariance, the stored marginal families and
+the optional latent-correlation floor. Linked CO₂/O₂ preparation takes the
+prior itself and the runners sample it as prepared.</p>
 <section id="sampled-marginals">
 <span id="id1"></span><h2>Sampled marginals<a class="headerlink" href="#sampled-marginals" title="Link to this heading">#</a></h2>
 <p>The model samples a
@@ -492,9 +492,8 @@ moments joined by a Gaussian copula, with a marginal family per state. A whitene
 <span class="math notranslate nohighlight">\(x_i=F_i^{-1}(\Phi(u_i))\)</span>, where <span class="math notranslate nohighlight">\(F_i\)</span> has the state’s arithmetic
 mean and SD. The latent correlations <span class="math notranslate nohighlight">\(LL^T\)</span> are chosen pair by pair to
 reproduce the arithmetic covariance.</p>
-<p><code class="docutils literal notranslate"><span class="pre">&quot;lognormal&quot;</span></code> is the default. With it on every state the prior is
-<a class="reference internal" href="../reference/openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior</span></code></a> and the
-model is built exactly as before:</p>
+<p><code class="docutils literal notranslate"><span class="pre">&quot;lognormal&quot;</span></code> is the default. With it on every state the prior is the
+closed-form multivariate lognormal and the model samples it directly:</p>
 <div class="math notranslate nohighlight">
 \[\begin{split}S_{ij}&amp;=\log(1+B_{ij}/(m_i m_j)),\\
 a_i&amp;=\log(m_i)-S_{ii}/2,\\
@@ -537,10 +536,10 @@ positive definite even when the arithmetic covariance is. This happens with
 some wide, strongly correlated priors. The repository’s rounded fixture of
 15 retained GPP/TER states from the OPE-188 July 2021 ORCHIDEE prior has a
 latent minimum eigenvalue of <span class="math notranslate nohighlight">\(-6.5\times10^{-5}\)</span> with Weibull marginals.
-Such priors fail by default. <code class="docutils literal notranslate"><span class="pre">latent_correlation_floor</span></code> (a
-<a class="reference internal" href="../reference/openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a> argument, or a <code class="docutils literal notranslate"><span class="pre">latent_correlation_floor</span></code> attribute on the
-<code class="docutils literal notranslate"><span class="pre">prior_marginal</span></code> given to <code class="docutils literal notranslate"><span class="pre">prepare_co2_inputs</span></code>)
-opts in to repair. Within each independent block, eigenvalues below the floor
+Such priors fail by default. Set <code class="docutils literal notranslate"><span class="pre">latent_correlation_floor</span></code> to opt in to
+repair. Pass it to <a class="reference internal" href="../reference/openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a>,
+including the prior given to <code class="docutils literal notranslate"><span class="pre">prepare_co2_o2_inputs</span></code>, or to
+<code class="docutils literal notranslate"><span class="pre">prepare_co2_inputs</span></code> with <code class="docutils literal notranslate"><span class="pre">prior_marginal</span></code>. Within each independent block, eigenvalues below the floor
 are raised to it and the block is rescaled to a unit diagonal. Each state
 keeps its arithmetic mean and variance. Pair covariances may change.
 The repair is refused if any implied state correlation changes by more than
@@ -555,21 +554,27 @@ in <code class="docutils literal notranslate"><span class="pre">tests/data/copul
 <p><a class="reference internal" href="../reference/openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior.latent_correlation_repair" title="openghg_inversions.correlated_state.CorrelatedPrior.latent_correlation_repair"><code class="xref py py-attr docutils literal notranslate"><span class="pre">latent_correlation_repair</span></code></a>
 records the floor, whether it was applied, the minimum eigenvalue before the
 repair, the number of eigenvalues raised, and the largest changes in the latent
-correlation and in the implied state covariance and correlation. The CO2
-runners write it, the marginal family counts and the prior description into
+correlation and in the implied state covariance and correlation. The CO₂ and
+linked CO₂/O₂ runners write it, the marginal family counts and the prior description into
 the trace’s <code class="docutils literal notranslate"><span class="pre">rhime_model_metadata</span></code> as <code class="docutils literal notranslate"><span class="pre">prior_latent_correlation_repair</span></code>,
 <code class="docutils literal notranslate"><span class="pre">prior_marginals</span></code> and <code class="docutils literal notranslate"><span class="pre">prior</span></code>. After repair, the built prior’s
 <code class="docutils literal notranslate"><span class="pre">arithmetic_covariance</span></code> is the implied covariance of the repaired copula.
-Saved preparations retain the requested covariance and floor. Partial
+Saved CO₂ preparations retain the requested covariance and floor. Linked
+CO₂/O₂ preparations keep the prior as built, including the implied covariance,
+the solved latent correlation and the repair record, so loading does not solve
+the copula again. Partial
 activity uses the corresponding submatrix of the full repaired prior,
 including its implied covariance. All-lognormal priors require a positive-
 definite latent covariance and use their existing construction.</p>
-<p>Pass <code class="docutils literal notranslate"><span class="pre">prior_marginal</span></code> to the Python function
+<p>Pass <code class="docutils literal notranslate"><span class="pre">prior_marginal</span></code> to
 <a class="reference internal" href="../reference/openghg_inversions.rhime.co2.html#openghg_inversions.rhime.co2.prepare_co2_inputs" title="openghg_inversions.rhime.co2.prepare_co2_inputs"><code class="xref py py-func docutils literal notranslate"><span class="pre">prepare_co2_inputs()</span></code></a> as a labelled array
-of family names on the retained state axis. The preparation saves it as
-<code class="docutils literal notranslate"><span class="pre">alpha_prior_marginal</span></code>. Ordinary and cached CO₂ runners use it and record
-the prior and family counts in the output metadata. Preparations without
-it use the lognormal prior. Gamma uses TensorFlow Probability for the
+of family names on the retained state axis, and the optional floor as
+<code class="docutils literal notranslate"><span class="pre">latent_correlation_floor</span></code>. CO₂ preparations store them as
+<code class="docutils literal notranslate"><span class="pre">alpha_prior_marginal</span></code> and its <code class="docutils literal notranslate"><span class="pre">latent_correlation_floor</span></code> attribute. For
+<a class="reference internal" href="../reference/openghg_inversions.rhime.co2.html#openghg_inversions.rhime.co2.prepare_co2_o2_inputs" title="openghg_inversions.rhime.co2.prepare_co2_o2_inputs"><code class="xref py py-func docutils literal notranslate"><span class="pre">prepare_co2_o2_inputs()</span></code></a>, pass the
+marginals and floor to the <code class="docutils literal notranslate"><span class="pre">retained_prior</span></code>
+<a class="reference internal" href="../reference/openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a>. Preparations
+without a marginal choice use the lognormal prior. Gamma uses TensorFlow Probability for the
 central quantile in NumPyro and a survival-probability solve in the upper
 tail. TensorFlow Probability is not installed by default; install the optional
 <code class="docutils literal notranslate"><span class="pre">jax</span></code> extra (<code class="docutils literal notranslate"><span class="pre">pip</span> <span class="pre">install</span> <span class="pre">'openghg-inversions[jax]'</span></code>) to sample gamma

@@ -855,6 +855,7 @@ materializing numerical payloads.</p>
 <dd><em class="sig-param"><span class="n"><span class="pre">bc_centering_weights</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">provenance</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">prior_marginal</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">latent_correlation_floor</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 </dl>
 
 <span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.rhime.co2.co2_preparation.prepare_co2_inputs" title="Link to this definition">#</a></dt>
@@ -926,8 +927,12 @@ by this boundary.</p></li>
 the reduction’s retained-state labels. It is stored as
 <code class="docutils literal notranslate"><span class="pre">alpha_prior_marginal</span></code> and selects each state’s marginal in the
 runners’ <a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a>.
-Its <code class="docutils literal notranslate"><span class="pre">latent_correlation_floor</span></code> attribute, if any, is kept and
-passed to that prior. Omit it for the lognormal prior.</p></li>
+Omit it for the lognormal prior.</p></li>
+<li><p><strong>latent_correlation_floor</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Optional opt-in eigenvalue floor in
+<code class="docutils literal notranslate"><span class="pre">(0,</span> <span class="pre">0.1]</span></code> passed to that prior; see
+<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a>.
+Requires <code class="docutils literal notranslate"><span class="pre">prior_marginal</span></code>, and is stored as its
+<code class="docutils literal notranslate"><span class="pre">latent_correlation_floor</span></code> attribute.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>

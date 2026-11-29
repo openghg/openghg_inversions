@@ -886,8 +886,10 @@ one of this value and <code class="docutils literal notranslate"><span class="pr
 rows use <code class="docutils literal notranslate"><span class="pre">observation</span></code> and columns use <code class="docutils literal notranslate"><span class="pre">observation_cov</span></code> in
 block order <code class="docutils literal notranslate"><span class="pre">[[CO2,</span> <span class="pre">CO2/O2],</span> <span class="pre">[CO2/O2.T,</span> <span class="pre">O2]]</span></code>; per-axis unit
 coordinates describe mixed-unit entries.</p></li>
-<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a>) – Correlated prior over shared GPP/TER/FF and separate
-CO2- and O2-ocean retained states.</p></li>
+<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Correlated prior over shared GPP/TER/FF and separate
+CO2- and O2-ocean retained states. It owns the arithmetic moments,
+each state’s marginal family, any latent-correlation floor and the
+solved latent correlation, which the linked runners reuse.</p></li>
 <li><p><strong>provenance</strong> (<em>Mapping</em><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>Any</em><em>]</em>) – JSON-serializable preparation and data provenance.</p></li>
 <li><p><strong>boundary_sensitivity</strong> (<em>Mapping</em><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>xr.DataArray</em><em>]</em>) – Optional mapping keyed by co2 and o2, containing
 native-channel H_bc arrays (observation, boundary state).</p></li>
@@ -928,14 +930,15 @@ alignment cannot pad ragged observations or ratio states.</p>
 <dd><p>Restore versioned inputs and their saved intercept.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>tree</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataTree.html#xarray.DataTree" title="(in xarray v2026.9.0)"><em>DataTree</em></a>) – Tree using the dedicated CO2/O2 prepared-input schema.
-Only the current format is accepted; prepare older inputs again.</p>
+<dd class="field-odd"><p><strong>tree</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataTree.html#xarray.DataTree" title="(in xarray v2026.9.0)"><em>DataTree</em></a>) – Tree using the dedicated CO2/O2 prepared-input schema. A
+copula retained prior includes its marginals, solved latent
+correlation and repair record.</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>Validated scientific inputs. Observations, fixed intercept, dense
-covariance, prior moments, ocean-loading slices, available ratio
-values, and independent error are materialized for validation;
-sensitivity payloads may otherwise remain lazy.</p>
+covariance, prior moments and marginals, ocean-loading slices,
+available ratio values, and independent error are materialized for
+validation. Sensitivity payloads may otherwise remain lazy.</p>
 </dd>
 <dt class="field-odd">Raises<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -1629,7 +1632,7 @@ fixed after construction; rebuild the recipe for different inputs.</p>
 <li><p><strong>flux_sensitivity</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Reduced sensitivity with the output dimension and
 one labelled retained-state dimension, in concentration units per
 unit dimensionless flux scaling.</p></li>
-<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a><em> | </em><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Complete labelled arithmetic moments and marginals
+<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Complete labelled arithmetic moments and marginals
 for the dimensionless retained flux-scaling state.</p></li>
 <li><p><strong>fixed_prior_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Fixed coherent-reduction affine contribution
 on the output dimension, in the observations’ concentration units.</p></li>
@@ -1762,7 +1765,7 @@ See <a class="reference internal" href="../usage/surface_preparation.html#surfac
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>flux_sensitivity</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Reduced CO2 sensitivity with observation dimension
 <code class="docutils literal notranslate"><span class="pre">nmeasure</span></code> and one labelled retained-state dimension.</p></li>
-<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a><em> | </em><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Complete labelled arithmetic moments and marginals
+<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Complete labelled arithmetic moments and marginals
 for the retained state.</p></li>
 <li><p><strong>fixed_prior_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Fixed coherent-reduction affine intercept
 named <code class="docutils literal notranslate"><span class="pre">fixed_prior_contribution</span></code> on <code class="docutils literal notranslate"><span class="pre">nmeasure</span></code>.</p></li>
@@ -1962,7 +1965,7 @@ first and the same state axis; its shared-state columns already
 embed the fixed oxidation ratios.</p></li>
 <li><p><strong>aggregation_error</strong> (<a class="reference internal" href="openghg_inversions.observation_error.html#openghg_inversions.observation_error.ObservationCovariance" title="openghg_inversions.observation_error.ObservationCovariance"><em>ObservationCovariance</em></a>) – Joint fixed aggregation covariance, including its
 cross-channel block.</p></li>
-<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a><em> | </em><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Correlated arithmetic moments and marginals for the
+<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Correlated arithmetic moments and marginals for the
 one state vector shared by both channels.</p></li>
 <li><p><strong>independent_error_sd</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Joint per-row independent standard deviations in
 each observation row’s native units.</p></li>
@@ -2110,7 +2113,7 @@ first and the same state axis; its shared-state columns already
 embed the fixed oxidation ratios.</p></li>
 <li><p><strong>aggregation_error</strong> (<a class="reference internal" href="openghg_inversions.observation_error.html#openghg_inversions.observation_error.ObservationCovariance" title="openghg_inversions.observation_error.ObservationCovariance"><em>ObservationCovariance</em></a>) – Joint fixed aggregation covariance, including its
 cross-channel block.</p></li>
-<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a><em> | </em><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Correlated arithmetic moments and marginals for the
+<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Correlated arithmetic moments and marginals for the
 one state vector shared by both channels.</p></li>
 <li><p><strong>independent_error_sd</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Joint per-row independent standard deviations in
 each observation row’s native units.</p></li>
@@ -2264,7 +2267,7 @@ materialized together before the dense eigendecomposition.</p>
 dimension and the retained-prior state dimension.</p></li>
 <li><p><strong>o2_sensitivity</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – O2 retained-state sensitivity with a distinct observation
 dimension and the same retained-prior state dimension.</p></li>
-<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a>) – Correlated retained-state arithmetic moments.</p></li>
+<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Correlated retained-state arithmetic moments.</p></li>
 <li><p><strong>state_activity</strong> (<a class="reference internal" href="openghg_inversions.models.state_activity.html#openghg_inversions.models.state_activity.StateActivity" title="openghg_inversions.models.state_activity.StateActivity"><em>StateActivity</em></a><em> | </em><em>None</em>) – Optional labelled policy fixing or activating retained
 states. Structural zero columns are inactive in both channels.</p></li>
 <li><p><strong>output_dim</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Dimension of the returned joint observation vector.</p></li>
@@ -2354,10 +2357,12 @@ have CO2 observation units times O2 observation units.</p></li>
 observation dimension; its distinct column dimension carries the
 same O2 labels in the same order. Entries have squared O2
 observation units.</p></li>
-<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a>) – Retained correlated prior whose indexed state axis has
-<code class="docutils literal notranslate"><span class="pre">source</span></code> and <code class="docutils literal notranslate"><span class="pre">tracer_scope</span></code> coordinates for shared GPP/TER/FF,
-CO2 ocean, and O2 ocean states. Repeated source labels must use
-one consistent spelling, including case.</p></li>
+<li><p><strong>retained_prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Correlated prior with the retained arithmetic
+moments, each state’s marginal family and any latent-correlation
+floor; the prepared inputs keep it as constructed. Its indexed
+state axis has <code class="docutils literal notranslate"><span class="pre">source</span></code> and <code class="docutils literal notranslate"><span class="pre">tracer_scope</span></code> coordinates for
+shared GPP/TER/FF, CO2 ocean, and O2 ocean states. Repeated source
+labels must use one consistent spelling, including case.</p></li>
 <li><p><strong>co2_units</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Non-empty units label for CO2 observations and sensitivity rows.</p></li>
 <li><p><strong>o2_units</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Non-empty units label for O2 observations and sensitivity rows.</p></li>
 <li><p><strong>provenance</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>] </em><em>| </em><em>None</em>) – Optional JSON-serializable preparation provenance. A
@@ -2419,6 +2424,7 @@ aggregation-error boundary.</p>
 <dd><em class="sig-param"><span class="n"><span class="pre">bc_centering_weights</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">provenance</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">prior_marginal</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">latent_correlation_floor</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 </dl>
 
 <span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.rhime.co2.prepare_co2_inputs" title="Link to this definition">#</a></dt>
@@ -2490,8 +2496,12 @@ by this boundary.</p></li>
 the reduction’s retained-state labels. It is stored as
 <code class="docutils literal notranslate"><span class="pre">alpha_prior_marginal</span></code> and selects each state’s marginal in the
 runners’ <a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a>.
-Its <code class="docutils literal notranslate"><span class="pre">latent_correlation_floor</span></code> attribute, if any, is kept and
-passed to that prior. Omit it for the lognormal prior.</p></li>
+Omit it for the lognormal prior.</p></li>
+<li><p><strong>latent_correlation_floor</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Optional opt-in eigenvalue floor in
+<code class="docutils literal notranslate"><span class="pre">(0,</span> <span class="pre">0.1]</span></code> passed to that prior; see
+<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a>.
+Requires <code class="docutils literal notranslate"><span class="pre">prior_marginal</span></code>, and is stored as its
+<code class="docutils literal notranslate"><span class="pre">latent_correlation_floor</span></code> attribute.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>

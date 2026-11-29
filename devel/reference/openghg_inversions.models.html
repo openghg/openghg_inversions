@@ -652,143 +652,6 @@ dimensions are also preserved when possible.</p></li>
 </dd></dl>
 
 <dl class="py class">
-<dt class="sig sig-object py" id="openghg_inversions.models.CorrelatedLognormalPrior">
-<span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">CorrelatedLognormalPrior</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">mean</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">arithmetic_covariance</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">covariance_dim</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.models.CorrelatedLognormalPrior" title="Link to this definition">#</a></dt>
-<dd><p>Bases: <a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><code class="xref py py-class docutils literal notranslate"><span class="pre">object</span></code></a></p>
-<p>Validated labelled moments for one correlated positive state vector.</p>
-<p>The arithmetic covariance is an already-reduced dense matrix. It uses a
-distinct second dimension whose entries follow the primary state coordinate
-in the same order. Only the primary axis owns the rich scientific
-coordinate, avoiding duplicate MultiIndex level coordinates while retaining
-an explicit labelled-row contract.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Variables<span class="colon">:</span></dt>
-<dd class="field-odd"><ul class="simple">
-<li><p><strong>mean</strong> – Arithmetic mean with dimension <code class="docutils literal notranslate"><span class="pre">(state_dim,)</span></code>. Access returns
-an independent deep copy.</p></li>
-<li><p><strong>arithmetic_covariance</strong> – Dense arithmetic covariance with dimensions
-<code class="docutils literal notranslate"><span class="pre">(state_dim,</span> <span class="pre">covariance_dim)</span></code>. Access returns an independent deep
-copy.</p></li>
-<li><p><strong>latent_mean</strong> – Derived Gaussian mean with dimension <code class="docutils literal notranslate"><span class="pre">(state_dim,)</span></code>.
-Access returns an independent deep copy.</p></li>
-<li><p><strong>latent_covariance</strong> – Derived Gaussian covariance with dimensions
-<code class="docutils literal notranslate"><span class="pre">(state_dim,</span> <span class="pre">covariance_dim)</span></code>. Access returns an independent deep
-copy.</p></li>
-<li><p><strong>latent_cholesky</strong> – Lower Cholesky factor with dimensions
-<code class="docutils literal notranslate"><span class="pre">(state_dim,</span> <span class="pre">covariance_dim)</span></code>. Access returns an independent deep
-copy.</p></li>
-<li><p><strong>state_dim</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Name of the scientific state dimension.</p></li>
-<li><p><strong>covariance_dim</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Name of the same-order covariance column dimension.</p></li>
-</ul>
-</dd>
-</dl>
-<p class="rubric">Notes</p>
-<p>Construction owns all supplied values. Array properties return deep
-copies so callers cannot mutate the cached validated moments through
-the public API.</p>
-<dl class="py property">
-<dt class="sig sig-object py" id="openghg_inversions.models.CorrelatedLognormalPrior.mean">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">mean</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.models.CorrelatedLognormalPrior.mean" title="Link to this definition">#</a></dt>
-<dd><p>Return the validated arithmetic mean.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Returns<span class="colon">:</span></dt>
-<dd class="field-odd"><p>An independent deep copy of the labelled arithmetic mean.</p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py property">
-<dt class="sig sig-object py" id="openghg_inversions.models.CorrelatedLognormalPrior.arithmetic_covariance">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">arithmetic_covariance</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.models.CorrelatedLognormalPrior.arithmetic_covariance" title="Link to this definition">#</a></dt>
-<dd><p>Return the validated arithmetic covariance.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Returns<span class="colon">:</span></dt>
-<dd class="field-odd"><p>An independent deep copy of the dense labelled covariance.</p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py property">
-<dt class="sig sig-object py" id="openghg_inversions.models.CorrelatedLognormalPrior.latent_mean">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">latent_mean</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.models.CorrelatedLognormalPrior.latent_mean" title="Link to this definition">#</a></dt>
-<dd><p>Return the derived latent Gaussian mean.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Returns<span class="colon">:</span></dt>
-<dd class="field-odd"><p>An independent deep copy of the labelled latent mean.</p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py property">
-<dt class="sig sig-object py" id="openghg_inversions.models.CorrelatedLognormalPrior.latent_covariance">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">latent_covariance</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.models.CorrelatedLognormalPrior.latent_covariance" title="Link to this definition">#</a></dt>
-<dd><p>Return the derived latent Gaussian covariance.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Returns<span class="colon">:</span></dt>
-<dd class="field-odd"><p>An independent deep copy of the dense latent covariance.</p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py property">
-<dt class="sig sig-object py" id="openghg_inversions.models.CorrelatedLognormalPrior.latent_cholesky">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">latent_cholesky</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.models.CorrelatedLognormalPrior.latent_cholesky" title="Link to this definition">#</a></dt>
-<dd><p>Return the Cholesky factor of the latent covariance.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Returns<span class="colon">:</span></dt>
-<dd class="field-odd"><p>An independent deep copy of the dense lower-triangular factor.</p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py method">
-<dt class="sig sig-object py" id="openghg_inversions.models.CorrelatedLognormalPrior.to_dataset">
-<span class="sig-name descname"><span class="pre">to_dataset</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.models.CorrelatedLognormalPrior.to_dataset" title="Link to this definition">#</a></dt>
-<dd><p>Serialize the validated arithmetic and latent moments.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Returns<span class="colon">:</span></dt>
-<dd class="field-odd"><p>A new labelled dataset containing deep copies of both moment
-parameterizations and the correlated-state schema metadata.</p>
-</dd>
-<dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a></p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py method">
-<dt class="sig sig-object py" id="openghg_inversions.models.CorrelatedLognormalPrior.from_dataset">
-<span class="property"><span class="k"><span class="pre">classmethod</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">from_dataset</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">dataset</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.models.CorrelatedLognormalPrior.from_dataset" title="Link to this definition">#</a></dt>
-<dd><p>Reload and revalidate a serialized correlated-state contract.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>dataset</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a>) – Dataset produced by <a class="reference internal" href="#openghg_inversions.models.CorrelatedLognormalPrior.to_dataset" title="openghg_inversions.models.CorrelatedLognormalPrior.to_dataset"><code class="xref py py-meth docutils literal notranslate"><span class="pre">to_dataset()</span></code></a>.</p>
-</dd>
-<dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>A newly validated prior derived from the stored arithmetic moments.</p>
-</dd>
-<dt class="field-odd">Raises<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If schema metadata, variables, dimensions, labels, or
-    cached latent moments are missing or inconsistent.</p>
-</dd>
-<dt class="field-even">Warns<span class="colon">:</span></dt>
-<dd class="field-even"><p><strong>UserWarning</strong> – If the stored reduced state contains more than 1000
-components. This is an operational threshold, not a
-mathematical limit.</p>
-</dd>
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a></p>
-</dd>
-</dl>
-<p class="rubric">Notes</p>
-<p>Stored latent values are checked against moments recomputed from
-the eagerly materialized arithmetic inputs; they are never trusted
-as an alternative construction path.</p>
-</dd></dl>
-
-</dd></dl>
-
-<dl class="py class">
 <dt class="sig sig-object py" id="openghg_inversions.models.CorrelatedPrior">
 <span class="property"><span class="k"><span class="pre">class</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">CorrelatedPrior</span></span><span class="sig-paren">(</span>
 
@@ -813,8 +676,8 @@ preserves its declared arithmetic mean and variance.</p>
 <p>Marginals (<code class="xref py py-data docutils literal notranslate"><span class="pre">STATE_MARGINALS</span></code>):</p>
 <ul class="simple">
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;lognormal&quot;</span></code> (default). With it on every state, the copula is the
-<a class="reference internal" href="#openghg_inversions.models.CorrelatedLognormalPrior" title="openghg_inversions.models.CorrelatedLognormalPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior</span></code></a> construction, available as
-<code class="docutils literal notranslate"><span class="pre">lognormal</span></code>, and models are built exactly as before.</p></li>
+closed-form multivariate LogNormal with the arithmetic moments, and
+models build the multivariate LogNormal graph.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;normal&quot;</span></code>: a Gaussian state, which may be negative.</p></li>
 <li><p><code class="docutils literal notranslate"><span class="pre">&quot;weibull&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;gamma&quot;</span></code>: positive and less right-skewed than the
 lognormal at the same mean and SD, so a posterior constrained only in
@@ -829,31 +692,10 @@ positive definite is rejected by default. An explicit
 arithmetic correlation changes. See <a class="reference internal" href="#openghg_inversions.models.CorrelatedPrior.latent_correlation_repair" title="openghg_inversions.models.CorrelatedPrior.latent_correlation_repair"><code class="xref py py-attr docutils literal notranslate"><span class="pre">latent_correlation_repair</span></code></a>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Variables<span class="colon">:</span></dt>
-<dd class="field-odd"><ul class="simple">
-<li><p><strong>lognormal</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>openghg_inversions.correlated_state.CorrelatedLognormalPrior</em></a><em> | </em><em>None</em>) – Validated lognormal copula when every marginal is
-lognormal, otherwise <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p></li>
-<li><p><strong>marginal</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Marginal family name on the state dimension, in mean-label
-order. Treat it as read-only.</p></li>
-</ul>
+<dd class="field-odd"><p><strong>marginal</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Marginal family name on the state dimension, in mean-label
+order. Treat it as read-only.</p>
 </dd>
 </dl>
-<dl class="py method">
-<dt class="sig sig-object py" id="openghg_inversions.models.CorrelatedPrior.from_lognormal">
-<span class="property"><span class="k"><span class="pre">classmethod</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">from_lognormal</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">prior</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.models.CorrelatedPrior.from_lognormal" title="Link to this definition">#</a></dt>
-<dd><p>Use an already validated lognormal prior on every state.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a>) – Correlated lognormal moments, reused without recomputation.</p>
-</dd>
-<dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>The same moments with the lognormal marginal on every state.</p>
-</dd>
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a></p>
-</dd>
-</dl>
-</dd></dl>
-
 <dl class="py property">
 <dt class="sig sig-object py" id="openghg_inversions.models.CorrelatedPrior.mean">
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">mean</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.models.CorrelatedPrior.mean" title="Link to this definition">#</a></dt>
@@ -1012,7 +854,7 @@ holding <code class="docutils literal notranslate"><span class="pre">u</span> <s
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>latent</strong> (<em>pytensor.tensor.variable.TensorVariable</em>) – Standard-normal whitened state used by the sampler.</p></li>
 <li><p><strong>state</strong> (<em>pytensor.tensor.variable.TensorVariable</em>) – User-facing state with the requested arithmetic moments.</p></li>
-<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>openghg_inversions.correlated_state.CorrelatedLognormalPrior</em></a><em> | </em><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>openghg_inversions.correlated_state.CorrelatedPrior</em></a>) – Validated backend-neutral moment contract used to build the
+<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>openghg_inversions.correlated_state.CorrelatedPrior</em></a>) – Validated backend-neutral moment contract used to build the
 graph.</p></li>
 </ul>
 </dd>
@@ -1763,7 +1605,8 @@ regularized incomplete gamma, from the optional <code class="docutils literal no
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a>) – Validated labelled arithmetic and latent moment contract.</p></li>
+<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Validated labelled arithmetic moments with the lognormal
+marginal on every state.</p></li>
 <li><p><strong>var_name</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Name of the positive user-facing state. The whitened standard
 normal is named <code class="docutils literal notranslate"><span class="pre">{var_name}_latent</span></code>.</p></li>
 </ul>
@@ -1772,9 +1615,10 @@ normal is named <code class="docutils literal notranslate"><span class="pre">{va
 <dd class="field-even"><p>The whitened latent, positive state, and supplied prior contract.</p>
 </dd>
 <dt class="field-odd">Raises<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If the arithmetic mean, latent moments, Cholesky diagonal,
-    or exponentiated central state is not finite and positive where
-    required in PyMC’s configured floating-point dtype.</p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If a state’s marginal is not lognormal, or the arithmetic
+    mean, latent moments, Cholesky diagonal, or exponentiated central
+    state is not finite and positive where required in PyMC’s
+    configured floating-point dtype.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
 <dd class="field-even"><p><a class="reference internal" href="openghg_inversions.models.components.html#openghg_inversions.models.components.CorrelatedStateResult" title="openghg_inversions.models.components.CorrelatedStateResult"><em>CorrelatedStateResult</em></a></p>
@@ -1807,8 +1651,8 @@ the full public vector. This is the correlated counterpart of
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>activity</strong> (<a class="reference internal" href="openghg_inversions.models.state_activity.html#openghg_inversions.models.state_activity.ResolvedStateActivity" title="openghg_inversions.models.state_activity.ResolvedStateActivity"><em>ResolvedStateActivity</em></a>) – Resolved activity in canonical full-state order.</p></li>
-<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a>) – Validated labelled arithmetic-moment LogNormal prior for the
-full state.</p></li>
+<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Validated labelled arithmetic-moment prior for the full
+state, with the lognormal marginal on every state.</p></li>
 <li><p><strong>var_name</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Name of the full user-facing state vector.</p></li>
 </ul>
 </dd>
@@ -1825,16 +1669,14 @@ full state.</p></li>
 <dt class="sig sig-object py" id="openghg_inversions.models.add_correlated_state_with_activity">
 <span class="sig-name descname"><span class="pre">add_correlated_state_with_activity</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">activity</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">prior</span></span></em>, <em class="sig-param"><span class="positional-only-separator o"><abbr title="Positional-only parameter separator (PEP 570)"><span class="pre">/</span></abbr></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">var_name</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.models.add_correlated_state_with_activity" title="Link to this definition">#</a></dt>
 <dd><p>Construct a correlated state with each state’s marginal and exact fixed values.</p>
-<p>A validated lognormal prior, given directly or as an all-lognormal
-<a class="reference internal" href="#openghg_inversions.models.CorrelatedPrior" title="openghg_inversions.models.CorrelatedPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a>, uses
-<a class="reference internal" href="#openghg_inversions.models.add_correlated_lognormal_state_with_activity" title="openghg_inversions.models.add_correlated_lognormal_state_with_activity"><code class="xref py py-func docutils literal notranslate"><span class="pre">add_correlated_lognormal_state_with_activity()</span></code></a>, so the graph is
-unchanged. Otherwise the active states use
-<a class="reference internal" href="#openghg_inversions.models.add_correlated_copula_state" title="openghg_inversions.models.add_correlated_copula_state"><code class="xref py py-func docutils literal notranslate"><span class="pre">add_correlated_copula_state()</span></code></a>.</p>
+<p>An all-lognormal prior uses
+<a class="reference internal" href="#openghg_inversions.models.add_correlated_lognormal_state_with_activity" title="openghg_inversions.models.add_correlated_lognormal_state_with_activity"><code class="xref py py-func docutils literal notranslate"><span class="pre">add_correlated_lognormal_state_with_activity()</span></code></a>. Otherwise the active
+states use <a class="reference internal" href="#openghg_inversions.models.add_correlated_copula_state" title="openghg_inversions.models.add_correlated_copula_state"><code class="xref py py-func docutils literal notranslate"><span class="pre">add_correlated_copula_state()</span></code></a>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>activity</strong> (<a class="reference internal" href="openghg_inversions.models.state_activity.html#openghg_inversions.models.state_activity.ResolvedStateActivity" title="openghg_inversions.models.state_activity.ResolvedStateActivity"><em>ResolvedStateActivity</em></a>) – Resolved activity in canonical full-state order.</p></li>
-<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a><em> | </em><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Arithmetic moments and marginals for the full state.</p></li>
+<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Arithmetic moments and marginals for the full state.</p></li>
 <li><p><strong>var_name</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Name of the full user-facing state vector.</p></li>
 </ul>
 </dd>
@@ -2825,18 +2667,7 @@ before calling this function.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CoordRegistry.add"><code class="docutils literal notranslate"><span class="pre">CoordRegistry.add()</span></code></a></li>
 </ul>
 </li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedLognormalPrior"><code class="docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior</span></code></a><ul class="nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedLognormalPrior.mean"><code class="docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior.mean</span></code></a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedLognormalPrior.arithmetic_covariance"><code class="docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior.arithmetic_covariance</span></code></a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedLognormalPrior.latent_mean"><code class="docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior.latent_mean</span></code></a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedLognormalPrior.latent_covariance"><code class="docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior.latent_covariance</span></code></a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedLognormalPrior.latent_cholesky"><code class="docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior.latent_cholesky</span></code></a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedLognormalPrior.to_dataset"><code class="docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior.to_dataset()</span></code></a></li>
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedLognormalPrior.from_dataset"><code class="docutils literal notranslate"><span class="pre">CorrelatedLognormalPrior.from_dataset()</span></code></a></li>
-</ul>
-</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedPrior"><code class="docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a><ul class="nav section-nav flex-column">
-<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedPrior.from_lognormal"><code class="docutils literal notranslate"><span class="pre">CorrelatedPrior.from_lognormal()</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedPrior.mean"><code class="docutils literal notranslate"><span class="pre">CorrelatedPrior.mean</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedPrior.arithmetic_covariance"><code class="docutils literal notranslate"><span class="pre">CorrelatedPrior.arithmetic_covariance</span></code></a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.models.CorrelatedPrior.state_dim"><code class="docutils literal notranslate"><span class="pre">CorrelatedPrior.state_dim</span></code></a></li>

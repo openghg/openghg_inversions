@@ -660,7 +660,7 @@ state is fixed.</p></li>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>latent</strong> (<em>pytensor.tensor.variable.TensorVariable</em>) – Standard-normal whitened state used by the sampler.</p></li>
 <li><p><strong>state</strong> (<em>pytensor.tensor.variable.TensorVariable</em>) – User-facing state with the requested arithmetic moments.</p></li>
-<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>openghg_inversions.correlated_state.CorrelatedLognormalPrior</em></a><em> | </em><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>openghg_inversions.correlated_state.CorrelatedPrior</em></a>) – Validated backend-neutral moment contract used to build the
+<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>openghg_inversions.correlated_state.CorrelatedPrior</em></a>) – Validated backend-neutral moment contract used to build the
 graph.</p></li>
 </ul>
 </dd>
@@ -1073,7 +1073,8 @@ active <code class="docutils literal notranslate"><span class="pre">pm.Model</sp
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a>) – Validated labelled arithmetic and latent moment contract.</p></li>
+<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Validated labelled arithmetic moments with the lognormal
+marginal on every state.</p></li>
 <li><p><strong>var_name</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Name of the positive user-facing state. The whitened standard
 normal is named <code class="docutils literal notranslate"><span class="pre">{var_name}_latent</span></code>.</p></li>
 </ul>
@@ -1082,9 +1083,10 @@ normal is named <code class="docutils literal notranslate"><span class="pre">{va
 <dd class="field-even"><p>The whitened latent, positive state, and supplied prior contract.</p>
 </dd>
 <dt class="field-odd">Raises<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If the arithmetic mean, latent moments, Cholesky diagonal,
-    or exponentiated central state is not finite and positive where
-    required in PyMC’s configured floating-point dtype.</p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If a state’s marginal is not lognormal, or the arithmetic
+    mean, latent moments, Cholesky diagonal, or exponentiated central
+    state is not finite and positive where required in PyMC’s
+    configured floating-point dtype.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
 <dd class="field-even"><p><a class="reference internal" href="#openghg_inversions.models.components.CorrelatedStateResult" title="openghg_inversions.models.components.CorrelatedStateResult"><em>CorrelatedStateResult</em></a></p>
@@ -1117,8 +1119,8 @@ the full public vector. This is the correlated counterpart of
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>activity</strong> (<a class="reference internal" href="openghg_inversions.models.state_activity.html#openghg_inversions.models.state_activity.ResolvedStateActivity" title="openghg_inversions.models.state_activity.ResolvedStateActivity"><em>ResolvedStateActivity</em></a>) – Resolved activity in canonical full-state order.</p></li>
-<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a>) – Validated labelled arithmetic-moment LogNormal prior for the
-full state.</p></li>
+<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Validated labelled arithmetic-moment prior for the full
+state, with the lognormal marginal on every state.</p></li>
 <li><p><strong>var_name</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Name of the full user-facing state vector.</p></li>
 </ul>
 </dd>
@@ -1137,10 +1139,15 @@ full state.</p></li>
 <dd><p>Align and subset one correlated prior for active-state construction.</p>
 <p>This eager graph-construction boundary materializes the prior and activity
 coordinate datasets together before comparing auxiliary labels. Borrowed
-inputs remain unchanged and shared Dask coordinate tasks run once.</p>
+inputs remain unchanged and shared Dask coordinate tasks run once. The
+active prior is rebuilt from the active arithmetic moments.</p>
 <dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a> | None</p>
+<dt class="field-odd">Raises<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If a state’s marginal is not lognormal or the prior and
+    activity labels differ.</p>
+</dd>
+<dt class="field-even">Return type<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a> | None</p>
 </dd>
 </dl>
 </dd></dl>
@@ -1187,16 +1194,14 @@ regularized incomplete gamma, from the optional <code class="docutils literal no
 <dt class="sig sig-object py" id="openghg_inversions.models.components.add_correlated_state_with_activity">
 <span class="sig-name descname"><span class="pre">add_correlated_state_with_activity</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">activity</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">prior</span></span></em>, <em class="sig-param"><span class="positional-only-separator o"><abbr title="Positional-only parameter separator (PEP 570)"><span class="pre">/</span></abbr></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">var_name</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.models.components.add_correlated_state_with_activity" title="Link to this definition">#</a></dt>
 <dd><p>Construct a correlated state with each state’s marginal and exact fixed values.</p>
-<p>A validated lognormal prior, given directly or as an all-lognormal
-<code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code>, uses
-<a class="reference internal" href="#openghg_inversions.models.components.add_correlated_lognormal_state_with_activity" title="openghg_inversions.models.components.add_correlated_lognormal_state_with_activity"><code class="xref py py-func docutils literal notranslate"><span class="pre">add_correlated_lognormal_state_with_activity()</span></code></a>, so the graph is
-unchanged. Otherwise the active states use
-<a class="reference internal" href="#openghg_inversions.models.components.add_correlated_copula_state" title="openghg_inversions.models.components.add_correlated_copula_state"><code class="xref py py-func docutils literal notranslate"><span class="pre">add_correlated_copula_state()</span></code></a>.</p>
+<p>An all-lognormal prior uses
+<a class="reference internal" href="#openghg_inversions.models.components.add_correlated_lognormal_state_with_activity" title="openghg_inversions.models.components.add_correlated_lognormal_state_with_activity"><code class="xref py py-func docutils literal notranslate"><span class="pre">add_correlated_lognormal_state_with_activity()</span></code></a>. Otherwise the active
+states use <a class="reference internal" href="#openghg_inversions.models.components.add_correlated_copula_state" title="openghg_inversions.models.components.add_correlated_copula_state"><code class="xref py py-func docutils literal notranslate"><span class="pre">add_correlated_copula_state()</span></code></a>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>activity</strong> (<a class="reference internal" href="openghg_inversions.models.state_activity.html#openghg_inversions.models.state_activity.ResolvedStateActivity" title="openghg_inversions.models.state_activity.ResolvedStateActivity"><em>ResolvedStateActivity</em></a>) – Resolved activity in canonical full-state order.</p></li>
-<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a><em> | </em><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Arithmetic moments and marginals for the full state.</p></li>
+<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Arithmetic moments and marginals for the full state.</p></li>
 <li><p><strong>var_name</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Name of the full user-facing state vector.</p></li>
 </ul>
 </dd>
@@ -1220,7 +1225,7 @@ Pass the result to <code class="docutils literal notranslate"><span class="pre">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>activity</strong> (<a class="reference internal" href="openghg_inversions.models.state_activity.html#openghg_inversions.models.state_activity.ResolvedStateActivity" title="openghg_inversions.models.state_activity.ResolvedStateActivity"><em>ResolvedStateActivity</em></a>) – Resolved activity in canonical full-state order.</p></li>
-<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a><em> | </em><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Arithmetic moments and marginals for the full state.</p></li>
+<li><p><strong>prior</strong> (<a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a>) – Arithmetic moments and marginals for the full state.</p></li>
 <li><p><strong>var_name</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Name of the full user-facing state vector.</p></li>
 </ul>
 </dd>
@@ -1231,7 +1236,7 @@ Pass the result to <code class="docutils literal notranslate"><span class="pre">
 <dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If the prior and activity labels differ.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedLognormalPrior" title="openghg_inversions.correlated_state.CorrelatedLognormalPrior"><em>CorrelatedLognormalPrior</em></a> | <a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a> | None</p>
+<dd class="field-even"><p><a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><em>CorrelatedPrior</em></a> | None</p>
 </dd>
 </dl>
 </dd></dl>
