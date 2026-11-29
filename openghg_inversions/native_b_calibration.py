@@ -13,7 +13,9 @@ with ``sigma=1``, with or without class blocking) and ``D_s`` is diagonal,
 holding the native grid-cell standard deviation of each cell.  With one
 amplitude per source ``D_s = a_s I`` and ``B_s = a_s**2 K_s``, so the
 calibrated amplitude is the ``sigma`` of the source's covariance.  With
-amplitude classes, ``D_s`` holds ``a_{s,c}`` on the cells of class ``c``.
+amplitude classes, ``D_s`` holds ``a_{s,c}`` on the cells of class ``c``;
+the targeted functionals must then see no correlation between amplitude
+classes, as when ``K_s`` is blocked by the same classes.
 The calibration never inspects how ``K_s`` is built; only the action is used,
 so the kernel (separable or geodesic, blocked or class-mixed) is the caller's
 choice.  Sources are independent, as in
@@ -27,9 +29,12 @@ by cell area) and a source flux ``f_s`` define the native total-flux weights
 ``SD_{s,r} = sqrt(q_{s,r}^T B_s q_{s,r}) = sqrt(sum_{c,c'} a_{s,c} a_{s,c'} v_{s,r,c,c'})``,
 
 with ``v_{s,r,c,c'} = (M_c q)^T K_s (M_{c'} q)`` and ``M_c`` the indicator of
-amplitude class ``c``.  The cross terms vanish when ``K_s`` is blocked by the
-same classes.  Each class costs one application of ``K_s``, so the dense
-native covariance is never formed.
+amplitude class ``c``.  Each class costs one application of ``K_s``, so the
+dense native covariance is never formed.  Per-class amplitudes are refused when
+the cross terms ``c != c'`` do not vanish: ``SD**2`` is then quadratic in the
+amplitudes and the same targets can be met by very different amplitudes.
+Without cross terms ``SD**2`` is linear in the squared amplitudes, so targets
+that separate the classes determine them uniquely.
 
 Relative targets refer to the cancellation-stabilized scale
 ``max(abs(sum q), cancellation_floor * sum abs(q))``, so a mixed-sign total
@@ -61,7 +66,10 @@ Because ``SD`` is linear in a shared amplitude, calibration is simple:
   reported.
 
 Every target is classified as ``met`` or ``unmet`` against ``target_rtol``,
-or ``at_bound`` when it depends on a class driven towards zero.  Each source
+or ``at_bound`` when it depends on a class driven towards zero.  A target on a
+functional whose SD is zero for any amplitude (the source has no weighted flux
+there) cannot be met: it is reported ``no_flux`` with a warning, left out of
+the fit, and makes ``strict`` calibration raise.  Each source
 fit (``fit_status``) is judged by its worst region: it is ``met`` only when
 every targeted region is within ``target_rtol``.  The RMS log residual is
 reported beside the worst one.
@@ -75,8 +83,9 @@ example to evaluate one month's amplitudes, scaled by a factor, on every
 month).  Other scalar coordinates of the flux, such as an inlet height, are
 not calibration provenance.
 
-Inputs are loaded into memory once at entry, so a Dask-backed flux is
-computed once rather than once per kernel application.
+Inputs are densified and loaded into memory once at entry, so a Dask-backed
+or sparse flux or mask is computed once rather than once per kernel
+application.
 
 Native amplitudes calibrated here define ``B`` before any coherent reduction.
 A retained-prior recalibration applied afterwards to the same sources would
@@ -86,6 +95,7 @@ calibrate their uncertainty twice; use one or the other for a source.
 from __future__ import annotations
 
 import itertools
+import warnings
 from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -95,6 +105,7 @@ import pandas as pd
 import xarray as xr
 import scipy.optimize
 
+from openghg_inversions.array_ops import to_dense
 from openghg_inversions.native_covariance import NativeCovarianceAction
 
 __all__ = [
@@ -111,6 +122,7 @@ STATUS_UNMET = "unmet"
 STATUS_AT_BOUND = "at_bound"
 STATUS_DIAGNOSTIC = "diagnostic"
 STATUS_ZERO = "zero"
+STATUS_NO_FLUX = "no_flux"
 TOTAL_OK = "ok"
 TOTAL_CANCELLATION = "cancellation"
 TOTAL_ZERO = "zero"
@@ -124,6 +136,10 @@ CLASS_AMPLITUDE_FLOOR = 1.0e-6
 CLASS_AT_BOUND_FRACTION = 1.0e-3
 # Internal second class dimension of the class matrix of unit variances.
 CLASS_PAIR_DIM = "_class_pair"
+# Cross-class unit variances below this fraction of the geometric mean of the
+# two classes' own unit variances are treated as zero (a blocked kernel gives
+# exact zeros).
+CROSS_CLASS_TOLERANCE = 1.0e-10
 
 
 @dataclass(frozen=True)
@@ -232,14 +248,16 @@ def calibrate_native_b_amplitudes(
             functional_weights`` summed over the grid.  Supply exactly one of
             ``target_relative_sd`` and ``target_sd``.
         amplitude_classes: Optional native class labels, with an optional
-            source dimension, giving one amplitude per source and class.  They
-            need not match any class blocking of ``covariance``.  Only the
-            geometric-mean statistic applies.
+            source dimension, giving one amplitude per source and class.  The
+            targeted functionals must see no correlation between these
+            classes in ``covariance``, as when it is blocked by the same
+            classes.  Only the geometric-mean statistic applies.
         target_rtol: Relative tolerance on achieved over target SD.  It
             applies to each region's ``status``, and a source fit
             (``fit_status``) is ``met`` only when every targeted region is
             within it.
-        strict: Raise if any source fit is ``unmet`` or ``at_bound``.
+        strict: Raise if any source fit is ``unmet`` or ``at_bound``, or any
+            target is ``no_flux``.
         source_dim: Source dimension name.
         functional_dim: Functional dimension name.
         class_dim: Name of the class dimension of per-class amplitudes.
@@ -254,7 +272,8 @@ def calibrate_native_b_amplitudes(
         ValueError: If inputs are misaligned or non-finite, the covariance
             does not have unit amplitude, the targets are ambiguous or
             invalid, a source has no usable target, per-class amplitudes are
-            not identified, or ``strict`` and a source fit is not met.
+            not identified or see correlation between classes, or ``strict``
+            and a source fit or target is not met.
     """
     if (target_relative_sd is None) == (target_sd is None):
         raise ValueError("Supply exactly one of target_relative_sd and target_sd")
@@ -274,6 +293,8 @@ def calibrate_native_b_amplitudes(
         class_dim=class_dim,
         cancellation_floor=cancellation_floor,
     )
+    if per_class:
+        _require_uncorrelated_classes(components["unit_class_variance"], class_dim=class_dim)
     targets = _absolute_targets(components, target_relative_sd=target_relative_sd, target_sd=target_sd)
     totals = components["native_signed_total"]
     unit_variance = components["unit_class_variance"]
@@ -331,6 +352,7 @@ def calibrate_native_b_amplitudes(
         functional_dim=functional_dim,
         class_dim=class_dim,
     )
+    _warn_if_no_flux(diagnostics)
     if strict:
         _raise_if_not_met(diagnostics)
     return NativeBAmplitudeCalibration(
@@ -410,8 +432,9 @@ def evaluate_native_b_amplitudes(
 
     Raises:
         ValueError: If inputs are misaligned, amplitudes would be broadcast
-            across slices without ``allow_broadcast``, or amplitudes are
-            missing, non-positive, or non-finite for a source or class in use.
+            across slices without ``allow_broadcast``, amplitudes are
+            missing, non-positive, or non-finite for a source or class in use,
+            or per-class amplitudes see correlation between classes.
     """
     if target_relative_sd is not None and target_sd is not None:
         raise ValueError("Supply at most one of target_relative_sd and target_sd")
@@ -451,11 +474,13 @@ def evaluate_native_b_amplitudes(
     )
     # A per-source amplitude broadcast over classes gives the same SD, so one
     # per-class layout serves both cases.
+    if class_dim in amplitudes.dims:
+        _require_uncorrelated_classes(components["unit_class_variance"], class_dim=class_dim)
     amplitudes = _labelled_on(amplitudes, in_use, name="amplitudes")
     values = np.asarray(amplitudes.where(in_use, 1.0).values, dtype=float)
     if not np.all(np.isfinite(values)) or np.any(values <= 0.0):
         raise ValueError("amplitudes must be positive and finite for every source, slice and class in use")
-    return _diagnostics(
+    diagnostics = _diagnostics(
         components,
         amplitudes,
         targets=targets,
@@ -464,6 +489,8 @@ def evaluate_native_b_amplitudes(
         functional_dim=functional_dim,
         class_dim=class_dim,
     )
+    _warn_if_no_flux(diagnostics)
+    return diagnostics
 
 
 def _same_label(first: object, second: object) -> bool:
@@ -575,10 +602,12 @@ def _unit_components(
         raise ValueError(f"functional_weights has unexpected dimensions {sorted(map(str, extra))}")
     # Load once: every class and slice applies the covariance to these arrays,
     # and a lazy graph would be recomputed for each application.
-    flux = flux.astype(float).compute()
-    functional_weights = functional_weights.astype(float).compute()
+    # Sparse payloads (eager or in Dask chunks) are densified first, because
+    # covariance actions convert their right-hand sides to NumPy.
+    flux = to_dense(flux.astype(float)).compute()
+    functional_weights = to_dense(functional_weights.astype(float)).compute()
     if amplitude_classes is not None:
-        amplitude_classes = amplitude_classes.compute()
+        amplitude_classes = to_dense(amplitude_classes).compute()
     try:
         flux, functional_weights = xr.align(flux, functional_weights, join="exact")
     except ValueError as error:
@@ -798,6 +827,8 @@ def _checked_slice_provenance(
             missing = layout.indexes[dim].difference(amplitudes.indexes[dim])
             if len(missing):
                 raise ValueError(f"amplitudes have no {dim!r} slice for {list(map(str, missing))}")
+            # Each requested slice uses its own amplitudes; others are unused.
+            amplitudes = amplitudes.sel({dim: layout.indexes[dim]})
         elif str(dim) in flux_labels:
             label = flux_labels[str(dim)]
             if not any(_same_label(label, value) for value in amplitudes[dim].values):
@@ -899,7 +930,9 @@ def _diagnostics(
 
     ``status`` judges each region; ``fit_status`` judges each source and
     slice by its worst targeted region, and is ``met`` only when every
-    targeted region is.  The RMS log residual is reported beside it.
+    targeted region is.  The RMS log residual is reported beside it.  A
+    positive target on a functional with zero unit SD is ``no_flux`` and is
+    not part of the fit.
     """
     totals = components["native_signed_total"]
     unit_variance = components["unit_class_variance"]
@@ -939,7 +972,7 @@ def _diagnostics(
     )
     status = xr.where(
         unit_sd <= 0.0,
-        STATUS_ZERO,
+        xr.where(targets > 0.0, STATUS_NO_FLUX, STATUS_ZERO),
         xr.where(
             ~used,
             STATUS_DIAGNOSTIC,
@@ -971,9 +1004,58 @@ def _diagnostics(
 
 
 def _raise_if_not_met(diagnostics: xr.Dataset) -> None:
-    """Raise when any source fit is unmet or depends on a class at the floor."""
+    """Raise when a source fit is unmet or at the floor, or a target has no flux."""
     failed = diagnostics["fit_status"].isin([STATUS_UNMET, STATUS_AT_BOUND])
     if bool(failed.any()):
         columns = ["fit_status", "fit_max_abs_log_residual", "fit_rms_log_residual"]
         table = diagnostics[columns].where(failed).to_dataframe().dropna()
         raise ValueError(f"{len(table)} source calibration fits were not met:\n{table.head(10)}")
+    labels = _no_flux_labels(diagnostics)
+    if labels:
+        raise ValueError(
+            f"{len(labels)} targets cannot be met because the source has no weighted flux there: "
+            f"{labels[:10]}"
+        )
+
+
+def _no_flux_labels(diagnostics: xr.Dataset) -> list[str]:
+    """Return a label for every target whose functional has zero unit SD."""
+    status = diagnostics["status"]
+    flagged = np.argwhere(np.asarray(status.values) == STATUS_NO_FLUX)
+    return [
+        ", ".join(f"{dim}={status[dim].values[i]}" for dim, i in zip(status.dims, index, strict=True))
+        for index in flagged
+    ]
+
+
+def _warn_if_no_flux(diagnostics: xr.Dataset) -> None:
+    """Warn about targets on functionals where the source has no weighted flux."""
+    labels = _no_flux_labels(diagnostics)
+    if labels:
+        warnings.warn(
+            f"{len(labels)} targets are on functionals where the source has no weighted flux, so no "
+            f"amplitude can meet them; they are reported 'no_flux' and left out of the fit (strict=True "
+            f"raises): {labels[:10]}",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def _require_uncorrelated_classes(unit_variance: xr.DataArray, *, class_dim: str) -> None:
+    """Refuse per-class amplitudes when the targeted functionals see cross-class correlation.
+
+    With cross terms the squared SD is quadratic in the class amplitudes and
+    the same targets can be met by very different amplitudes; without them it
+    is linear in the squared amplitudes and identified by a rank check.
+    """
+    values = np.asarray(unit_variance.transpose(..., class_dim, CLASS_PAIR_DIM).values)
+    own = np.diagonal(values, axis1=-2, axis2=-1)
+    scale = np.sqrt(np.clip(own[..., :, None] * own[..., None, :], 0.0, None))
+    off_diagonal = ~np.eye(values.shape[-1], dtype=bool)
+    cross = np.abs(values) > CROSS_CLASS_TOLERANCE * scale
+    if np.any(cross & off_diagonal):
+        raise ValueError(
+            "Per-class amplitudes need a covariance with no correlation between amplitude classes on "
+            "the targeted functionals (for example one blocked by the same classes); with it, the "
+            "targets do not determine the class amplitudes uniquely"
+        )
