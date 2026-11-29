@@ -327,6 +327,7 @@ class MergedData:
         reference: float | None = None,
         reference_units: str | None = None,
         mass_tolerance: float | None = None,
+        retain_temporal_footprints: bool = False,
     ) -> MergedData:
         """Acquire fresh merged data using complete aligned selectors.
 
@@ -344,10 +345,14 @@ class MergedData:
         transport requires time-resolved selectors and complete flux history
         and residual months. Mixed native source axes are rejected until native
         reporting can represent them; supplied-input preparation supports them.
+        Set `retain_temporal_footprints` to keep hourly footprints and request
+        complete source months for temporal aggregation error.
         """
         if boundary_representation not in {"ordinary", "centered"}:
             raise ValueError("boundary_representation must be ordinary or centered.")
         if surface_transport is None:
+            if retain_temporal_footprints:
+                raise ValueError("Temporal aggregation error requires explicit surface_transport.")
             if boundary_representation == "centered":
                 raise ValueError("Centered acquisition requires surface_transport and use_bc=True.")
             acquired = _acquire_scenario_data(
@@ -369,6 +374,7 @@ class MergedData:
                 use_bc=use_bc, bc_input=bc_input, flux_non_finite_check=flux_non_finite_check,
                 boundary_representation=boundary_representation, reference=reference,
                 reference_units=reference_units, mass_tolerance=mass_tolerance,
+                retain_temporal_footprints=retain_temporal_footprints,
             )
         return cls(
             site_data=acquired.site_data, flux_data=acquired.flux_data,
@@ -726,6 +732,7 @@ def acquire_surface_data(
     reference: float | None = None,
     reference_units: str | None = None,
     mass_tolerance: float | None = None,
+    retain_temporal_footprints: bool = False,
 ) -> MergedData:
     """Acquire surface inputs using retained native releases to plan flux support.
 
@@ -737,7 +744,9 @@ def acquire_surface_data(
     Retrieve observation/footprint pairs first, then the union of backward
     histories and complete residual months. Missing sites are dropped together
     with their selectors. The returned :class:`MergedData` retains full retrieved
-    native flux support and borrows datasets and lazy arrays; selected identities
+    native flux support and borrows datasets and lazy arrays. With
+    `retain_temporal_footprints` it preserves hourly footprints and full
+    source-month flux for temporal aggregation error. Selected identities
     own wrapper metadata. Older inventories and climatological years are never substituted.
 
     Raises:
@@ -755,6 +764,8 @@ def acquire_surface_data(
         use_bc=use_bc, boundary_representation=boundary_representation, boundary_reference=reference,
         boundary_reference_units=reference_units, boundary_mass_tolerance=mass_tolerance,
     )
+    if retain_temporal_footprints and "time_resolved" not in transport.values():
+        raise ValueError("Temporal aggregation error requires time-resolved surface transport.")
     flux_sources = cast(Sequence[str], flux_sources)
 
     # Resolve each retained site's observation bins once, before planning flux support.
@@ -806,6 +817,8 @@ def acquire_surface_data(
         for mode in set(transport.values())
     ]
     flux_first = min(first for first, _ in support)
+    if retain_temporal_footprints:
+        flux_first = flux_first.to_period("M").start_time
     flux_last = max(last for _, last in support)
     # OpenGHG 0.17 subtracts one second from end_date twice, once when searching the metastore
     # (retrieve/_search.py) and again when slicing the retrieved data (dataobjects/_basedata.py,
@@ -857,6 +870,7 @@ def acquire_surface_data(
                 species=species.lower(), transport=transport, boundary_view=boundary_view,
                 boundary_representation=boundary_representation, boundary_reference=reference,
                 boundary_reference_units=reference_units, boundary_mass_tolerance=mass_tolerance,
+                retain_temporal_footprints=retain_temporal_footprints,
             )
             prepared = _attach_surface_provenance(
                 prepared, site_footprint=footprint, source_footprints={source: footprint for source in transport},

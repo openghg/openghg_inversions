@@ -901,7 +901,7 @@ def requested_co2_facts(
     return facts
 
 
-_PREPARATION_AGGREGATION_KEYS = ("aggregation_error", "aggregation_error_rank_selection")
+_PREPARATION_AGGREGATION_KEYS = ("aggregation_error", "aggregation_error_rank_selection", "temporal_aggregation_error")
 
 
 def _rank_reference(
@@ -959,6 +959,7 @@ def prepare_co2_inputs(
     bc_centering_weights: xr.DataArray | None = None,
     provenance: Mapping[str, Any] | None = None,
     prior_marginal: xr.DataArray | None = None,
+    temporal_aggregation_covariance: xr.DataArray | None = None,
 ) -> Co2PreparedInputs:
     """Map one coherent Gaussian reduction into the CO2 replay contract.
 
@@ -1032,6 +1033,10 @@ def prepare_co2_inputs(
             runners' :class:`~openghg_inversions.correlated_state.CorrelatedPrior`.
             Its ``latent_correlation_floor`` attribute, if any, is kept and
             passed to that prior. Omit it for the lognormal prior.
+        temporal_aggregation_covariance: Fixed positive-semidefinite covariance
+            of independent, mass-conserving hourly innovations, on the same axes
+            and numeric units as the unresolved covariance. It is added before
+            compression. The innovations must have zero monthly country totals.
 
     When ``reduction.functional_products`` is present, it is persisted as the
     artifact's :attr:`Co2PreparedInputs.country_functionals` so staged outputs
@@ -1140,6 +1145,26 @@ def prepare_co2_inputs(
         f"({observation_units})**2",
         name="Coherent unresolved_observation_covariance",
     )
+    if temporal_aggregation_covariance is not None:
+        temporal = temporal_aggregation_covariance
+        if temporal.dims != unresolved.dims:
+            raise ValueError("Temporal aggregation covariance must use the unresolved covariance dimensions.")
+        for dim in temporal.dims:
+            _require_same_axis(temporal, dim, unresolved.get_index(dim), name="Temporal aggregation covariance")
+        _require_equivalent_units(
+            temporal.attrs.get("units"), f"({observation_units})**2", name="Temporal aggregation covariance",
+        )
+        values = np.asarray(temporal.values)
+        if not np.isfinite(values).all() or not np.allclose(values, values.T, atol=0):
+            raise ValueError("Temporal aggregation covariance must be finite and symmetric.")
+        functionals = reduction.functional_products
+        if functionals is not None and functionals.reduction_identity != reduction.identity:
+            raise ValueError("Country functional products belong to a different coherent reduction.")
+        unresolved = unresolved.copy(data=unresolved.values + values)
+        reduction = replace(reduction, unresolved_observation_covariance=unresolved)
+        if functionals is not None:
+            # Mass-conserving innovations only change the observation block of the joint covariance.
+            reduction = replace(reduction, functional_products=replace(functionals, reduction_identity=reduction.identity))
     rank_rule: WhitenedRankRule | None
     if aggregation_error_rank is None or isinstance(aggregation_error_rank, WhitenedRankRule):
         rank_rule = aggregation_error_rank
@@ -1302,6 +1327,8 @@ def prepare_co2_inputs(
     metadata["aggregation_error_rank"] = (
         "whitened_spectrum" if isinstance(aggregation_error_rank, WhitenedRankRule) else aggregation_error_rank
     )
+    if temporal_aggregation_covariance is not None:
+        metadata["temporal_aggregation_error"] = "mass_conserving"
     if approximation is not None:
         metadata["aggregation_error"] = dict(approximation.diagnostics)
         if rank_selection:

@@ -9,6 +9,7 @@ from openghg_inversions.inversion_data import MergedData
 def acquire_co2_data(
     acquisition: Mapping[str, Any] | None, *,
     flux_sources: tuple[str, ...], domain: str, start_date: str, end_date: str,
+    retain_temporal_footprints: bool = False,
 ) -> MergedData:
     """Retrieve native CO2 inputs before observation filtering or basis construction.
 
@@ -18,6 +19,7 @@ def acquire_co2_data(
         domain: Requested transport domain.
         start_date: Requested window start.
         end_date: Requested window end.
+        retain_temporal_footprints: Retain hourly operands for temporal aggregation error.
 
     Returns:
         Acquired observations, transport and native flux.
@@ -29,7 +31,7 @@ def acquire_co2_data(
         raise ValueError("Pass merged_data or configure data.acquisition for fresh retrieval.")
     return MergedData.from_options(
         species="co2", domain=domain, start_date=start_date, end_date=end_date,
-        flux_sources=flux_sources, **acquisition,
+        flux_sources=flux_sources, retain_temporal_footprints=retain_temporal_footprints, **acquisition,
     )
 
 

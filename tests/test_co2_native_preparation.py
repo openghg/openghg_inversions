@@ -12,7 +12,7 @@ import xarray as xr
 
 from examples.surface_centered_pilot import acquire_supplied, surface_inputs
 from openghg_inversions.cli import main
-from openghg_inversions.inversion_data import MergedData, SiteOptions
+from openghg_inversions.inversion_data import MergedData, SiteOptions, prepare_surface_site
 from openghg_inversions.models.boundary import AdditiveChoice, MultiplicativeChoice, boundary_preparation
 from openghg_inversions.rhime.co2 import Co2PreparedInputs, handoffs
 from openghg_inversions.rhime.co2.co2_affine_output import load_and_bind_affine_flux_map
@@ -291,6 +291,31 @@ def test_build_route_requires_window_and_linked_route_rejects_it(partition: Path
         Co2PreparationConfig.from_params(config)
     with pytest.raises(ValueError, match="prepared_inputs.acquisition"):
         Co2O2PreparationConfig.from_params({"prepared_inputs": {"acquisition": {}}})
+
+
+def test_native_preparation_persists_temporal_aggregation(tmp_path, partition):
+    """Resolved transport and the configured temporal term reach the saved CO2 covariance."""
+    obs, fp, fluxes, bc = surface_inputs(mixed_transport=True)
+    transport = {"biosphere": "time_resolved", "fossil": "integrated"}
+    site = prepare_surface_site(
+        obs, fp, fluxes, species="co2", transport=transport,
+        boundary_representation="centered", boundary_data=bc, boundary_reference=400.0,
+        boundary_reference_units="ppm", boundary_mass_tolerance=1e-6, retain_temporal_footprints=True,
+    )
+    merged = MergedData(
+        site_data={"TOY": site}, flux_data=fluxes, boundary_data=bc,
+        site_options=SiteOptions.from_inputs(sites=["TOY"], averaging_period="3h", time_resolved=True),
+    )
+    config = request(partition)
+    config["data"]["acquisition"].update(surface_transport=transport, time_resolved=True)
+    original = prepare(tmp_path, config, merged, "spatial")
+    config["data"]["preparation"]["temporal_aggregation_stdev"] = 0.5
+    combined = prepare(tmp_path, config, merged, "combined")
+    difference = combined.inv_inputs.aggregation_error_covariance - original.inv_inputs.aggregation_error_covariance
+    assert (np.diag(difference) > 0).all()
+    assert combined.provenance["temporal_aggregation_error"] == "mass_conserving"
+    for name in ("mf", "H", "alpha_prior_mean", "alpha_prior_covariance"):
+        xr.testing.assert_identical(original.inv_inputs[name], combined.inv_inputs[name])
 
 
 def test_one_merged_dataset_feeds_both_representations(tmp_path: Path, merged: MergedData, partition: Path) -> None:

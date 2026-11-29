@@ -227,6 +227,7 @@ def prepare_surface_site(
     boundary_mass_tolerance: float | None = None,
     output_units: str | None = None,
     observation_variable: str | None = None,
+    retain_temporal_footprints: bool = False,
 ) -> xr.Dataset:
     """Prepare supplied CO2/O2 observations and per-source responses for one site.
 
@@ -270,6 +271,9 @@ def prepare_surface_site(
         observation_variable: Explicit primary mole-fraction variable for supplied
             observations. Error/count aliases still use ``mf`` or the species prefix.
             Duplicate aliases for any role are rejected; unrelated fields are preserved.
+        retain_temporal_footprints: Retain the first 24 resolved hours for
+            temporal aggregation error. Requires native footprint releases to
+            coincide with the aligned observations.
 
     Returns:
         Dataset with aligned ``mf``, available errors/filter fields,
@@ -357,6 +361,7 @@ def prepare_surface_site(
         species=species, transport=transport, boundary_view=boundary_view,
         boundary_representation=boundary_representation, boundary_reference=boundary_reference,
         boundary_reference_units=boundary_reference_units, boundary_mass_tolerance=boundary_mass_tolerance,
+        retain_temporal_footprints=retain_temporal_footprints,
     )
     return _attach_surface_provenance(
         site, site_footprint=site_footprint, source_footprints=source_footprints,
@@ -432,6 +437,7 @@ def _surface_site_responses(
     *, species: str, transport: Mapping[str, TransportMode], boundary_view: xr.Dataset | None,
     boundary_representation: Literal["ordinary", "centered"], boundary_reference: float | None,
     boundary_reference_units: str | None, boundary_mass_tolerance: float | None,
+    retain_temporal_footprints: bool = False,
 ) -> xr.Dataset:
     """Form native source products and boundary operands before observation averaging."""
     align, integrated, resolved = _surface_operations()
@@ -451,6 +457,7 @@ def _surface_site_responses(
 
     # Each source product is formed on native releases, then averaged to the bins.
     responses = []
+    temporal_footprints = {}
     for source in sorted(flux_views):
         aligned_fp = native_footprints[source]
         flux = flux_views[source]
@@ -467,6 +474,19 @@ def _surface_site_responses(
             else:
                 resolved_fp = aligned_fp[["fp_time_resolved", "fp_residual"]]
             response = resolved(resolved_fp, flux)
+            if retain_temporal_footprints:
+                if not aligned_fp.indexes["time"].equals(obs_times):
+                    raise ValueError("Temporal aggregation error requires one native footprint per observation bin.")
+                # Legacy transport puts the integrated tail in the last age slot.
+                hourly = (resolved_fp.isel(H_back=slice(None, -1)) if isinstance(resolved_fp, xr.DataArray)
+                          else resolved_fp.fp_time_resolved)
+                hourly = hourly.isel(H_back=slice(0, 24))
+                if not np.array_equal(hourly.H_back.values, np.arange(hourly.sizes["H_back"])):
+                    raise ValueError("Temporal aggregation error requires hourly footprint lags starting at zero.")
+                same_grid = all(hourly.indexes[dim].equals(site.indexes[dim]) for dim in ("lat", "lon"))
+                if not same_grid:
+                    raise ValueError("Temporal aggregation error requires a common native grid.")
+                temporal_footprints[source] = hourly.rename(H_back="temporal_lag")
         response = observation_means(_convert(response, units).rename("response").to_dataset()).response
         if set(response.dims) != {"lat", "lon", "time"} or not response.indexes["time"].equals(obs_times):
             raise ValueError(
@@ -480,6 +500,16 @@ def _surface_site_responses(
             ) from exc
         responses.append(response)
     sectoral = xr.concat(responses, dim=xr.IndexVariable("source", sorted(flux_views)), join="exact")
+    if retain_temporal_footprints:
+        if not temporal_footprints:
+            raise ValueError("Temporal aggregation error requires time-resolved surface transport.")
+        first = next(iter(temporal_footprints.values()))
+        # Standardize units before combining different source footprint products.
+        footprints = [_convert(fp, "s m2 / mol") for fp in temporal_footprints.values()]
+        site["fp_temporal_aggregation"] = xr.concat(
+            footprints, dim=xr.IndexVariable("temporal_source", list(temporal_footprints)),
+            join="outer", fill_value=0.0,
+        ).assign_attrs({**first.attrs, "units": "s m2 / mol"})
     site["fp_x_flux_sectoral"] = sectoral
     site["fp_x_flux"] = sectoral.sum("source", skipna=False, keep_attrs=True)
     site["mf_mod_sectoral"] = sectoral.sum(["lat", "lon"], skipna=False, keep_attrs=True)

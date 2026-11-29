@@ -438,7 +438,10 @@ def test_sparse_boundary_weights_through_surface_preparation(inputs, lazy):
 
 
 
-def test_resolved_acquisition_requests_history_and_complete_months(inputs, monkeypatch, compatible_provider):
+@pytest.mark.parametrize("retain_temporal", [False, True])
+def test_resolved_acquisition_requests_history_and_complete_months(
+    inputs, monkeypatch, compatible_provider, retain_temporal,
+):
     obs, fp, flux = resolved_inputs(inputs)
     obs = obs.rename({"co2": "o2"})
     requests = []
@@ -459,9 +462,12 @@ def test_resolved_acquisition_requests_history_and_complete_months(inputs, monke
         flux_sources=["a"],
         use_bc=False,
         surface_transport={"a": "time_resolved"},
+        retain_temporal_footprints=retain_temporal,
     )
     assert requests[0]["allow_older_flux"] is False
-    assert pd.Timestamp(requests[0]["start_date"]) == pd.Timestamp("2019-12-31 22:00")
+    expected_start = "2019-12-01" if retain_temporal else "2019-12-31 22:00"
+    assert pd.Timestamp(requests[0]["start_date"]) == pd.Timestamp(expected_start)
+    assert ("fp_temporal_aggregation" in result.site_data["MHD"]) == retain_temporal
     assert pd.Timestamp(requests[0]["end_date"]) - pd.Timedelta(seconds=2) + pd.Timedelta("1ns") == pd.Timestamp("2020-02-01")
     assert result.flux_data["a"] is flux
 
