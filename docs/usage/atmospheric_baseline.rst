@@ -148,17 +148,23 @@ Reporting with marginalised outer flux
 
 CO2 ``basic`` reporting provides fitted concentrations and saved predictive
 draws where available. It uses the fitted affine intercept, including any
-adjustment for correlated outer states. The full native flux map and the
-combined PARIS concentration-and-flux export require posterior outer flux
-draws.
+adjustment for correlated outer states.
 
-To report an inner-domain total, supply the matching affine reconstruction
+Ordinary CO2 ``paris`` reporting reconstructs marginalised outer states on
+the bound affine grid and includes their uncertainty in grid and country
+flux statistics. The prior fields use the fitted arithmetic prior moments.
+The posterior fields condition on the observations using each draw's
+likelihood covariance. For LogNormal priors, the export records the Gaussian
+approximation in the flux file metadata. Refit older samples that lack the
+conditioning record.
+
+For PARIS or an inner-domain total, supply the matching affine reconstruction
 artifact, enable ``sampling.sample_prior_predictive``, and give an exact-grid
 country or reporting region mask in ``outputs.country_file``. For a configured
 full run, set ``data.reconstruction_path``. For staged reporting,
 use a preparation saved with its affine artifact and samples with prior draws. Use
 ``outputs.paris_postprocessing_kwargs.country_selections`` to request specific
-names. Every requested quantity must have zero loading on each marginalised
+names. In ``basic`` reporting, every requested country total must have zero loading on each marginalised
 state through the bound affine map, whose prolongation can couple
 geographically separate regions. The full runner checks the projection before
 sampling. Replay checks it against the fitted state labels saved in the trace.

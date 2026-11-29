@@ -58,8 +58,10 @@ import xarray as xr
 from openghg_inversions.array_ops import to_dense
 from openghg_inversions.correlated_state import CorrelatedLognormalPrior, CorrelatedPrior
 from openghg_inversions.models.boundary import Outputs
+from openghg_inversions.models.coords import add_model_data
 from openghg_inversions.models.state_activity import ResolvedStateActivity
 from openghg_inversions.observation_error import LOW_RANK_FACTOR
+from openghg_inversions.postprocessing.contracts import _MARGINALISED_OUTER_FLUX_MASK
 
 
 OuterMode = Literal["fixed", "marginalise"]
@@ -386,6 +388,40 @@ class OuterStates:
             coords={output_dim: held.coords[output_dim], _RANK_DIM: np.arange(factor.shape[1])},
             name=LOW_RANK_FACTOR,
         )
+
+
+
+_OUTER_RANK = "outer_flux_rank"
+_OUTER_MEAN = "outer_conditioning_prior_mean"
+_OUTER_REGRESSION = "outer_conditioning_regression"
+_OUTER_FACTOR = "outer_conditioning_factor"
+_OUTER_OBSERVATION_FACTOR = "outer_conditioning_observation_factor"
+
+
+def _record_outer_conditioning(states: OuterStates, observation_factor: xr.DataArray) -> None:
+    """Register the fit's conditioning factors in the scientific trace constants."""
+    assert states.prior_factor is not None
+    mean = states.prior_mean.reset_coords(drop=True)
+    held = states.fixed.to_numpy()
+    # Store rows on the full fitted state axis. Columns of the regression
+    # follow the same axis, with zero loadings on held states.
+    factor = np.zeros((len(held), states.prior_factor.shape[1]))
+    factor[held] = states.prior_factor
+    regression = np.zeros((len(held), len(held)))
+    if states.regression is not None:
+        regression[np.ix_(held, ~held)] = states.regression
+    dim = states.state_dim
+    rank = {_OUTER_RANK: np.arange(factor.shape[1])}
+    add_model_data(states.fixed, _MARGINALISED_OUTER_FLUX_MASK)
+    add_model_data(mean, _OUTER_MEAN)
+    add_model_data(xr.DataArray(
+        factor, dims=(dim, _OUTER_RANK), coords={dim: mean[dim], **rank},
+    ), _OUTER_FACTOR)
+    add_model_data(xr.DataArray(
+        regression, dims=(dim, "outer_conditioning_state"),
+        coords={dim: mean[dim], "outer_conditioning_state": np.arange(len(held))},
+    ), _OUTER_REGRESSION)
+    add_model_data(observation_factor.rename({_RANK_DIM: _OUTER_RANK}), _OUTER_OBSERVATION_FACTOR)
 
 
 __all__ = ["OuterFluxChoice", "OuterMode", "OuterStates"]

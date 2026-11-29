@@ -130,7 +130,7 @@ def _marginalised_outer_trace(inputs):
         pytest.param("fixed_ou", "pymc", marks=pytest.mark.slow),
     ],
 )
-def test_saved_marginalised_outer_flux_reports_only_verified_inner_totals(tmp_path, likelihood_kind, backend):
+def test_saved_marginalised_outer_flux_reports_only_verified_inner_totals(tmp_path, monkeypatch, likelihood_kind, backend):
     """Replay accepts a country functional with zero loading on the fitted outer state."""
     from openghg.util import molar_mass
 
@@ -159,8 +159,19 @@ def test_saved_marginalised_outer_flux_reports_only_verified_inner_totals(tmp_pa
             output_dir=tmp_path / "samples",
         )
     else:
+        save_samples = handoffs.save_samples
+
+        def capture_samples(manifest, trace, **kwargs):
+            nonlocal fitted_trace
+            fitted_trace = trace
+            return save_samples(manifest, trace, **kwargs)
+
+        fitted_trace = None
+        monkeypatch.setattr(handoffs, "save_samples", capture_samples)
         params = configuration(tmp_path / "reports", country_path)
         params["model"]["outer_flux"] = {"mode": "marginalise", "outer_groups": ["outer"]}
+        if likelihood_kind == "additive_sigma":
+            params["likelihood"]["no_model_error"] = False
         if likelihood_kind == "fixed_ou":
             params["likelihood"] = {
                 "kind": "fixed_ou", "tau_hours": 24.0,
@@ -193,8 +204,66 @@ def test_saved_marginalised_outer_flux_reports_only_verified_inner_totals(tmp_pa
 
     with pytest.raises(ValueError, match="zero loading on every marginalised outer state"):
         handoffs.postprocess(samples, output=replace(output, paris_postprocessing_kwargs=None))
-    with pytest.raises(ValueError, match="PARIS export requires a fitted native posterior flux map"):
-        handoffs.postprocess(samples, output=replace(output, output_format="paris"))
+    paris = replace(output, output_format="paris", output_path=tmp_path / "paris", paris_postprocessing_kwargs=None)
+    if backend is None:
+        with pytest.raises(ValueError, match="conditioning data are missing.*refit"):
+            handoffs.postprocess(samples, output=paris)
+    else:
+        from openghg_inversions.observation_error import resolve_aggregation_error
+        from openghg_inversions.rhime.co2.co2_outputs import calculate_co2_products, validate_co2_product_request
+        from openghg_inversions.rhime.co2.co2_unresolved import _co2_outer_conditioning
+
+        conditioned = handoffs.postprocess(samples, output=paris)
+        saved = _co2_outer_conditioning(conditioned.idata, conditioned.prepared)
+        state = conditioned.idata.posterior.flux_scaling
+        epsilon = conditioned.idata.posterior.epsilon
+        n = inputs.sizes["nmeasure"]
+        prepared_cov = resolve_aggregation_error(inputs, prepared.aggregation_error_mode)
+        base = prepared_cov.factor.values @ prepared_cov.factor.values.T
+        base += np.diag(prepared_cov.diagonal_variance.values)
+        fit_factor = to_dense(inputs.H).values @ saved.factor.values
+        np.testing.assert_allclose(saved.observation_factor, fit_factor, rtol=1e-6)
+        base += fit_factor @ fit_factor.T
+        for draw in state.draw.values:
+            covariance = np.linalg.inv(saved.solve.solve(np.eye(n), 0, draw))
+            epsilon2 = epsilon.sel(chain=0, draw=draw).values ** 2
+            if likelihood_kind == "fixed_ou":
+                hours = inputs.time.values
+                separation = np.abs((hours[:, None] - hours[None, :]) / np.timedelta64(1, "h"))
+                amplitude = conditioned.idata.posterior.ou_site_amplitude.sel(chain=0, draw=draw).item()
+                expected_cov = base + np.diag(inputs.mf_error.values ** 2) + amplitude**2 * np.exp(-separation / 24)
+            else:
+                expected_cov = base + np.diag(epsilon2 - np.diag(base))
+            np.testing.assert_allclose(covariance, expected_cov, rtol=1e-5, atol=1e-7)
+            np.testing.assert_allclose(np.diag(covariance), epsilon2, rtol=1e-5)
+        assert fitted_trace is not None
+        xr.testing.assert_identical(state, fitted_trace.posterior.flux_scaling)
+        xr.testing.assert_identical(state, result.idata.posterior.flux_scaling)
+        malformed = conditioned.idata.copy()
+        constants = malformed.constant_data.to_dataset(inherit=False)
+        malformed["constant_data"] = constants.assign_coords(outer_conditioning_state=[1, 0])
+        with pytest.raises(ValueError, match="regression state order differs.*refit"):
+            _co2_outer_conditioning(malformed, conditioned.prepared)
+        with xr.open_dataset(conditioned.output_metadata["paris_flux_path"]) as flux:
+            assert "Gaussian conditional approximation" in flux.attrs["outer_flux_approximation"]
+            outer = flux.sel(longitude=-1.0)
+            assert bool((outer.stdev_flux_total_prior > 0).all())
+            assert bool((outer.stdev_flux_total_posterior > 0).all())
+            assert not np.allclose(outer.flux_total_prior, outer.flux_total_posterior, atol=0.0)
+        # The normal live route calculates products on the in-memory fitted trace.
+        preparation_result = handoffs.load_preparation(preparation)
+        in_memory = handoffs.make_co2_output(
+            prepared=prepared, trace=fitted_trace, bound=conditioned.bound,
+            start_date=START_DATE, end_date=END_DATE, domain=preparation_result.domain,
+        )
+        country_masks = validate_co2_product_request(paris, prepared=prepared, bound=in_memory.bound)
+        calculate_co2_products(
+            result=in_memory, prepared=prepared, output=paris, bound=in_memory.bound, countries=country_masks,
+        )
+        for name in ("paris_flux", "paris_concentration"):
+            xr.testing.assert_allclose(
+                in_memory.outputs[name].map(to_dense), conditioned.outputs[name].map(to_dense)
+            )
 
     assert result.bound is not None
     with pytest.raises(ValueError, match="Native CO2 flux maps require posterior outer flux draws"):

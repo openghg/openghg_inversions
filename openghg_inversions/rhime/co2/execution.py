@@ -234,7 +234,10 @@ def run_co2(
     )
     if {"native_flux", "country_flux"}.intersection(product_names) and not sampler.sample_prior_predictive:
         raise ValueError("CO2 affine products require prior draws; enable sample_prior_predictive.")
-    if countries is not None and outer_flux is not None and outer_flux.mode == "marginalise":
+    if (
+        countries is not None and outer_flux is not None and outer_flux.mode == "marginalise"
+        and output.output_format != "paris"
+    ):
         assert bound is not None
         if prepared.country_functionals is not None:
             _check_complete_country_scope(True)

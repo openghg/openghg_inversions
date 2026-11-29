@@ -34,6 +34,11 @@ import xarray as xr
 
 from openghg_inversions.coherent_reduction import NativeFunctionalProducts
 from openghg_inversions.models.fixed_ou import prepare_fixed_ou_low_rank
+from openghg_inversions.models.outer_flux import (
+    _OUTER_FACTOR, _OUTER_MEAN, _OUTER_OBSERVATION_FACTOR, _OUTER_RANK, _OUTER_REGRESSION,
+)
+from openghg_inversions.postprocessing.contracts import _MARGINALISED_OUTER_FLUX_MASK
+from openghg_inversions.postprocessing.outer_flux import _OuterFluxConditioning
 from openghg_inversions.observation_error import (
     ObservationCovariance,
     aggregation_error_as_low_rank,
@@ -72,7 +77,9 @@ _DIAGONAL_LIKELIHOODS = {
 _VARIANCE_ROUNDOFF = 1e-8
 
 
-def _conditioning_record(prepared: Co2PreparedInputs, *, noise: str, varies_by_draw: bool) -> str:
+def _conditioning_record(
+    prepared: Co2PreparedInputs, *, noise: str, varies_by_draw: bool, includes_outer: bool
+) -> str:
     """Return the JSON account of ``A`` and ``R`` used to condition, for output metadata."""
     return json.dumps(
         {
@@ -80,6 +87,7 @@ def _conditioning_record(prepared: Co2PreparedInputs, *, noise: str, varies_by_d
             "aggregation_error_exact": prepared.aggregation_error_mode == "dense",
             "aggregation_error_rank": prepared.provenance.get("aggregation_error_rank"),
             "noise": noise,
+            "includes_outer_flux_covariance": includes_outer,
             "varies_by_draw": varies_by_draw,
         },
         sort_keys=True,
@@ -93,6 +101,7 @@ def co2_unresolved_conditioning(
     bound: BoundCo2AffineFluxMap,
     countries: Countries,
     seed: int = 0,
+    outer: _OuterFluxConditioning | None = None,
 ) -> UnresolvedFunctionalConditioning:
     """Return per-draw conditioning for the prepared country functionals.
 
@@ -116,6 +125,7 @@ def co2_unresolved_conditioning(
         bound: Affine reconstruction bound to ``prepared``.
         countries: Requested reporting countries on the map's grid.
         seed: Seed for conditional-covariance draws.
+        outer: Fitted outer conditioning, when its covariance was integrated into the likelihood.
 
     Returns:
         Conditioning for
@@ -125,12 +135,13 @@ def co2_unresolved_conditioning(
         ValueError: If the artifact has no country functionals or does not
             store the exact ``A``, a requested country or source was not
             prepared, the trace lacks the residual or noise records, or the
-            likelihood is unsupported or marginalises outer flux.
+            likelihood is unsupported or lacks required outer conditioning.
     """
     products = prepared.country_functionals
     if products is None:
         raise ValueError("Prepared CO2 inputs carry no country functional products.")
-    _check_complete_country_scope(_marginalises_outer_flux(trace))
+    if outer is None:
+        _check_complete_country_scope(_marginalises_outer_flux(trace))
     if prepared.aggregation_error_mode != "dense":
         raise ValueError(
             "Complete CO2 country outputs require the exact dense A that the products were computed with; "
@@ -141,24 +152,68 @@ def co2_unresolved_conditioning(
     products = _select_functionals(products, requested)
 
     inputs = prepared.inv_inputs
-    observations = inputs["mf"]
     roles = json.loads(trace.attrs.get("rhime_variable_roles", "{}"))
-    posterior = trace_group(trace, "posterior")
-    model_mean = roles.get("model_mean")
-    if model_mean not in posterior:
-        raise ValueError("Complete CO2 country outputs require posterior model_mean draws for residuals.")
-    modelled, _ = xr.align(posterior[model_mean], observations, join="exact", copy=False)
-    residual = (observations - modelled).transpose(*SAMPLE_DIMS, "nmeasure")
-    residual = residual.rename("residual").assign_attrs(units=observations.attrs["units"])
+    residual = outer.residual if outer is not None else _residual(trace, prepared, roles)
 
     marginalised = inputs.get("state_information_marginalised")
     return UnresolvedFunctionalConditioning(
         products=products,
         residual=residual,
-        solve=_observation_solve(trace, prepared, roles),
+        solve=outer.solve if outer is not None else _observation_solve(trace, prepared, roles),
         reduction_identity=prepared.reduction_identity,
         marginalised=None if marginalised is None else marginalised.astype(bool),
         seed=seed,
+    )
+
+
+def _residual(trace: xr.DataTree, prepared: Co2PreparedInputs, roles: dict[str, str]) -> xr.DataArray:
+    """Read each draw's residual against the fitted model mean."""
+    observations = prepared.inv_inputs["mf"]
+    posterior = trace_group(trace, "posterior")
+    model_mean = roles.get("model_mean")
+    if model_mean not in posterior:
+        raise ValueError("CO2 conditioning requires posterior model_mean draws for residuals.")
+    modelled, _ = xr.align(posterior[model_mean], observations, join="exact", copy=False)
+    residual = (observations - modelled).transpose(*SAMPLE_DIMS, "nmeasure")
+    return residual.rename("residual").assign_attrs(units=observations.attrs["units"])
+
+
+def _co2_outer_conditioning(trace: xr.DataTree, prepared: Co2PreparedInputs) -> _OuterFluxConditioning:
+    """Decode and validate the conditioning record attached to the fitted trace."""
+    constants = trace_group(trace, "constant_data") if "constant_data" in trace.children else xr.Dataset()
+    names = (_MARGINALISED_OUTER_FLUX_MASK, _OUTER_MEAN, _OUTER_REGRESSION, _OUTER_FACTOR, _OUTER_OBSERVATION_FACTOR)
+    if missing := set(names).difference(constants):
+        raise ValueError(f"CO2 outer flux conditioning data are missing ({sorted(missing)!r}); refit the inversion.")
+    held, mean, regression, factor, observation_factor = (constants[name] for name in names)
+    reference = prepared.inv_inputs["alpha_prior_mean"]
+    observations = prepared.inv_inputs["mf"]
+    state_dim = reference.dims[0]
+    other_dim = "outer_conditioning_state"
+    roles = json.loads(trace.attrs["rhime_variable_roles"])
+    state = trace_group(trace, "posterior")[roles["flux_scale"]]
+    expected = ((state_dim,), (state_dim,), (state_dim, other_dim), (state_dim, _OUTER_RANK), ("nmeasure", _OUTER_RANK))
+    try:
+        if tuple(array.dims for array in (held, mean, regression, factor, observation_factor)) != expected:
+            raise ValueError("unexpected dimensions")
+        xr.align(held, mean, regression, factor, observation_factor, reference, observations, state, join="exact", copy=False)
+        if not np.array_equal(regression[other_dim], np.arange(reference.size)):
+            raise ValueError("regression state order differs")
+        if not np.isin(held.to_numpy(), [0, 1]).all() or not held.any():
+            raise ValueError("invalid outer-state selection")
+        held = held.astype(bool)
+        mask = held.to_numpy()
+        if not all(np.isfinite(a.to_numpy()).all() for a in (mean, regression, factor, observation_factor)):
+            raise ValueError("non-finite conditioning values")
+        if np.any(factor.to_numpy()[~mask]) or np.any(regression.to_numpy()[~mask]) or np.any(regression.to_numpy()[:, mask]):
+            raise ValueError("factors do not match the selected outer states")
+        removed = prepared.inv_inputs.get("state_information_marginalised")
+        if removed is not None and bool((held & removed.astype(bool)).any()):
+            raise ValueError("fit-time selection overlaps preparation-time marginalisation")
+    except ValueError as error:
+        raise ValueError(f"Incompatible fitted CO2 outer flux conditioning data: {error}; refit the inversion.") from error
+    return _OuterFluxConditioning(
+        held, mean, regression, factor, observation_factor, _residual(trace, prepared, roles),
+        _observation_solve(trace, prepared, roles, outer_factor=observation_factor),
     )
 
 
@@ -199,9 +254,12 @@ def _observation_solve(
     trace: xr.DataTree,
     prepared: Co2PreparedInputs,
     roles: dict[str, str],
+    *,
+    outer_factor: xr.DataArray | None = None,
 ) -> ObservationCovarianceSolve:
     """Select the fit's per-draw ``(A + R)^-1`` from its recorded likelihood."""
     aggregation = resolve_aggregation_error(prepared.inv_inputs, prepared.aggregation_error_mode)
+    aggregation = aggregation.with_added_factor(outer_factor)
     constant = trace_group(trace, "constant_data") if "constant_data" in trace.children else xr.Dataset()
     if OU_TAU_HOURS in constant:
         return _fixed_ou_solve(trace, prepared, aggregation, constant)
@@ -261,7 +319,10 @@ def _fixed_ou_solve(
         site_dim=OU_SITE_DIM,
         observation_index=observations.indexes["nmeasure"],
         site_index=np.asarray(site_index.values, dtype=np.int64),
-        description=_conditioning_record(prepared, noise=noise, varies_by_draw=True),
+        description=_conditioning_record(
+            prepared, noise=noise, varies_by_draw=bool(OU_SITE_AMPLITUDE in posterior),
+            includes_outer=aggregation.includes_added_factor,
+        ),
     )
 
 
@@ -317,6 +378,7 @@ def _diagonal_solve(
         prepared,
         noise="diagonal independent variance epsilon**2 - diag(A), bounded below by reported error variance",
         varies_by_draw=bool(varies),
+        includes_outer=aggregation.includes_added_factor,
     )
     if not varies:
         factorized = _diagonal_update(aggregation, independent[0, 0])

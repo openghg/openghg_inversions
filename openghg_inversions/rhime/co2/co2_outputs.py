@@ -18,6 +18,7 @@ from openghg_inversions.postprocessing.co2_flux_outputs import (
     _reject_reserved_sector_names,
 )
 from openghg_inversions.postprocessing.countries import Countries
+from openghg_inversions.postprocessing.outer_flux import _OuterFluxConditioning
 from openghg_inversions.postprocessing.inversion_output import _marginalises_outer_flux, trace_group
 from openghg_inversions.postprocessing.stats import calculate_stats
 from openghg_inversions.postprocessing.paris_options import ParisOptions
@@ -33,7 +34,7 @@ from openghg_inversions.utils import write_netcdf_preserving_bounds_attrs
 from openghg_inversions.postprocessing.boundary_outputs import decode_saved_boundaries, reconstruct_boundary
 from .co2_affine_output import BoundCo2AffineFluxMap
 from .co2_preparation import Co2PreparedInputs, _require_equivalent_units
-from .co2_unresolved import co2_unresolved_conditioning
+from .co2_unresolved import _co2_outer_conditioning, co2_unresolved_conditioning
 
 
 @dataclass
@@ -401,21 +402,33 @@ def _affine_products(
     source_to_sector: Mapping[str, str] | None,
     *,
     unresolved: UnresolvedFunctionalConditioning | None = None,
+    outer: _OuterFluxConditioning | None = None,
 ) -> tuple[xr.Dataset | None, xr.Dataset | None]:
     """Apply reporting source combinations before statistics, using signed draws.
 
     Country sector totals are summed from the same (complete or
     retained-state-conditional) country draws as the source and total values.
     """
-    native = None if _marginalises_outer_flux(trace) else co2_native_flux_outputs(trace, bound)
+    outer_draws = None
+    if outer is not None:
+        role = json.loads(trace.attrs["rhime_variable_roles"])["flux_scale"]
+        outer_draws = {
+            group: outer.draws(trace_group(trace, group)[role], posterior=(group == "posterior"), seed=seed)
+            for seed, group in enumerate(("prior", "posterior"))
+        }
+    native = (
+        None if _marginalises_outer_flux(trace) and outer is None
+        else co2_native_flux_outputs(trace, bound, outer=outer, outer_draws=outer_draws, source_to_sector=source_to_sector)
+    )
     country = (
         co2_country_flux_outputs(
-            trace, bound, countries, unresolved=unresolved, source_to_sector=source_to_sector or None
+            trace, bound, countries, unresolved=unresolved, outer=outer, outer_draws=outer_draws,
+            source_to_sector=source_to_sector or None
         )
         if countries is not None
         else None
     )
-    if source_to_sector and native is not None:
+    if source_to_sector and native is not None and outer is None:
         source_dim = bound.affine_map.native_dims[0]
         for sector in sorted(set(source_to_sector.values())):
             sources = [source for source, mapped in source_to_sector.items() if mapped == sector]
@@ -569,24 +582,15 @@ def prepared_period(result: Co2Output) -> str:
     return averaging_period[0] or "0h"
 
 
-def _check_co2_paris_scope(output: Co2OutputOptions, marginalised_outer_flux: bool) -> None:
-    """Require representable native flux for the combined PARIS products."""
-    if output.output_format == "paris" and marginalised_outer_flux:
-        raise ValueError(
-            "Combined CO2 PARIS export requires a fitted native posterior flux map on its declared reporting grid."
-        )
-
-
 def _co2_product_names(
     output: Co2OutputOptions, *, has_reconstruction: bool, has_countries: bool, marginalised_outer_flux: bool,
 ) -> tuple[str, ...]:
     """Predict the products :func:`calculate_co2_products` attaches, for early output-path preflight."""
-    _check_co2_paris_scope(output, marginalised_outer_flux)
     if output.output_format == "none":
         return ()
     names = ["basic"]
     if has_reconstruction:
-        if not marginalised_outer_flux:
+        if not marginalised_outer_flux or output.output_format == "paris":
             names.append("native_flux")
         if has_countries:
             names.append("country_flux")
@@ -624,30 +628,37 @@ def calculate_co2_products(
     Notes:
         Basic summaries preserve independent prior and posterior sample counts.
         For fits with persisted country functionals, country output uses
-        complete native conditioning. Fits with marginalised outer flux
-        require retained-state-conditional country totals with zero loading on
-        the selected states. Native maps use the bound affine map's conditional
-        scope. Concentration draws remain in ``result.outputs['concentration_components']``.
+        complete native conditioning. PARIS reconstructs fitted marginalised
+        outer flux for native maps and country totals. Basic country totals
+        from these fits still require zero loading on the selected states.
+        Concentration draws remain in ``result.outputs['concentration_components']``.
     """
     if output.output_format == "none":
         result.outputs.clear()
         return
     marginalised_outer_flux = _marginalises_outer_flux(result.idata)
-    _check_co2_paris_scope(output, marginalised_outer_flux)
-    if bound is not None and countries is not None and prepared.country_functionals is not None:
+    if (
+        output.output_format != "paris" and bound is not None and countries is not None
+        and prepared.country_functionals is not None
+    ):
         _check_complete_country_scope(marginalised_outer_flux)
     if output.output_format == "paris" and "prior" not in result.idata.children:
         raise ValueError("CO2 PARIS outputs require prior draws; enable sample_prior_predictive.")
     components = reconstruct_co2_concentrations(result.idata, prepared)
     products = {"basic": _basic_product(components)}
     if bound is not None:
+        outer = (
+            _co2_outer_conditioning(result.idata, prepared)
+            if marginalised_outer_flux and output.output_format == "paris"
+            else None
+        )
         unresolved = (
-            co2_unresolved_conditioning(result.idata, prepared, bound=bound, countries=countries)
+            co2_unresolved_conditioning(result.idata, prepared, bound=bound, countries=countries, outer=outer)
             if countries is not None and prepared.country_functionals is not None
             else None
         )
         native, country = _affine_products(
-            result.idata, bound, countries, source_to_sector, unresolved=unresolved
+            result.idata, bound, countries, source_to_sector, unresolved=unresolved, outer=outer
         )
         if native is not None:
             products["native_flux"] = native
