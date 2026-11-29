@@ -3,13 +3,20 @@
 The native state is a grid of dimensionless flux scaling perturbations ``x``
 for each source ``s``, with prior covariance
 
-``B_s = sum_c a_{s,c}**2 M_c K M_c``,
+``B_s = D_s K_s D_s``,
 
-where ``K`` is the unit-amplitude separable exponential kernel of
+where ``K_s`` is a unit-amplitude native covariance action supplied by the
+caller (any :class:`~openghg_inversions.native_covariance.NativeCovarianceAction`
+with a unit diagonal, for example a
 :class:`~openghg_inversions.native_covariance.SeparableExponentialCovariance`
-with correlation length ``L``, ``M_c`` is the indicator of native class ``c``
-and ``a_{s,c}`` is the native grid-cell standard deviation.  Without class
-labels there is one class covering the grid.  Sources are independent, as in
+with ``sigma=1``, with or without class blocking) and ``D_s`` is diagonal,
+holding the native grid-cell standard deviation of each cell.  With one
+amplitude per source ``D_s = a_s I`` and ``B_s = a_s**2 K_s``, so the
+calibrated amplitude is the ``sigma`` of the source's covariance.  With
+amplitude classes, ``D_s`` holds ``a_{s,c}`` on the cells of class ``c``.
+The calibration never inspects how ``K_s`` is built; only the action is used,
+so the kernel (separable or geodesic, blocked or class-mixed) is the caller's
+choice.  Sources are independent, as in
 :class:`~openghg_inversions.source_covariance.IndependentSourceCovariance`, so
 a cross-source correlation (for example between GPP and TER) is not modelled.
 
@@ -17,15 +24,18 @@ A declared functional ``r`` (for example a country or regional mask multiplied
 by cell area) and a source flux ``f_s`` define the native total-flux weights
 ``q_{s,r} = f_s * w_r``.  The implied prior standard deviation of that total is
 
-``SD_{s,r} = sqrt(q_{s,r}^T B_s q_{s,r}) = sqrt(sum_c a_{s,c}**2 v_{s,r,c})``,
+``SD_{s,r} = sqrt(q_{s,r}^T B_s q_{s,r}) = sqrt(sum_{c,c'} a_{s,c} a_{s,c'} v_{s,r,c,c'})``,
 
-with ``v_{s,r,c} = (M_c q)^T K (M_c q)``.  The unit variances ``v`` are
-evaluated through the matrix-free covariance action, so the dense native
-covariance is never formed.
+with ``v_{s,r,c,c'} = (M_c q)^T K_s (M_{c'} q)`` and ``M_c`` the indicator of
+amplitude class ``c``.  The cross terms vanish when ``K_s`` is blocked by the
+same classes.  Each class costs one application of ``K_s``, so the dense
+native covariance is never formed.
 
 Relative targets refer to the cancellation-stabilized scale
 ``max(abs(sum q), cancellation_floor * sum abs(q))``, so a mixed-sign total
-that nearly cancels does not demand a near-zero SD.
+that nearly cancels does not demand a near-zero SD.  ``cancellation_floor``
+has no default because it changes the prior of mixed-sign sources such as
+ocean: ``0`` gives the plain ``abs(sum q)`` scale.
 
 Because ``SD`` is linear in a shared amplitude, calibration is simple:
 
@@ -45,13 +55,16 @@ Because ``SD`` is linear in a shared amplitude, calibration is simple:
     and the verification-games prototype.
 
   All three are exact for one target;
-* one amplitude per source and class: a bounded least-squares fit in log SD,
-  which requires the targeted functionals to identify every class.  A class
-  that the targets push towards zero stops at a floor and is reported.
+* one amplitude per source and amplitude class: a bounded least-squares fit
+  in log SD, which requires the targeted functionals to identify every class.
+  A class that the targets push towards zero stops at a floor and is
+  reported.
 
 Every target is classified as ``met`` or ``unmet`` against ``target_rtol``,
-or ``at_bound`` when it depends on a class driven towards zero, and each
-source fit is judged by the RMS of its log residuals (``fit_status``).
+or ``at_bound`` when it depends on a class driven towards zero.  Each source
+fit (``fit_status``) is judged by its worst region: it is ``met`` only when
+every targeted region is within ``target_rtol``.  The RMS log residual is
+reported beside the worst one.
 
 Every combination of the flux's remaining dimensions (for example ``time``) is
 calibrated independently, so per-month calibration is the default.  Amplitudes
@@ -82,7 +95,7 @@ import pandas as pd
 import xarray as xr
 import scipy.optimize
 
-from openghg_inversions.native_covariance import SeparableExponentialCovariance
+from openghg_inversions.native_covariance import NativeCovarianceAction
 
 __all__ = [
     "NativeBAmplitudeCalibration",
@@ -109,6 +122,8 @@ CLASS_AMPLITUDE_FLOOR = 1.0e-6
 # driven towards zero by the targets and is reported as ``at_bound``.  It is
 # well above the floor because the bounded solver stops short of the bound.
 CLASS_AT_BOUND_FRACTION = 1.0e-3
+# Internal second class dimension of the class matrix of unit variances.
+CLASS_PAIR_DIM = "_class_pair"
 
 
 @dataclass(frozen=True)
@@ -118,15 +133,16 @@ class NativeBAmplitudeCalibration:
     Attributes:
         amplitudes: Native grid-cell standard deviations with dimensions
             ``(source, *slice_dims)``, plus the class dimension when amplitudes
-            were calibrated per class.  A class absent from a source's labels
-            has a missing amplitude; a class at the floor has the floor value.
-            Scalar slice coordinates of the flux, such as the ``time`` left by
-            ``flux.isel(time=0)``, are kept as scalar coordinates.
+            were calibrated per amplitude class.  A class absent from a
+            source's labels has a missing amplitude; a class at the floor has
+            the floor value.  Scalar slice coordinates of the flux, such as the
+            ``time`` left by ``flux.isel(time=0)``, are kept as scalar
+            coordinates.
         diagnostics: Dataset over ``(source, functional, *slice_dims)`` with
             signed and absolute totals, the target scale and ``total_status``,
             unit-amplitude SDs, requested and achieved SDs, their ratio and log
-            residual, and the per-functional ``status``.  ``to_dataframe()``
-            gives a table.
+            residual, the per-functional ``status`` and the per-source
+            ``fit_status``.  ``to_dataframe()`` gives a table.
         calibration_slices: Labels of every slice dimension that was
             calibrated, in order, and the one label of every scalar slice
             coordinate.  ``amplitudes`` carries the same labels.
@@ -134,10 +150,8 @@ class NativeBAmplitudeCalibration:
             per-class amplitudes at the floor, or ``None`` for one amplitude
             per source.
         statistic: Statistic combining several targets of one source.
-        correlation_length: Shared correlation length in degrees.
-        latitude_correlation_length: Resolved latitude correlation length.
-        longitude_correlation_length: Resolved longitude correlation length.
-        per_class: Whether amplitudes were calibrated per class.
+        cancellation_floor: Cancellation floor of the target scale.
+        per_class: Whether amplitudes were calibrated per amplitude class.
     """
 
     amplitudes: xr.DataArray
@@ -145,31 +159,28 @@ class NativeBAmplitudeCalibration:
     calibration_slices: Mapping[str, tuple[object, ...]]
     class_at_bound: xr.DataArray | None
     statistic: str
-    correlation_length: float
-    latitude_correlation_length: float
-    longitude_correlation_length: float
+    cancellation_floor: float
     per_class: bool
+
+
+CovarianceInput = NativeCovarianceAction | Mapping[str, NativeCovarianceAction]
+"""One unit-amplitude covariance action for every source, or one per source."""
 
 
 def calibrate_native_b_amplitudes(
     flux: xr.DataArray,
     functional_weights: xr.DataArray,
     *,
-    correlation_length: float,
+    covariance: CovarianceInput,
+    statistic: AmplitudeStatistic,
+    cancellation_floor: float,
     target_relative_sd: xr.DataArray | float | None = None,
     target_sd: xr.DataArray | float | None = None,
-    latitude_correlation_length: float | None = None,
-    longitude_correlation_length: float | None = None,
-    class_labels: xr.DataArray | None = None,
-    per_class: bool = False,
-    statistic: AmplitudeStatistic,
-    cancellation_floor: float = 0.1,
+    amplitude_classes: xr.DataArray | None = None,
     target_rtol: float = 0.05,
     strict: bool = False,
     source_dim: str = "source",
     functional_dim: str = "functional",
-    latitude_dim: str = "lat",
-    longitude_dim: str = "lon",
     class_dim: str = "class",
     slice_coords: Sequence[str] = ("time",),
 ) -> NativeBAmplitudeCalibration:
@@ -186,7 +197,7 @@ def calibrate_native_b_amplitudes(
     their targets (see the module docstring): ``"minimax"`` bounds the worst
     region, ``"geometric-mean"`` is the least-squares fit in log SD and
     ``"median"`` ignores how far outlying regions are.  None can meet
-    inconsistent targets: such targets are reported ``unmet``.
+    inconsistent targets: such targets, and the fit, are reported ``unmet``.
 
     Args:
         flux: Native flux with the source and native grid dimensions.  Any
@@ -197,36 +208,40 @@ def calibrate_native_b_amplitudes(
         functional_weights: Functional weights, such as region masks times
             cell area, with the functional and native grid dimensions.  An
             optional source dimension gives per-source weights.
-        correlation_length: Correlation length ``L`` in degrees of the
-            separable exponential kernel.
+        covariance: Unit-amplitude native covariance action ``K``, shared by
+            every source, or a mapping from source label to each source's
+            action (extra labels are ignored, so
+            ``IndependentSourceCovariance.source_covariances`` of a unit-sigma
+            composite can be passed).  The action defines the correlation
+            structure, including its correlation length, distance and any
+            class blocking; the calibration only applies it.  It must have a
+            unit diagonal so that amplitudes are grid-cell SDs; an action
+            exposing ``sigma`` must have ``sigma == 1``.
+        statistic: ``"minimax"``, ``"geometric-mean"`` or ``"median"``,
+            combining several targets into one amplitude per source.  It is
+            required because it changes the prior whenever a source has more
+            than one target.
+        cancellation_floor: Fraction of the absolute weighted total below
+            which a signed total is treated as cancelling, between zero and
+            one.  It is required because it changes the target of every
+            mixed-sign total; ``0`` uses the plain ``abs(sum q)`` scale.
         target_relative_sd: Requested SD relative to the target scale, a
             scalar or labelled array broadcastable over source, functional and
             slice dimensions.  Missing values are diagnostic-only functionals.
         target_sd: Requested absolute SD in the units of ``flux *
             functional_weights`` summed over the grid.  Supply exactly one of
             ``target_relative_sd`` and ``target_sd``.
-        latitude_correlation_length: Optional latitude-specific length.
-        longitude_correlation_length: Optional longitude-specific length.
-        class_labels: Optional native class labels, with an optional source
-            dimension.  Cells in different classes are uncorrelated.
-        per_class: Calibrate one amplitude per source and class.  Only the
+        amplitude_classes: Optional native class labels, with an optional
+            source dimension, giving one amplitude per source and class.  They
+            need not match any class blocking of ``covariance``.  Only the
             geometric-mean statistic applies.
-        statistic: ``"minimax"``, ``"geometric-mean"`` or ``"median"``,
-            combining several targets into one amplitude per source.  It is
-            required because it changes the prior whenever a source has more
-            than one target.
-        cancellation_floor: Fraction of the absolute weighted total below
-            which a signed total is treated as cancelling.
         target_rtol: Relative tolerance on achieved over target SD.  It
-            applies to each region's ``status`` and to the RMS log residual
-            of each source fit (``fit_status``).  With one amplitude and
-            several regions the regions are usually individually ``unmet``;
-            judge the fit by ``fit_status``.
+            applies to each region's ``status``, and a source fit
+            (``fit_status``) is ``met`` only when every targeted region is
+            within it.
         strict: Raise if any source fit is ``unmet`` or ``at_bound``.
         source_dim: Source dimension name.
         functional_dim: Functional dimension name.
-        latitude_dim: Latitude dimension name (degrees).
-        longitude_dim: Longitude dimension name (degrees).
         class_dim: Name of the class dimension of per-class amplitudes.
         slice_coords: Names of scalar flux coordinates, such as the ``time``
             left by ``flux.isel(time=0)``, that label the calibrated slice.
@@ -236,30 +251,26 @@ def calibrate_native_b_amplitudes(
         Amplitudes, slice provenance and achieved-versus-target diagnostics.
 
     Raises:
-        ValueError: If inputs are misaligned or non-finite, the targets are
-            ambiguous or invalid, a source has no usable target, per-class
-            amplitudes are not identified, or ``strict`` and a source fit is
-            not met.
+        ValueError: If inputs are misaligned or non-finite, the covariance
+            does not have unit amplitude, the targets are ambiguous or
+            invalid, a source has no usable target, per-class amplitudes are
+            not identified, or ``strict`` and a source fit is not met.
     """
     if (target_relative_sd is None) == (target_sd is None):
         raise ValueError("Supply exactly one of target_relative_sd and target_sd")
-    if per_class and class_labels is None:
-        raise ValueError("per_class=True requires class_labels")
     if statistic not in AMPLITUDE_STATISTICS:
         raise ValueError(f"statistic must be one of {AMPLITUDE_STATISTICS}")
+    per_class = amplitude_classes is not None
     if per_class and statistic != "geometric-mean":
-        raise ValueError("per_class=True supports only statistic='geometric-mean'")
+        raise ValueError("amplitude_classes support only statistic='geometric-mean'")
     _check_tolerances(cancellation_floor, target_rtol)
-    kernel, components = _unit_components(
+    components = _unit_components(
         flux,
         functional_weights,
-        correlation_length=correlation_length,
-        latitude_correlation_length=latitude_correlation_length,
-        longitude_correlation_length=longitude_correlation_length,
-        class_labels=class_labels,
+        covariance=covariance,
+        amplitude_classes=amplitude_classes,
         source_dim=source_dim,
         functional_dim=functional_dim,
-        native_dims=(latitude_dim, longitude_dim),
         class_dim=class_dim,
         cancellation_floor=cancellation_floor,
     )
@@ -279,15 +290,18 @@ def calibrate_native_b_amplitudes(
     at_bound = xr.zeros_like(components["class_present"]) if per_class else None
 
     for index in _slice_indices(totals, [source_dim, *slice_dims]):
-        variance = unit_variance.isel(index).transpose(functional_dim, class_dim).values
+        variance = unit_variance.isel(index).transpose(functional_dim, class_dim, CLASS_PAIR_DIM).values
         target = targets.isel(index).transpose(functional_dim).values
         present = components["class_present"].isel(index).transpose(class_dim).values
-        usable = np.isfinite(target) & (variance.sum(axis=1) > 0.0)
+        total_variance = variance.sum(axis=(1, 2))
+        usable = np.isfinite(target) & (total_variance > 0.0)
         where = ", ".join(f"{dim}={totals[dim].values[i]}" for dim, i in index.items())
         if not usable.any():
             raise ValueError(f"No usable target functional for {where}")
         if per_class and at_bound is not None:
-            values, bound = _per_class_amplitudes(variance[usable][:, present], target[usable], where=where)
+            values, bound = _per_class_amplitudes(
+                variance[usable][:, present][:, :, present], target[usable], where=where
+            )
             class_amplitudes = np.full(class_values.size, np.nan)
             class_amplitudes[present] = values
             class_bound = np.zeros(class_values.size, dtype=bool)
@@ -295,7 +309,7 @@ def calibrate_native_b_amplitudes(
             amplitudes[index] = class_amplitudes
             at_bound[index] = class_bound
         else:
-            ratio = np.sqrt(variance[usable].sum(axis=1)) / target[usable]
+            ratio = np.sqrt(total_variance[usable]) / target[usable]
             if statistic == "median":
                 # Median of the ratios themselves (not their logs), as in the
                 # prototype rule; the two differ only for an even count.
@@ -328,9 +342,7 @@ def calibrate_native_b_amplitudes(
         },
         class_at_bound=None if at_bound is None else at_bound.astype(bool),
         statistic=statistic,
-        correlation_length=kernel.correlation_length,
-        latitude_correlation_length=kernel.latitude_correlation_length,
-        longitude_correlation_length=kernel.longitude_correlation_length,
+        cancellation_floor=float(cancellation_floor),
         per_class=per_class,
     )
 
@@ -340,19 +352,15 @@ def evaluate_native_b_amplitudes(
     functional_weights: xr.DataArray,
     amplitudes: xr.DataArray,
     *,
-    correlation_length: float,
+    covariance: CovarianceInput,
+    cancellation_floor: float,
     target_relative_sd: xr.DataArray | float | None = None,
     target_sd: xr.DataArray | float | None = None,
     allow_broadcast: bool = False,
-    latitude_correlation_length: float | None = None,
-    longitude_correlation_length: float | None = None,
-    class_labels: xr.DataArray | None = None,
-    cancellation_floor: float = 0.1,
+    amplitude_classes: xr.DataArray | None = None,
     target_rtol: float = 0.05,
     source_dim: str = "source",
     functional_dim: str = "functional",
-    latitude_dim: str = "lat",
-    longitude_dim: str = "lon",
     class_dim: str = "class",
     slice_coords: Sequence[str] = ("time",),
 ) -> xr.Dataset:
@@ -380,20 +388,17 @@ def evaluate_native_b_amplitudes(
             :func:`calibrate_native_b_amplitudes`.
         amplitudes: Positive native grid-cell standard deviations over the
             source dimension, optionally with slice and class dimensions.
-        correlation_length: Correlation length ``L`` in degrees.
+        covariance: Unit-amplitude covariance action(s), as in
+            :func:`calibrate_native_b_amplitudes`.
+        cancellation_floor: As in :func:`calibrate_native_b_amplitudes`.
         target_relative_sd: Optional relative SD references.
         target_sd: Optional absolute SD references.
         allow_broadcast: Permit amplitudes from one slice to be applied to
             other slices.
-        latitude_correlation_length: Optional latitude-specific length.
-        longitude_correlation_length: Optional longitude-specific length.
-        class_labels: Optional native class labels.
-        cancellation_floor: As in :func:`calibrate_native_b_amplitudes`.
+        amplitude_classes: Native class labels of per-class amplitudes.
         target_rtol: As in :func:`calibrate_native_b_amplitudes`.
         source_dim: Source dimension name.
         functional_dim: Functional dimension name.
-        latitude_dim: Latitude dimension name.
-        longitude_dim: Longitude dimension name.
         class_dim: Class dimension name of per-class amplitudes.
         slice_coords: As in :func:`calibrate_native_b_amplitudes`; scalar
             coordinates of ``flux`` or ``amplitudes`` not named here are not
@@ -411,16 +416,17 @@ def evaluate_native_b_amplitudes(
     if target_relative_sd is not None and target_sd is not None:
         raise ValueError("Supply at most one of target_relative_sd and target_sd")
     _check_tolerances(cancellation_floor, target_rtol)
-    _, components = _unit_components(
+    if source_dim not in amplitudes.dims:
+        raise ValueError(f"amplitudes must have the {source_dim!r} dimension")
+    if class_dim in amplitudes.dims and amplitude_classes is None:
+        raise ValueError("per-class amplitudes require amplitude_classes")
+    components = _unit_components(
         flux,
         functional_weights,
-        correlation_length=correlation_length,
-        latitude_correlation_length=latitude_correlation_length,
-        longitude_correlation_length=longitude_correlation_length,
-        class_labels=class_labels,
+        covariance=covariance,
+        amplitude_classes=amplitude_classes,
         source_dim=source_dim,
         functional_dim=functional_dim,
-        native_dims=(latitude_dim, longitude_dim),
         class_dim=class_dim,
         cancellation_floor=cancellation_floor,
     )
@@ -429,10 +435,6 @@ def evaluate_native_b_amplitudes(
     else:
         targets = _absolute_targets(components, target_relative_sd=target_relative_sd, target_sd=target_sd)
     in_use = components["class_present"]
-    if source_dim not in amplitudes.dims:
-        raise ValueError(f"amplitudes must have the {source_dim!r} dimension")
-    if class_dim in amplitudes.dims and class_labels is None:
-        raise ValueError("per-class amplitudes require class_labels")
     slice_dims = [dim for dim in in_use.dims if dim not in (source_dim, class_dim)]
     flux_labels = {
         name: coord.values[()] for name, coord in _scalar_coords(flux, include=slice_coords).items()
@@ -484,54 +486,85 @@ def _check_tolerances(cancellation_floor: float, target_rtol: float) -> None:
         raise ValueError("target_rtol must be positive and finite")
 
 
+def _source_actions(
+    covariance: CovarianceInput, sources: Sequence[Hashable], source_dim: str
+) -> tuple[dict[Hashable, NativeCovarianceAction], tuple[str, ...]]:
+    """Return each source's covariance action and their shared native dimensions.
+
+    Raises:
+        ValueError: If a source has no action, the actions disagree on their
+            native dimensions, or an action exposes a ``sigma`` other than one.
+    """
+    if isinstance(covariance, Mapping):
+        missing = [str(source) for source in sources if str(source) not in covariance]
+        if missing:
+            raise ValueError(f"covariance has no action for {source_dim} {missing}")
+        actions = {source: covariance[str(source)] for source in sources}
+    else:
+        actions = {source: covariance for source in sources}
+    native_dims = {tuple(map(str, action.native_dims)) for action in actions.values()}
+    if len(native_dims) != 1:
+        raise ValueError(f"covariance actions must share native dimensions, got {sorted(native_dims)}")
+    for source, action in actions.items():
+        sigma = getattr(action, "sigma", None)
+        if sigma is not None and not np.isclose(float(sigma), 1.0, rtol=1.0e-12, atol=0.0):
+            raise ValueError(
+                f"covariance for {source_dim} {source!r} must have unit amplitude (sigma=1), got {sigma}; "
+                "the calibrated amplitudes take the place of sigma"
+            )
+    return actions, native_dims.pop()
+
+
 def _unit_components(
     flux: xr.DataArray,
     functional_weights: xr.DataArray,
     *,
-    correlation_length: float,
-    latitude_correlation_length: float | None,
-    longitude_correlation_length: float | None,
-    class_labels: xr.DataArray | None,
+    covariance: CovarianceInput,
+    amplitude_classes: xr.DataArray | None,
     source_dim: str,
     functional_dim: str,
-    native_dims: tuple[str, str],
     class_dim: str,
     cancellation_floor: float,
-) -> tuple[SeparableExponentialCovariance, xr.Dataset]:
+) -> xr.Dataset:
     """Return totals and unit-amplitude class variances of every functional.
 
     Args:
         flux: Native flux over source, grid and slice dimensions.
         functional_weights: Functional weights over functional and grid
             dimensions, optionally per source.
-        correlation_length: Shared correlation length.
-        latitude_correlation_length: Optional latitude override.
-        longitude_correlation_length: Optional longitude override.
-        class_labels: Optional class labels, optionally per source.
+        covariance: Unit-amplitude covariance action(s).
+        amplitude_classes: Optional amplitude class labels, optionally per
+            source.
         source_dim: Source dimension name.
         functional_dim: Functional dimension name.
-        native_dims: Latitude and longitude dimension names.
         class_dim: Class dimension name.
         cancellation_floor: Fraction of the absolute total below which the
             signed total is treated as cancelling.
 
     Returns:
-        The unblocked unit kernel and a dataset with ``native_signed_total``,
-        ``native_absolute_total``, ``target_scale`` and ``total_status`` over
-        ``(source, functional, *slice)``, ``unit_class_variance`` with an
-        added class dimension, and the Boolean ``class_present`` over
-        ``(source, *slice, class)``.
+        A dataset with ``native_signed_total``, ``native_absolute_total``,
+        ``target_scale`` and ``total_status`` over ``(source, functional,
+        *slice)``; ``unit_class_variance``, the class matrix
+        ``(M_c q)^T K (M_c' q)`` over two added dimensions ``class`` and
+        ``CLASS_PAIR_DIM``; and the Boolean ``class_present`` over
+        ``(source, *slice, class)``.  Without amplitude classes there is one
+        class covering the grid.
 
     Notes:
-        Work is done one slice at a time; peak memory is a few arrays of
-        ``n_source * n_functional * n_lat * n_lon`` values.
+        Work is done one slice and one class at a time, with one covariance
+        application per source, class and slice; peak memory is a few arrays
+        of ``n_source * n_functional * n_lat * n_lon`` values.
     """
-    for name, array, required in (
-        ("flux", flux, (source_dim, *native_dims)),
-        ("functional_weights", functional_weights, (functional_dim, *native_dims)),
-    ):
+    for name, array in (("flux", flux), ("functional_weights", functional_weights)):
         if not isinstance(array, xr.DataArray):
             raise ValueError(f"{name} must be an xarray.DataArray")
+    if source_dim not in flux.dims:
+        raise ValueError(f"flux is missing dimension {source_dim!r}")
+    actions, native_dims = _source_actions(covariance, list(flux.indexes[source_dim]), source_dim)
+    for name, array, required in (
+        ("flux", flux, native_dims),
+        ("functional_weights", functional_weights, (functional_dim, *native_dims)),
+    ):
         missing = [dim for dim in required if dim not in array.dims]
         if missing:
             raise ValueError(f"{name} is missing dimensions {missing}")
@@ -540,12 +573,12 @@ def _unit_components(
     extra = set(functional_weights.dims) - set(flux.dims) - {functional_dim}
     if extra:
         raise ValueError(f"functional_weights has unexpected dimensions {sorted(map(str, extra))}")
-    # Load once: every class and slice applies the kernel to these arrays,
+    # Load once: every class and slice applies the covariance to these arrays,
     # and a lazy graph would be recomputed for each application.
     flux = flux.astype(float).compute()
     functional_weights = functional_weights.astype(float).compute()
-    if class_labels is not None:
-        class_labels = class_labels.compute()
+    if amplitude_classes is not None:
+        amplitude_classes = amplitude_classes.compute()
     try:
         flux, functional_weights = xr.align(flux, functional_weights, join="exact")
     except ValueError as error:
@@ -554,29 +587,29 @@ def _unit_components(
         if not bool(np.isfinite(array).all()):
             raise ValueError(f"{name} must be finite")
 
-    kernel = SeparableExponentialCovariance(
-        latitude=flux[native_dims[0]],
-        longitude=flux[native_dims[1]],
-        sigma=1.0,
-        correlation_length=correlation_length,
-        latitude_correlation_length=latitude_correlation_length,
-        longitude_correlation_length=longitude_correlation_length,
-    )
     slice_dims = [dim for dim in flux.dims if dim not in (source_dim, *native_dims)]
-    if class_labels is None:
+    if amplitude_classes is None:
         labels = xr.zeros_like(flux.isel({dim: 0 for dim in slice_dims}, drop=True), dtype=int)
         class_values = np.array([0])
     else:
         allowed = ({*native_dims}, {source_dim, *native_dims})
-        if set(class_labels.dims) not in allowed:
-            raise ValueError(f"class_labels must have dimensions {native_dims} and optionally {source_dim!r}")
+        if set(amplitude_classes.dims) not in allowed:
+            raise ValueError(
+                f"amplitude_classes must have dimensions {native_dims} and optionally {source_dim!r}"
+            )
         try:
-            labels = xr.align(class_labels, flux, join="exact")[0]
+            labels = xr.align(amplitude_classes, flux, join="exact")[0]
         except ValueError as error:
-            raise ValueError("class_labels coordinates must align with flux exactly") from error
+            raise ValueError("amplitude_classes coordinates must align with flux exactly") from error
         if bool(labels.isnull().any()):
-            raise ValueError("class_labels must assign every native cell to a class")
+            raise ValueError("amplitude_classes must assign every native cell to a class")
         class_values = np.unique(np.asarray(labels.values).reshape(-1))
+
+    def apply(rhs: xr.DataArray) -> xr.DataArray:
+        return xr.concat(
+            [action.apply(rhs.sel({source_dim: [source]})) for source, action in actions.items()],
+            dim=source_dim,
+        )
 
     totals = []
     absolute = []
@@ -587,37 +620,50 @@ def _unit_components(
         )
         totals.append(weights.sum(native_dims))
         absolute.append(abs(weights).sum(native_dims))
-        per_class = []
+        rows = []
         for value in class_values:
-            masked = weights.where(labels == value, 0.0)
-            per_class.append((masked * kernel.apply(masked)).sum(native_dims))
-        variances.append(xr.concat(per_class, dim=class_dim))
-    class_coord = {class_dim: class_values}
+            applied = apply(weights.where(labels == value, 0.0))
+            product = weights * applied
+            rows.append(
+                xr.concat(
+                    [product.where(labels == other, 0.0).sum(native_dims) for other in class_values],
+                    dim=CLASS_PAIR_DIM,
+                )
+            )
+        variances.append(xr.concat(rows, dim=class_dim))
+    class_coords = {class_dim: class_values, CLASS_PAIR_DIM: class_values}
     order = (source_dim, functional_dim, *slice_dims)
     total = _restack(totals, flux, slice_dims).transpose(*order)
     absolute_total = _restack(absolute, flux, slice_dims).transpose(*order)
-    variance = _restack(variances, flux, slice_dims).assign_coords(class_coord).transpose(*order, class_dim)
-    if bool((variance < -1.0e-12 * np.abs(variance).max()).any()):
+    variance = (
+        _restack(variances, flux, slice_dims)
+        .assign_coords(class_coords)
+        .transpose(*order, class_dim, CLASS_PAIR_DIM)
+    )
+    tolerance = 1.0e-12 * float(np.abs(variance).max())
+    diagonal = np.diagonal(variance.values, axis1=-2, axis2=-1)
+    if np.any(diagonal < -tolerance) or bool((variance.sum([class_dim, CLASS_PAIR_DIM]) < -tolerance).any()):
         raise ValueError("native B produced a materially negative functional variance")
     present = xr.concat([(labels == value).any(native_dims) for value in class_values], dim=class_dim)
-    present = present.assign_coords(class_coord).broadcast_like(total.isel({functional_dim: 0}, drop=True))
+    present = present.assign_coords({class_dim: class_values}).broadcast_like(
+        total.isel({functional_dim: 0}, drop=True)
+    )
     floor = cancellation_floor * absolute_total
     total_status = xr.where(
         absolute_total <= 0.0,
         TOTAL_ZERO,
         xr.where(abs(total) <= floor, TOTAL_CANCELLATION, TOTAL_OK),
     )
-    components = xr.Dataset(
+    return xr.Dataset(
         {
             "native_signed_total": total,
             "native_absolute_total": absolute_total,
             "target_scale": xr.where(abs(total) > floor, abs(total), floor),
             "total_status": total_status.astype(str),
-            "unit_class_variance": variance.clip(min=0.0),
+            "unit_class_variance": variance,
             "class_present": present.transpose(source_dim, *slice_dims, class_dim),
         }
     )
-    return kernel, components
 
 
 def _slice_indices(array: xr.DataArray, dims: Sequence[Hashable]) -> list[dict[Hashable, int]]:
@@ -786,8 +832,13 @@ def _per_class_amplitudes(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Fit per-class amplitudes by bounded least squares in log SD.
 
+    The squared SD of target ``r`` is ``a^T V_r a`` for the class amplitudes
+    ``a``; ``V_r`` is diagonal when the covariance is blocked by the same
+    classes.
+
     Args:
-        variance: Unit variances, targets by classes present for the source.
+        variance: Unit variance class matrices ``V_r``, shaped targets by
+            present classes by present classes.
         target: Absolute SD targets.
         where: Slice and source description for error messages.
 
@@ -796,23 +847,34 @@ def _per_class_amplitudes(
         ``CLASS_AMPLITUDE_FLOOR`` times the common single-amplitude solution,
         and a mask of those below ``CLASS_AT_BOUND_FRACTION`` times it.
     """
-    scaled = variance / target[:, None] ** 2
-    if np.linalg.matrix_rank(scaled) < scaled.shape[1]:
+    scaled = variance / target[:, None, None] ** 2
+    scaled = 0.5 * (scaled + scaled.transpose(0, 2, 1))
+    # Jacobian of the log SDs at equal amplitudes: each target's share of its
+    # variance attributable to each class.
+    shares = scaled.sum(axis=2) / scaled.sum(axis=(1, 2))[:, None]
+    if np.linalg.matrix_rank(shares) < scaled.shape[1]:
         raise ValueError(
             f"Per-class amplitudes are not identified for {where}: the targeted "
             "functionals do not separate every class"
         )
 
     def residual(log_amplitude: np.ndarray) -> np.ndarray:
-        return 0.5 * np.log(scaled @ np.exp(2.0 * log_amplitude))
+        amplitude = np.exp(log_amplitude)
+        return 0.5 * np.log(np.einsum("i,rij,j->r", amplitude, scaled, amplitude))
 
-    common = -0.5 * np.log(np.mean(scaled.sum(axis=1)))
+    def jacobian(log_amplitude: np.ndarray) -> np.ndarray:
+        amplitude = np.exp(log_amplitude)
+        applied = np.einsum("rij,j->ri", scaled, amplitude)
+        return amplitude * applied / (applied @ amplitude)[:, None]
+
+    common = -0.5 * np.log(np.mean(scaled.sum(axis=(1, 2))))
     lower = common + np.log(CLASS_AMPLITUDE_FLOOR)
     start = np.full(scaled.shape[1], common)
     # scipy-stubs resolves least_squares to its private module of that name.
     fit = scipy.optimize.least_squares(  # type: ignore[operator]
         residual,
         start,
+        jac=jacobian,
         bounds=(np.full_like(start, lower), np.full_like(start, np.inf)),
         xtol=1.0e-14,
         ftol=1.0e-14,
@@ -836,15 +898,19 @@ def _diagnostics(
     """Return achieved-versus-target SDs and statuses.
 
     ``status`` judges each region; ``fit_status`` judges each source and
-    slice by the RMS log residual over its targets.
+    slice by its worst targeted region, and is ``met`` only when every
+    targeted region is.  The RMS log residual is reported beside it.
     """
     totals = components["native_signed_total"]
     unit_variance = components["unit_class_variance"]
     scale = components["target_scale"]
     positive_scale = scale.where(scale > 0.0)
-    unit_sd = unit_variance.sum(class_dim) ** 0.5
+    pair = [class_dim, CLASS_PAIR_DIM]
+    unit_sd = unit_variance.sum(pair).clip(min=0.0) ** 0.5
     if class_dim in amplitudes.dims:
-        achieved = (amplitudes.fillna(0.0) ** 2 * unit_variance).sum(class_dim) ** 0.5
+        amplitude = amplitudes.fillna(0.0)
+        paired = amplitude.rename({class_dim: CLASS_PAIR_DIM})
+        achieved = (amplitude * unit_variance * paired).sum(pair).clip(min=0.0) ** 0.5
     else:
         achieved = amplitudes * unit_sd
     achieved = achieved.transpose(*totals.dims)
@@ -855,16 +921,20 @@ def _diagnostics(
     if class_at_bound is None:
         touches_bound = xr.zeros_like(used)
     else:
-        touches_bound = ((unit_variance > 0.0) & class_at_bound).any(class_dim)
+        own_variance = unit_variance.where(
+            unit_variance[class_dim] == unit_variance[CLASS_PAIR_DIM], 0.0
+        ).sum(CLASS_PAIR_DIM)
+        touches_bound = ((own_variance > 0.0) & class_at_bound).any(class_dim)
     n_used = used.sum(functional_dim)
     rms = ((log_ratio.fillna(0.0) ** 2).sum(functional_dim) / n_used.where(n_used > 0)) ** 0.5
+    worst = abs(log_ratio).fillna(0.0).max(functional_dim).where(n_used > 0)
     fit_status = xr.where(
         n_used == 0,
         STATUS_DIAGNOSTIC,
         xr.where(
             (touches_bound & used).any(functional_dim),
             STATUS_AT_BOUND,
-            xr.where(rms <= np.log1p(target_rtol), STATUS_MET, STATUS_UNMET),
+            xr.where(worst <= np.log1p(target_rtol), STATUS_MET, STATUS_UNMET),
         ),
     )
     status = xr.where(
@@ -893,6 +963,7 @@ def _diagnostics(
             "log_sd_residual": log_ratio,
             "used_for_calibration": used,
             "status": status.astype(str),
+            "fit_max_abs_log_residual": worst,
             "fit_rms_log_residual": rms,
             "fit_status": fit_status.astype(str),
         }
@@ -903,5 +974,6 @@ def _raise_if_not_met(diagnostics: xr.Dataset) -> None:
     """Raise when any source fit is unmet or depends on a class at the floor."""
     failed = diagnostics["fit_status"].isin([STATUS_UNMET, STATUS_AT_BOUND])
     if bool(failed.any()):
-        table = diagnostics[["fit_status", "fit_rms_log_residual"]].where(failed).to_dataframe().dropna()
+        columns = ["fit_status", "fit_max_abs_log_residual", "fit_rms_log_residual"]
+        table = diagnostics[columns].where(failed).to_dataframe().dropna()
         raise ValueError(f"{len(table)} source calibration fits were not met:\n{table.head(10)}")

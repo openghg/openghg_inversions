@@ -93,7 +93,7 @@ _MULTISOURCE_NATIVE_PRIOR_OPTION_NAMES = frozenset({
     "sources", "gpp_ter_correlation", "gpp_source", "ter_source", "restriction", "class_labels_path",
     "retained_regions_path", "calibration", "latent_correlation_floor",
 })
-_NATIVE_CALIBRATION_OPTION_NAMES = frozenset({"targets_path", "statistic"})
+_NATIVE_CALIBRATION_OPTION_NAMES = frozenset({"targets_path", "statistic", "cancellation_floor"})
 NATIVE_RESTRICTIONS = ("bucket", "absolute_flux_weighted_mean")
 _SAMPLING_OPTION_NAMES = frozenset({
     "draws", "burn", "tune", "chains", "nuts_sampler", "progressbar", "sample_prior_predictive",
@@ -382,7 +382,7 @@ class Co2NativeSourcePrior:
     ``geodesic_correlation_length_km`` use a dense great-circle exponential
     kernel with that length in km instead; a single number makes every class
     geodesic. Without ``sigma`` the amplitude is calibrated against the
-    configured functional SD targets.
+    configured functional SD targets, using this same kernel with unit amplitude.
 
     ``marginal`` sets the distribution of this source's retained states in the
     sampled model: a Gaussian copula with these arithmetic moments and the
@@ -466,7 +466,9 @@ class Co2NativeBCalibration:
     ``target_relative_sd``, on ``(source, functional)`` or ``(functional,)``.
     Each calibrated source gets one amplitude
     (:func:`~openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes`)
-    using its own separable kernel, class labels and the window-mean prior flux.
+    using its own unit-amplitude kernel (separable or geodesic, with its class
+    labels) and the window-mean prior flux, so the amplitude is the ``sigma`` of
+    the covariance the preparation uses.
 
     Attributes:
         targets_path: NetCDF file with the functionals and their targets.
@@ -475,10 +477,16 @@ class Co2NativeBCalibration:
             ``"geometric-mean"`` (least squares in log SD) or ``"median"``.
             Required, because it changes the prior whenever a source has more
             than one target.
+        cancellation_floor: Fraction of a source's absolute weighted total
+            below which its signed total counts as cancelling, so a relative
+            target refers to ``max(|sum q|, cancellation_floor * sum |q|)``.
+            Between 0 and 1; ``0`` uses the plain ``|sum q|``. Required,
+            because it changes the target of every mixed-sign total.
     """
 
     targets_path: Path
     statistic: str
+    cancellation_floor: float
 
     @classmethod
     def from_params(cls, value: object) -> Co2NativeBCalibration:
@@ -492,12 +500,20 @@ class Co2NativeBCalibration:
         if statistic not in AMPLITUDE_STATISTICS:
             raise ValueError(f"{path}.statistic must be one of {', '.join(map(repr, AMPLITUDE_STATISTICS))}.")
         result["statistic"] = statistic
+        floor = _number(_take(options, "cancellation_floor", path), f"{path}.cancellation_floor")
+        if not 0.0 <= floor <= 1.0:
+            raise ValueError(f"{path}.cancellation_floor must be between 0 and 1.")
+        result["cancellation_floor"] = floor
         _reject_unknown(options, path)
         return cls(**result)
 
     def to_params(self) -> dict[str, Any]:
         """Return the table :meth:`from_params` reads back."""
-        return {"targets_path": str(self.targets_path), "statistic": self.statistic}
+        return {
+            "targets_path": str(self.targets_path),
+            "statistic": self.statistic,
+            "cancellation_floor": self.cancellation_floor,
+        }
 
 
 @dataclass(frozen=True)
@@ -625,12 +641,6 @@ class Co2MultiSourceNativePrior:
             )
         if self.calibration is not None and not uncalibrated:
             raise ValueError(f"{path}.calibration has no source to calibrate; every source sets sigma.")
-        for name in uncalibrated:
-            if self.sources[name].geodesic_correlation_length_km is not None:
-                raise ValueError(
-                    f"{path}.sources.{name}: calibration supports separable kernels only; set sigma for a "
-                    "source with geodesic classes."
-                )
         if self.class_labels_path is None:
             for name, source in self.sources.items():
                 if isinstance(source.geodesic_correlation_length_km, Mapping):

@@ -179,8 +179,9 @@ def prepare_multisource_native_co2_inputs(
         attrs={"units": "1"},
     )
     classes = {source: _source_class_labels(resources.class_labels, source, grid) for source in sources}
-    sigmas, calibration = _source_sigmas(prior, sources, flux, classes, resources.calibration_targets, grid)
-    covariance = _source_covariance(prior, sources, sigmas, classes, latitude, longitude)
+    unit_actions = _unit_source_actions(prior, sources, classes, latitude, longitude)
+    sigmas, calibration = _source_sigmas(prior, sources, flux, unit_actions, resources.calibration_targets, grid)
+    covariance = _source_covariance(prior, sources, sigmas, unit_actions)
 
     state_dim = operator.meta.state_dim
     strategy: RetainedProjectionStrategy
@@ -344,11 +345,16 @@ def _source_sigmas(
     prior: Co2MultiSourceNativePrior,
     sources: Sequence[str],
     flux: xr.DataArray,
-    classes: Mapping[str, xr.DataArray | None],
+    unit_actions: Mapping[str, InvertibleNativeCovarianceAction],
     targets: xr.Dataset | None,
     grid: xr.Dataset,
 ) -> tuple[dict[str, float], dict[str, Any] | None]:
-    """Use configured amplitudes and calibrate the others against SD targets."""
+    """Use configured amplitudes and calibrate the others against SD targets.
+
+    A calibrated source is calibrated against its own unit-amplitude kernel,
+    separable or geodesic and class-blocked as configured, so the calibrated
+    amplitude is the ``sigma`` of exactly the covariance the preparation uses.
+    """
     sigmas: dict[str, float] = {}
     record: dict[str, Any] | None = None
     for source in sources:
@@ -367,22 +373,22 @@ def _source_sigmas(
         result = calibrate_native_b_amplitudes(
             flux.sel({NATIVE_SOURCE_DIM: [source]}).rename({NATIVE_SOURCE_DIM: "source"}),
             weights,
-            correlation_length=configured.correlation_length,
-            latitude_correlation_length=configured.latitude_correlation_length,
-            longitude_correlation_length=configured.longitude_correlation_length,
-            class_labels=classes[source],
+            covariance=unit_actions[source],
             statistic=cast(Any, prior.calibration.statistic),
+            cancellation_floor=prior.calibration.cancellation_floor,
             target_sd=target if name == "target_sd" else None,
             target_relative_sd=target if name == "target_relative_sd" else None,
         )
         sigmas[source] = float(result.amplitudes.sel(source=source))
         diagnostics = result.diagnostics.sel(source=source)
         if record is None:
-            record = {"statistic": prior.calibration.statistic, "targets": name,
+            record = {"statistic": prior.calibration.statistic,
+                      "cancellation_floor": prior.calibration.cancellation_floor, "targets": name,
                       "targets_path": str(prior.calibration.targets_path), "sources": {}}
         record["sources"][source] = {
             "sigma": sigmas[source],
             "fit_status": str(diagnostics["fit_status"].values),
+            "fit_max_abs_log_residual": float(diagnostics["fit_max_abs_log_residual"]),
             "fit_rms_log_residual": float(diagnostics["fit_rms_log_residual"]),
             "functionals": [str(item) for item in diagnostics.indexes["functional"]],
             "achieved_to_target_ratio": [
@@ -392,15 +398,14 @@ def _source_sigmas(
     return sigmas, record
 
 
-def _source_covariance(
+def _unit_source_actions(
     prior: Co2MultiSourceNativePrior,
     sources: Sequence[str],
-    sigmas: Mapping[str, float],
     classes: Mapping[str, xr.DataArray | None],
     latitude: xr.DataArray,
     longitude: xr.DataArray,
-) -> CorrelatedSourceCovariance:
-    """Build each source's covariance and join GPP and TER under one kernel.
+) -> dict[str, InvertibleNativeCovarianceAction]:
+    """Build each source's unit-amplitude (``sigma = 1``) native kernel.
 
     A correlated GPP/TER pair needs one shared kernel, including one class
     partition: differing class labels are refused here rather than letting one
@@ -422,7 +427,7 @@ def _source_covariance(
         geodesic = configured.geodesic_correlation_length_km
         if geodesic is None:
             blocks[source] = SeparableExponentialCovariance(
-                latitude, longitude, sigma=sigmas[source], class_labels=classes[source], correlation_length=length,
+                latitude, longitude, sigma=1.0, class_labels=classes[source], correlation_length=length,
                 latitude_correlation_length=latitude_length, longitude_correlation_length=longitude_length,
             )
             continue
@@ -434,16 +439,44 @@ def _source_covariance(
             and prior.sources[cast(str, partner)].kernel_key == configured.kernel_key
         ):
             # Share the dense factors of a correlated partner's identical kernel.
-            blocks[source] = cast(ClassMixedExponentialCovariance, blocks[partner]).with_sigma(sigmas[source])
+            blocks[source] = blocks[partner]
             continue
         labels = classes[source]
         if labels is None:
             labels = xr.zeros_like(latitude * longitude, dtype=np.int64).transpose("lat", "lon")
         blocks[source] = ClassMixedExponentialCovariance(
-            latitude, longitude, class_labels=labels, sigma=sigmas[source],
+            latitude, longitude, class_labels=labels, sigma=1.0,
             class_kernels=_geodesic_kernels(geodesic, labels, source), correlation_length=length,
             latitude_correlation_length=latitude_length, longitude_correlation_length=longitude_length,
         )
+    return blocks
+
+
+def _with_sigma(action: InvertibleNativeCovarianceAction, sigma: float) -> InvertibleNativeCovarianceAction:
+    """Return a unit-amplitude kernel scaled to marginal standard deviation ``sigma``."""
+    if isinstance(action, ClassMixedExponentialCovariance):
+        return action.with_sigma(sigma)
+    separable = cast(SeparableExponentialCovariance, action)
+    return SeparableExponentialCovariance(
+        separable.latitude, separable.longitude, sigma=sigma, class_labels=separable.class_labels,
+        correlation_length=separable.correlation_length,
+        latitude_correlation_length=(
+            separable.latitude_correlation_length if separable.latitude_correlation_length_explicit else None
+        ),
+        longitude_correlation_length=(
+            separable.longitude_correlation_length if separable.longitude_correlation_length_explicit else None
+        ),
+    )
+
+
+def _source_covariance(
+    prior: Co2MultiSourceNativePrior,
+    sources: Sequence[str],
+    sigmas: Mapping[str, float],
+    unit_actions: Mapping[str, InvertibleNativeCovarianceAction],
+) -> CorrelatedSourceCovariance:
+    """Scale each source's unit kernel to its amplitude and join GPP and TER."""
+    blocks = {source: _with_sigma(unit_actions[source], sigmas[source]) for source in sources}
     correlations = None
     if prior.gpp_ter_correlation != 0.0:
         correlations = {(cast(str, prior.gpp_source), cast(str, prior.ter_source)): prior.gpp_ter_correlation}

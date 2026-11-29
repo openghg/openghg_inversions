@@ -66,6 +66,7 @@ domain = "EUROPE"
 # [data.preparation.native_prior.calibration]
 # targets_path = "country-sd-targets.nc"       # functional_weights and target_sd
 # statistic = "geometric-mean"                # required: "minimax", "geometric-mean" or "median"
+# cancellation_floor = 0.0                    # required, 0 to 1: floor of a mixed-sign total as a fraction of sum |q|
 #
 # [data.preparation.native_prior.sources.co2_BASE_GPP]
 # latitude_correlation_length = 3.0

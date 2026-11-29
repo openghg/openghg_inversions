@@ -265,7 +265,7 @@ def _dense_reference(
 def test_multisource_configuration_round_trips(files: dict[str, Path]) -> None:
     calibrated = _native_prior(files, "absolute_flux_weighted_mean",
                                retained_regions_path=str(files["retained"]),
-                               calibration={"targets_path": str(files["partition"]), "statistic": "median"})
+                               calibration={"targets_path": str(files["partition"]), "statistic": "median", "cancellation_floor": 0.0})
     del calibrated["sources"]["gpp"]["sigma"], calibrated["sources"]["ter"]["sigma"]
     for table in (_native_prior(files), calibrated):
         config = Co2PreparationConfig.from_params(_request(files, table), require_source=True)
@@ -291,7 +291,12 @@ def test_multisource_configuration_round_trips(files: dict[str, Path]) -> None:
     ({"ter": {"mean": 1.0, "latitude_correlation_length": BIO_LENGTHS[0],
               "longitude_correlation_length": BIO_LENGTHS[1]}}, "sources.ter.sigma is required"),
     ({"ff": {"sigma": 0.3, "colour": "red"}}, "Unknown configuration option"),
-    ({"calibration": {"targets_path": "t.nc", "statistic": "geometric-mean"}}, "no source to calibrate"),
+    ({"calibration": {"targets_path": "t.nc", "statistic": "geometric-mean", "cancellation_floor": 0.0}}, "no source to calibrate"),
+    ({"ter": {"latitude_correlation_length": BIO_LENGTHS[0], "longitude_correlation_length": BIO_LENGTHS[1]},
+      "calibration": {"targets_path": "t.nc", "statistic": "median"}}, "calibration.cancellation_floor"),
+    ({"ter": {"latitude_correlation_length": BIO_LENGTHS[0], "longitude_correlation_length": BIO_LENGTHS[1]},
+      "calibration": {"targets_path": "t.nc", "statistic": "median", "cancellation_floor": 1.5}},
+     "cancellation_floor must be between 0 and 1"),
     ({"class_labels_path": None}, "requires data.preparation.native_prior.class_labels_path"),
 ])
 def test_multisource_configuration_rejects_inconsistent_options(
@@ -413,7 +418,7 @@ def test_multisource_resources_are_protected_from_outputs(files: dict[str, Path]
     """Class, region and calibration files join the consumed paths the output guards protect."""
     targets = tmp_path / "targets.nc"
     table = _native_prior(files, "absolute_flux_weighted_mean", retained_regions_path=str(files["retained"]),
-                          calibration={"targets_path": str(targets), "statistic": "geometric-mean"})
+                          calibration={"targets_path": str(targets), "statistic": "geometric-mean", "cancellation_floor": 0.0})
     del table["sources"]["gpp"]["sigma"]
     native = Co2PreparationConfig.from_params(load_co2_params(params=_request(files, table))).native
     assert native is not None
@@ -451,9 +456,11 @@ def test_retained_regions_marginalize_the_others(
     assert prepared.provenance["native_preparation"]["native_source_priors"]["sources"]["ter"]["retained_states"] == 1
 
 
+@pytest.mark.parametrize("geodesic", [False, True])
 def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
-    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+    tmp_path: Path, merged: MergedData, files: dict[str, Path], geodesic: bool,
 ) -> None:
+    """Each source is calibrated against the kernel it is given, geodesic classes included."""
     classes = _classes()
     weights = xr.DataArray(
         np.stack([(classes.values == 1) * 1.0, (classes.values == 2) * 1.0]) * areagrid(
@@ -465,11 +472,16 @@ def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
                           coords={"source": ["gpp", "ter"], "functional": ["west", "east"]})
     path = tmp_path / "targets.nc"
     xr.Dataset({"functional_weights": weights, "target_relative_sd": target}).to_netcdf(path)
-    table = _native_prior(files, calibration={"targets_path": str(path), "statistic": "geometric-mean"})
+    table = _native_prior(files, calibration={"targets_path": str(path), "statistic": "geometric-mean", "cancellation_floor": 0.0})
     del table["sources"]["gpp"]["sigma"], table["sources"]["ter"]["sigma"]
+    kernel = _separable(BIO_LENGTHS, classes.values)
+    if geodesic:
+        for source in ("gpp", "ter"):
+            table["sources"][source]["geodesic_correlation_length_km"] = {"1": 250.0}
+        land = classes.values.ravel() == 1
+        kernel[np.ix_(land, land)] = _geodesic(250.0)[np.ix_(land, land)]
     prepared = handoffs.load_preparation(_prepare(tmp_path, _request(files, table), merged, "calibrated")).prepared
     record = prepared.provenance["native_preparation"]
-    kernel = _separable(BIO_LENGTHS, classes.values)
     for source in ("gpp", "ter"):
         q = weights.values.reshape(2, -1) * merged.flux_data[source].flux.isel(time=0).values.ravel()
         unit_sd = np.sqrt(np.einsum("fi,ij,fj->f", q, kernel, q))
@@ -584,12 +596,12 @@ def _correlated_geodesic_prior(files: dict[str, Path]) -> Co2MultiSourceNativePr
 
 
 def test_correlated_geodesic_pair_shares_one_kernel(files: dict[str, Path]) -> None:
-    from openghg_inversions.rhime.co2.co2_native_preparation import _source_covariance
+    from openghg_inversions.rhime.co2.co2_native_preparation import _source_covariance, _unit_source_actions
 
     prior = _correlated_geodesic_prior(files)
     classes = _classes()
     lat, lon = classes["lat"], classes["lon"]
-    covariance = _source_covariance(prior, SOURCES, SIGMA, dict.fromkeys(SOURCES, classes), lat, lon)
+    covariance = _source_covariance(prior, SOURCES, SIGMA, _unit_source_actions(prior, SOURCES, dict.fromkeys(SOURCES, classes), lat, lon))
     b = _dense_action(covariance)
     land = classes.values.ravel() == 1
     bio = _separable(BIO_LENGTHS, classes.values)
@@ -604,7 +616,7 @@ def test_correlated_geodesic_pair_shares_one_kernel(files: dict[str, Path]) -> N
 
 @pytest.mark.parametrize("geodesic", [True, False])
 def test_correlated_pair_with_different_class_labels_is_refused(files: dict[str, Path], geodesic: bool) -> None:
-    from openghg_inversions.rhime.co2.co2_native_preparation import _source_covariance
+    from openghg_inversions.rhime.co2.co2_native_preparation import _source_covariance, _unit_source_actions
 
     prior = _correlated_geodesic_prior(files) if geodesic else Co2MultiSourceNativePrior.from_params(
         _native_prior(files))
@@ -613,16 +625,16 @@ def test_correlated_pair_with_different_class_labels_is_refused(files: dict[str,
     other.values[0, 0] = 2  # one cell moves to the other class: a different partition
     labels = {"ff": classes, "gpp": classes, "ter": other}
     with pytest.raises(ValueError, match="different class labels"):
-        _source_covariance(prior, SOURCES, SIGMA, labels, classes["lat"], classes["lon"])
+        _source_covariance(prior, SOURCES, SIGMA, _unit_source_actions(prior, SOURCES, labels, classes["lat"], classes["lon"]))
     # Same partition with swapped labels: the geodesic class 1 now covers other cells, so the kernels differ
     # and the pair is refused; the separable kernel is unchanged and accepted.
     swapped = classes.copy(data=np.where(classes.values == 1, 2, 1))
     labels = {"ff": classes, "gpp": classes, "ter": swapped}
     if geodesic:
         with pytest.raises(ValueError, match="do not share one unit kernel"):
-            _source_covariance(prior, SOURCES, SIGMA, labels, classes["lat"], classes["lon"])
+            _source_covariance(prior, SOURCES, SIGMA, _unit_source_actions(prior, SOURCES, labels, classes["lat"], classes["lon"]))
     else:
-        _source_covariance(prior, SOURCES, SIGMA, labels, classes["lat"], classes["lon"])
+        _source_covariance(prior, SOURCES, SIGMA, _unit_source_actions(prior, SOURCES, labels, classes["lat"], classes["lon"]))
 
 
 def test_zero_flux_regions_are_reported_by_source_and_label(merged: MergedData) -> None:
