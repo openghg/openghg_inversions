@@ -685,3 +685,65 @@ def test_separable_class_solve_reports_non_convergence(monkeypatch) -> None:
 
     with pytest.raises(np.linalg.LinAlgError, match="Separable-class covariance solve did not converge"):
         covariance.solve(covariance.class_labels.astype(float))
+
+
+def test_restored_sources_keep_their_own_configuration_when_sharing_blocks() -> None:
+    """Block sharing on restore does not copy another source's separable metadata."""
+    latitude, longitude = _grid()
+    region = _labels(latitude, longitude).rename("region")
+    region.attrs = {"description": "regions"}
+    gpp = _covariance(sigma=0.5)
+    ter = _covariance(sigma=0.6, class_labels=region, correlation_length=2.0)
+    assert same_unit_kernel(gpp, ter)
+    sources = IndependentSourceCovariance({"GPP": gpp, "TER": ter})
+
+    restored = IndependentSourceCovariance.from_dataset(sources.to_dataset())
+    restored_ter = restored.source_covariances["TER"]
+
+    assert restored_ter._blocks is restored.source_covariances["GPP"]._blocks
+    assert restored_ter.correlation_length == 2.0
+    assert restored_ter.class_labels.name == "region"
+    assert restored_ter.class_labels.attrs == {"description": "regions"}
+    xr.testing.assert_identical(restored.to_dataset(), sources.to_dataset())
+
+
+def test_reserved_class_label_coordinate_is_rejected() -> None:
+    """Class-label coordinates would collide with serialized kernel variables."""
+    latitude, longitude = _grid()
+    labels = _labels(latitude, longitude)
+    labels = labels.assign_coords(geodesic_class_kernel=(("lat", "lon"), np.zeros(labels.shape)))
+    with pytest.raises(ValueError, match="class-label coordinate 'geodesic_class_kernel' is reserved"):
+        _covariance(class_labels=labels)
+
+
+@pytest.mark.parametrize(
+    ("operation", "bad_value"),
+    [("apply", np.nan), ("solve", np.inf), ("solve", 1.0 + 2.0j)],
+    ids=["apply-nan", "solve-inf", "solve-complex"],
+)
+def test_non_finite_or_complex_rhs_is_rejected(operation, bad_value) -> None:
+    """Masks would spread a bad dense-class value into separable classes, so it is rejected."""
+    covariance = _covariance()
+    rhs = xr.ones_like(covariance.class_labels, dtype=np.result_type(float, type(bad_value)))
+    rhs[2, 2] = bad_value
+    with pytest.raises(ValueError, match="finite real"):
+        getattr(covariance, operation)(rhs)
+
+
+def test_class_mixed_dataset_without_sigma_or_with_repeated_labels_is_rejected() -> None:
+    """Missing sigma and repeated serialized class labels raise ValueError."""
+    dataset = _covariance(
+        class_kernels={1: GeodesicExponentialKernel(500.0), 402: GeodesicExponentialKernel(300.0)}
+    ).to_dataset()
+    without_sigma = dataset.copy()
+    without_sigma.attrs = {key: value for key, value in dataset.attrs.items() if key != "sigma"}
+    with pytest.raises(ValueError, match="sigma"):
+        ClassMixedExponentialCovariance.from_dataset(without_sigma)
+
+    repeated = dataset.assign(
+        geodesic_class_encoded=dataset.geodesic_class_encoded.copy(
+            data=np.repeat(dataset.geodesic_class_encoded.values[:1], 2)
+        )
+    )
+    with pytest.raises(ValueError, match="more than once"):
+        ClassMixedExponentialCovariance.from_dataset(repeated)

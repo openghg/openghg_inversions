@@ -1094,6 +1094,7 @@ class _DenseGeodesicBlock:
             return float(np.linalg.eigvalsh(dense)[0])
 
         def precision(vector: np.ndarray) -> np.ndarray:
+            """Apply ``K^-1`` to one vector through the cached factor."""
             return self.solve(vector.reshape(size, 1)).reshape(size)
 
         # scipy-stubs 1.15.3 omits the public shape/matvec factory overload.
@@ -1221,19 +1222,27 @@ class ClassMixedExponentialCovariance:
         Raises:
             ValueError: If the class kernels are empty, name absent classes,
                 name one class twice or use a Boolean key for a non-Boolean
-                label, or a native dimension is reserved.
+                label, or a native dimension or class-label coordinate is
+                reserved.
             TypeError: If a kernel is not a :class:`GeodesicExponentialKernel`.
         """
         reserved = _MIXED_SERIALIZED_NAMES.intersection(separable.native_dims)
         if reserved:
             raise ValueError(f"native dimension {sorted(reserved)[0]!r} is reserved by the serialized schema")
+        labels = separable._class_labels
+        assert labels is not None
+        # Class-label coordinates are carried into ``to_dataset`` output, where
+        # a reserved name would clash with the serialized kernel variables.
+        reserved = _MIXED_SERIALIZED_NAMES.intersection(str(name) for name in labels.coords)
+        if reserved:
+            raise ValueError(
+                f"class-label coordinate {sorted(reserved)[0]!r} is reserved by the serialized schema"
+            )
         kernels = dict(class_kernels)
         if not kernels:
             raise ValueError(
                 "class_kernels must name at least one class; use SeparableExponentialCovariance otherwise"
             )
-        labels = separable._class_labels
-        assert labels is not None
         label_values = np.asarray(labels.values)
         masks = separable._class_masks
         mask_labels = [label_values[mask].flat[0] for mask in masks]
@@ -1257,11 +1266,13 @@ class ClassMixedExponentialCovariance:
         canonical = {resolved[index][0]: resolved[index][1] for index in sorted(resolved)}
 
         self._sigma = sigma
+        self._separable = separable
+        self._class_kernels = MappingProxyType(canonical)
         for candidate in reuse:
+            # Share only what depends on the unit kernel; this covariance keeps
+            # its own separable configuration and class-label metadata.
             same_kernels = dict(candidate._class_kernels) == canonical
             if same_kernels and same_unit_kernel(candidate._separable, separable):
-                self._separable = candidate._separable
-                self._class_kernels = candidate._class_kernels
                 self._blocks = candidate._blocks
                 self._separable_boxes = candidate._separable_boxes
                 self._separable_index = candidate._separable_index
@@ -1284,8 +1295,6 @@ class ClassMixedExponentialCovariance:
                 )
             )
         separable_masks = [mask for index, mask in enumerate(masks) if index not in resolved]
-        self._separable = separable
-        self._class_kernels = MappingProxyType(canonical)
         self._blocks = tuple(blocks)
         self._separable_boxes = _class_bounding_boxes(separable_masks)
         self._separable_index = (
@@ -1412,9 +1421,10 @@ class ClassMixedExponentialCovariance:
         Raises:
             TypeError: If ``rhs`` is not an xarray data array.
             ValueError: If native dimensions or coordinates are missing or
-                misaligned, or if values are non-numeric.
+                misaligned, or if values are non-numeric, complex or
+                non-finite.
         """
-        matrix, original_dims, rhs_dims = self._separable._aligned_matrix(rhs)
+        matrix, original_dims, rhs_dims = self._aligned_real_matrix(rhs)
         applied = self._apply_matrix(matrix)
         return self._separable._restore(applied, rhs, original_dims, rhs_dims)
 
@@ -1434,13 +1444,29 @@ class ClassMixedExponentialCovariance:
         Raises:
             TypeError: If ``rhs`` is not an xarray data array.
             ValueError: If native dimensions or coordinates are missing or
-                misaligned, or if values are non-numeric.
+                misaligned, or if values are non-numeric, complex or
+                non-finite.
             numpy.linalg.LinAlgError: If the separable-class iterative solve
                 does not converge.
         """
-        matrix, original_dims, rhs_dims = self._separable._aligned_matrix(rhs)
+        matrix, original_dims, rhs_dims = self._aligned_real_matrix(rhs)
         solved = self._solve_matrix(matrix)
         return self._separable._restore(solved, rhs, original_dims, rhs_dims)
+
+    def _aligned_real_matrix(self, rhs: xr.DataArray) -> tuple[np.ndarray, tuple[str, ...], tuple[str, ...]]:
+        """Align ``rhs`` like the separable action and require finite real values.
+
+        Class masks multiply every cell, so a non-finite value in one class
+        would otherwise spread into the others (``nan * 0`` is ``nan``), and
+        the dense BLAS paths and conjugate-gradient work buffer are real.
+
+        Raises:
+            ValueError: If alignment fails or values are complex or non-finite.
+        """
+        matrix, original_dims, rhs_dims = self._separable._aligned_matrix(rhs)
+        if np.iscomplexobj(matrix) or not np.all(np.isfinite(matrix)):
+            raise ValueError("rhs values must be finite real numbers")
+        return matrix, original_dims, rhs_dims
 
     def to_dataset(self) -> xr.Dataset:
         """Serialize coordinates, separable configuration and class kernels.
@@ -1483,8 +1509,10 @@ class ClassMixedExponentialCovariance:
             Reconstructed covariance with its dense blocks refactorized.
 
         Raises:
-            ValueError: If the schema, version, coordinates, class labels or
-                class kernels are missing or invalid.
+            ValueError: If the schema, version, ``sigma``, coordinates, class
+                labels or class kernels are missing or invalid.
+            KeyError: If a separable correlation-length attribute is missing,
+                as for :meth:`SeparableExponentialCovariance.from_dataset`.
             numpy.linalg.LinAlgError: If a dense block is not numerically
                 positive definite.
         """
@@ -1492,6 +1520,8 @@ class ClassMixedExponentialCovariance:
             raise ValueError(f"Expected covariance schema {cls.schema!r}")
         if dataset.attrs.get("schema_version") != cls.schema_version:
             raise ValueError(f"Unsupported covariance schema version {dataset.attrs.get('schema_version')!r}")
+        if "sigma" not in dataset.attrs:
+            raise ValueError("Serialized class-mixed covariance is missing the sigma attribute")
         kernel_names = (
             "geodesic_class_encoded",
             "geodesic_class_kernel",
@@ -1634,13 +1664,17 @@ def _decode_class_kernels(
         Mapping from decoded class label to kernel.
 
     Raises:
-        ValueError: If a label, kind or parameter is invalid.
+        ValueError: If a label, kind or parameter is invalid, or a label
+            repeats.
     """
     kernels: dict[object, GeodesicExponentialKernel] = {}
     for encoded, kind, length, radius in zip(encoded_labels, kinds, lengths, radii, strict=True):
         if str(kind) != GeodesicExponentialKernel.kind:
             raise ValueError(f"Unsupported serialized class kernel {str(kind)!r}")
-        kernels[_decode_tagged_json_value(str(encoded))] = GeodesicExponentialKernel(
+        label = _decode_tagged_json_value(str(encoded))
+        if label in kernels:
+            raise ValueError(f"Serialized class kernels name class {label!r} more than once")
+        kernels[label] = GeodesicExponentialKernel(
             correlation_length_km=float(length), earth_radius_km=float(radius)
         )
     return kernels
