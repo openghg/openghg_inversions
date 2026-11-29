@@ -56,12 +56,19 @@ def _add_gram(
 def _unblocked_spatial_correlations(
     spatial: SeparableExponentialCovariance,
 ) -> tuple[np.ndarray, np.ndarray] | None:
-    """Return adjacent covariances for the separable exponential factors."""
+    """Return adjacent covariances on monotonic axes for the exponential factors."""
     if spatial.class_labels is not None:
         return None
-    dy = np.abs(np.diff(spatial.latitude.values.astype(float)))
-    dx = np.abs(np.diff(spatial.longitude.values.astype(float)))
-    return np.exp(-dy / spatial.latitude_correlation_length), np.exp(-dx / spatial.longitude_correlation_length)
+    dy = np.diff(spatial.latitude.values.astype(float))
+    dx = np.diff(spatial.longitude.values.astype(float))
+    # Products of adjacent correlations equal the target correlation only along a monotonic axis.
+    for steps in (dy, dx):
+        if not (np.all(steps > 0) or np.all(steps < 0)):
+            return None
+    return (
+        np.exp(-np.abs(dy) / spatial.latitude_correlation_length),
+        np.exp(-np.abs(dx) / spatial.longitude_correlation_length),
+    )
 
 
 @njit(cache=True)
