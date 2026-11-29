@@ -241,7 +241,7 @@ def resolved_inputs(inputs, representation="split"):
 @pytest.mark.parametrize("species", ["co2", "o2"])
 def test_actual_resolved_kernel_counts_residual_once(inputs, species, compatible_provider):
     obs, fp, flux = resolved_inputs(inputs)
-    obs = obs.rename(
+    obs = obs.assign_attrs(platform="surface-insitu").rename(
         {
             "co2": "mf",
             "co2_repeatability": "mf_repeatability",
@@ -325,7 +325,7 @@ def test_invalid_inputs_fail_clearly(inputs, change, message):
     obs, fp, flux = inputs
     species, mode, transport = "co2", "integrated", None
     if change == "platform":
-        obs.attrs["platform"] = "flask"
+        obs.attrs["platform"] = "surface-flask"
     elif change == "species":
         species = "ch4"
     elif change == "mode":
