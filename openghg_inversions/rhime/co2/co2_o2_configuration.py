@@ -176,7 +176,7 @@ class Co2O2SourceState:
             response it scales; required unless the scope is ``"co2"``.
         flux_tracer: Tracer whose prior flux weights a shared source in the
             absolute-flux-weighted restriction and in amplitude calibration.
-            Required for a shared source exactly when one of those uses it.
+            Defaults to ``"co2"`` for a shared source; ``None`` otherwise.
     """
 
     source: str
@@ -214,6 +214,9 @@ class Co2O2SourceState:
                                  "source is weighted by its own tracer's flux.")
             if state.flux_tracer not in LINKED_CHANNELS:
                 raise ValueError(f"{path}.flux_tracer must be one of {LINKED_CHANNELS!r}.")
+        elif state.tracer_scope == "shared":
+            # The scaling is defined on the CO2 flux; the O2 map is CO2 times a built-in ratio.
+            state = replace(state, flux_tracer="co2")
         return state
 
     def to_params(self) -> dict[str, Any]:
@@ -341,15 +344,6 @@ class Co2O2NativePreparationConfig:
                 raise ValueError(
                     f"{path}.source_states must map each {channel} flux source in data.{channel}."
                     f"flux_sources {sorted(acquired)!r} exactly once; got {sorted(mapped)!r}."
-                )
-        weighted = prior.restriction == "absolute_flux_weighted_mean"
-        for name, state in states.items():
-            calibrated = prior.calibration is not None and prior.sources[name].sigma is None
-            if state.tracer_scope == "shared" and (weighted or calibrated) and state.flux_tracer is None:
-                raise ValueError(
-                    f"{path}.source_states.{name}.flux_tracer is required: the "
-                    f"{'absolute-flux-weighted restriction' if weighted else 'amplitude calibration'} weights "
-                    "this shared source by one tracer's prior flux; set 'co2' or 'o2'."
                 )
         use_bc = any(table["use_bc"] for table in acquisition.values())
         basis = _basis_options(preparation.pop("basis", {}), domain=domain, path=f"{path}.basis")

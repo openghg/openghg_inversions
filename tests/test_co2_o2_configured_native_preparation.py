@@ -227,8 +227,6 @@ def test_old_prepared_inputs_table_is_rejected_with_the_data_layout(partition_pa
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        (lambda r: r["data"]["preparation"]["native_prior"].update(restriction="absolute_flux_weighted_mean"),
-         r"source_states.gpp.flux_tracer is required"),
         (lambda r: r["data"]["preparation"]["source_states"]["co2_ocean"].update(o2_flux_source="o2_ocean"),
          r"o2_flux_source is not allowed"),
         (lambda r: r["data"]["preparation"]["source_states"]["ff"].pop("o2_flux_source"),
@@ -349,6 +347,24 @@ def test_flux_tracer_selects_the_weighting_flux(tmp_path: Path, partition_path: 
     np.testing.assert_allclose(covariance["co2"][np.ix_(~shared, ~shared)], covariance["o2"][np.ix_(~shared, ~shared)])
     assert not np.allclose(covariance["co2"][np.ix_(shared, shared)], covariance["o2"][np.ix_(shared, shared)])
     assert results["o2"].provenance["native_preparation"]["source_state_options"]["gpp"]["flux_tracer"] == "o2"
+
+
+def test_shared_sources_are_weighted_by_co2_by_default(tmp_path: Path, partition_path: Path, merged) -> None:
+    """Omitting flux_tracer weights shared sources by their CO2 flux and records that choice."""
+    request = _request(partition_path, restriction="absolute_flux_weighted_mean")
+    config = Co2O2PreparationConfig.from_params(load_co2_o2_params(params=request), require_source=True)
+    states = config.native.source_states
+    assert {name: state.flux_tracer for name, state in states.items()} == {
+        name: ("co2" if state.tracer_scope == "shared" else None) for name, state in states.items()
+    }
+    default = _prepare(tmp_path, request, merged, name="default").prepared
+    explicit = _prepare(
+        tmp_path, _request(partition_path, restriction="absolute_flux_weighted_mean", flux_tracer="co2"), merged,
+        name="explicit",
+    ).prepared
+    np.testing.assert_array_equal(
+        default.retained_prior.arithmetic_covariance.values, explicit.retained_prior.arithmetic_covariance.values
+    )
 
 
 def test_configured_marginals_build_the_linked_model(tmp_path: Path, partition_path: Path, merged) -> None:

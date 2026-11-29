@@ -486,7 +486,7 @@ sources:
    tracer_scope = "shared"
    co2_flux_source = "co2_gpp"
    o2_flux_source = "o2_gpp"
-   flux_tracer = "co2"
+   # flux_tracer = "o2"   # optional; shared sources are weighted by CO2 by default
    # ... ter, ff
    [data.preparation.source_states.co2_ocean]
    source = "ocean"
@@ -501,15 +501,18 @@ sources:
   once. A shared native source scales both its CO₂ flux source and its O₂ flux
   source.
 - ``flux_tracer`` picks which of a shared source's two prior flux maps
-  weights it, ``"co2"`` or ``"o2"``. A shared state has a CO₂ prior flux map
-  and an O₂ prior flux map, the latter with the oxidative ratio built in. The
-  flux-weighted restriction (``restriction = "absolute_flux_weighted_mean"``)
-  and amplitude calibration of a source without ``sigma`` each need one map to
-  weight by, so ``flux_tracer`` is required exactly when one of them is used.
-  Because the built-in oxidative ratio varies in space, the choice changes the
-  prior weights. Once an oxidative ratio can be supplied and applied to the
-  CO₂ flux (`#1148 <https://github.com/openghg/openghg_inversions/issues/1148>`_),
-  the CO₂ flux would always be used. Tracer-scoped sources, such as the two
+  weights it: ``"co2"`` (the default) or ``"o2"``. A shared state has a CO₂
+  prior flux map and an O₂ prior flux map, the latter with the oxidative ratio
+  built in. The flux-weighted restriction
+  (``restriction = "absolute_flux_weighted_mean"``) and amplitude calibration
+  of a source without ``sigma`` each need one map to weight by. The retained
+  state is then the CO₂-flux-weighted regional mean scaling, and the O₂ rows
+  use the same states; where the built-in ratio varies within a region, the
+  O₂ signal the states cannot represent goes into the joint aggregation error.
+  Setting ``"o2"`` changes the shared states' prior weights. Once an oxidative
+  ratio can be supplied and applied to the CO₂ flux
+  (`#1148 <https://github.com/openghg/openghg_inversions/issues/1148>`_), the
+  option will no longer be needed. Tracer-scoped sources, such as the two
   ocean sources, are weighted by their own tracer's flux and do not accept
   ``flux_tracer``.
 - Each channel's boundary representation follows its
