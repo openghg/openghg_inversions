@@ -87,6 +87,7 @@ def _resolved_surface_response(
     if (not same_grid or phase % pd.Timedelta("1h") or not float32_inputs
             or not np.array_equal(lags, np.arange(len(lags)))):
         return legacy(footprint, flux)
+    normalized: xr.DataArray | xr.Dataset
     if isinstance(footprint, xr.DataArray):
         normalized = to_dense(_convert(footprint, "s m2 / mol"))
     else:
