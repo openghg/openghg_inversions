@@ -1,7 +1,7 @@
 """Configured per-source native priors: configuration, joint reduction and staged handoffs.
 
 The synthetic case has three signed sources (FF, GPP, TER) on a 3 x 4 grid
-with two native classes. GPP and TER are correlated under one shared
+with two native classes and independent sources. GPP and TER share one
 class-blocked separable kernel; FF uses a geodesic kernel in one class and
 the separable kernel in the other. Every prepared product is checked against
 a dense reference assembled here from the defining formulas.
@@ -35,7 +35,6 @@ WINDOW = {"start_date": "2020-01-16", "end_date": "2020-01-17", "domain": "TOY"}
 SOURCES = ("ff", "gpp", "ter")  # surface acquisition orders sources by label
 LAT = [49.0, 50.0, 51.0]
 LON = [-3.0, -2.0, -1.0, 0.0]
-RHO = 0.7
 SIGMA = {"ff": 0.3, "gpp": 0.5, "ter": 0.4}
 MEAN = {"ff": 1.0, "gpp": 1.2, "ter": 0.9}
 BIO_LENGTHS = (1.5, 2.5)  # latitude, longitude in degrees
@@ -137,7 +136,6 @@ def _native_prior(files: dict[str, Path], restriction: str = "bucket", **extra: 
     return {
         "restriction": restriction,
         "class_labels_path": str(files["classes"]),
-        "gpp_ter_correlation": RHO, "gpp_source": "gpp", "ter_source": "ter",
         "sources": {
             "gpp": {"sigma": SIGMA["gpp"], "mean": MEAN["gpp"], **bio},
             "ter": {"sigma": SIGMA["ter"], "mean": MEAN["ter"], **bio},
@@ -211,9 +209,6 @@ def _dense_b() -> np.ndarray:
     b = np.zeros((3 * n, 3 * n))
     for i, s in enumerate(SOURCES):
         b[i * n:(i + 1) * n, i * n:(i + 1) * n] = SIGMA[s] ** 2 * kernels[s]
-    cross = RHO * SIGMA["gpp"] * SIGMA["ter"] * bio
-    b[n:2 * n, 2 * n:] = cross
-    b[2 * n:, n:2 * n] = cross.T
     return b
 
 
@@ -266,7 +261,7 @@ def _dense_reference(
 def test_multisource_configuration_round_trips(files: dict[str, Path]) -> None:
     calibrated = _native_prior(files, "absolute_flux_weighted_mean",
                                retained_regions_path=str(files["retained"]),
-                               calibration={"targets_path": str(files["partition"]), "statistic": "median"})
+                               calibration={"targets_path": str(files["partition"]), "statistic": "median", "cancellation_floor": 0.0})
     del calibrated["sources"]["gpp"]["sigma"], calibrated["sources"]["ter"]["sigma"]
     for table in (_native_prior(files), calibrated):
         config = Co2PreparationConfig.from_params(_request(files, table), require_source=True)
@@ -283,16 +278,18 @@ def test_multisource_configuration_round_trips(files: dict[str, Path]) -> None:
 
 @pytest.mark.parametrize("change,message", [
     ({"stdev": 0.5}, "belongs to the single-field prior"),
-    ({"gpp_source": None}, "requires data.preparation.native_prior.gpp_source"),
-    ({"gpp_ter_correlation": 1.0}, r"\|rho\| < 1"),
     ({"restriction": "nearest"}, "restriction must be one of"),
     ({"retained_regions_path": "r.json"}, "requires restriction = 'absolute_flux_weighted_mean'"),
     ({"ff": None}, "exactly the configured flux_sources"),
-    ({"ter": {"sigma": 0.4, "latitude_correlation_length": 9.0}}, "one shared kernel"),
     ({"ter": {"mean": 1.0, "latitude_correlation_length": BIO_LENGTHS[0],
               "longitude_correlation_length": BIO_LENGTHS[1]}}, "sources.ter.sigma is required"),
     ({"ff": {"sigma": 0.3, "colour": "red"}}, "Unknown configuration option"),
-    ({"calibration": {"targets_path": "t.nc"}}, "no source to calibrate"),
+    ({"calibration": {"targets_path": "t.nc", "statistic": "geometric-mean", "cancellation_floor": 0.0}}, "no source to calibrate"),
+    ({"ter": {"latitude_correlation_length": BIO_LENGTHS[0], "longitude_correlation_length": BIO_LENGTHS[1]},
+      "calibration": {"targets_path": "t.nc", "statistic": "median"}}, "calibration.cancellation_floor"),
+    ({"ter": {"latitude_correlation_length": BIO_LENGTHS[0], "longitude_correlation_length": BIO_LENGTHS[1]},
+      "calibration": {"targets_path": "t.nc", "statistic": "median", "cancellation_floor": 1.5}},
+     "cancellation_floor must be between 0 and 1"),
     ({"class_labels_path": None}, "requires data.preparation.native_prior.class_labels_path"),
 ])
 def test_multisource_configuration_rejects_inconsistent_options(
@@ -314,7 +311,7 @@ def test_multisource_configuration_rejects_inconsistent_options(
 
 def test_single_field_options_reject_multisource_keys(files: dict[str, Path]) -> None:
     with pytest.raises(ValueError, match="requires per-source priors"):
-        Co2PreparationConfig.from_params(_request(files, {"stdev": 0.2, "gpp_ter_correlation": 0.5}))
+        Co2PreparationConfig.from_params(_request(files, {"stdev": 0.2, "restriction": "bucket"}))
 
 
 @pytest.mark.parametrize("template", ["co2.toml", "co2_fixed_ou.toml"])
@@ -333,10 +330,12 @@ def test_template_multisource_examples_parse(template: str, example: str) -> Non
         block.append(line.removeprefix("#").removeprefix(" "))
     prior = Co2MultiSourceNativePrior.from_params(tomllib.loads("\n".join(block))["data"]["preparation"]["native_prior"])
     gpp, ter = prior.sources["co2_BASE_GPP"], prior.sources["co2_BASE_TER"]
-    assert prior.gpp_ter_correlation == pytest.approx(0.7) and gpp.kernel_key == ter.kernel_key
     if example == "E-r07":
-        assert prior.calibration is not None and gpp.sigma is None
-        assert gpp.kernel_key == (3.0, 6.0, None) and prior.sources["co2_BASE_FF"].kernel_key == (1.0, 2.5, None)
+        assert prior.calibration is not None and gpp.sigma is None and ter.sigma is None
+        assert (gpp.latitude_correlation_length, gpp.longitude_correlation_length) == (3.0, 6.0)
+        assert (ter.latitude_correlation_length, ter.longitude_correlation_length) == (3.0, 6.0)
+        ff = prior.sources["co2_BASE_FF"]
+        assert (ff.latitude_correlation_length, ff.longitude_correlation_length) == (1.0, 2.5)
     else:
         assert gpp.geodesic_correlation_length_km == {"1": 500.0}
         assert prior.sources["co2_BASE_FF"].geodesic_correlation_length_km == {"1": 200.0}
@@ -363,21 +362,21 @@ def test_multisource_prepare_matches_dense_reference(
     expected = _dense_reference(merged, prepared, restriction)
     covariance = inputs.alpha_prior_covariance.values
     np.testing.assert_allclose(covariance, expected["C"], rtol=1e-9, atol=1e-12)
-    # The GPP/TER cross block is present and the FF blocks are independent.
+    # Sources are independent: every cross-source block of C_alpha is zero.
     source = inputs.source.values
-    assert np.abs(covariance[np.ix_(source == "gpp", source == "ter")]).max() > 1e-3
-    assert np.abs(covariance[np.ix_(source == "ff", source != "ff")]).max() < 1e-14
+    assert np.abs(covariance[source[:, None] != source[None, :]]).max() < 1e-14
     np.testing.assert_allclose(inputs.H.values, expected["H"], rtol=1e-8, atol=1e-10)
     np.testing.assert_allclose(inputs.aggregation_error_covariance.values, expected["A"], rtol=1e-7, atol=1e-10)
     np.testing.assert_allclose(inputs.fixed_prior_contribution.values, expected["intercept"], rtol=1e-9, atol=1e-10)
     np.testing.assert_allclose(inputs.alpha_prior_mean.values, expected["mean"], rtol=1e-12)
 
     record = prepared.provenance["native_preparation"]
-    assert record["native_source_priors"]["gpp_ter_correlation"] == RHO
+    assert record["native_source_priors"]["type"] == "IndependentSourceCovariance"
     assert record["native_source_priors"]["sources"]["ff"]["kernel"] == "class_mixed_geodesic_exponential"
     assert record["native_source_priors"]["sources"]["gpp"]["sigma"] == SIGMA["gpp"]
     assert record["restriction"] == restriction
-    assert Co2MultiSourceNativePrior.from_params(record["native_prior"]).gpp_ter_correlation == RHO
+    assert Co2MultiSourceNativePrior.from_params(record["native_prior"]) == Co2MultiSourceNativePrior.from_params(
+        _native_prior(files, restriction))
 
     folder = manifest.parent
     bound = load_and_bind_affine_flux_map(folder / "affine-flux-map.nc", folder / "prepared-inputs.nc")
@@ -389,11 +388,34 @@ def test_multisource_prepare_matches_dense_reference(
     np.testing.assert_allclose(native, m + expected["lift"] @ (1.3 - expected["mean"]), rtol=1e-8, atol=1e-10)
 
 
+@pytest.mark.parametrize("restriction", ["bucket", "absolute_flux_weighted_mean"])
+def test_reduced_products_do_not_inherit_operand_metadata(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path], restriction: str,
+) -> None:
+    # Newer xarray (2026.9; not 2025.9) keeps the first operand's attrs through
+    # dot and arithmetic by default. Pi's Boolean provenance flags then reached the
+    # prepared artifact, which NetCDF cannot store; keep_attrs=True reproduces
+    # that default on older xarray.
+    with xr.set_options(keep_attrs=True):
+        manifest = _prepare(tmp_path, _request(files, _native_prior(files, restriction)), merged, restriction)
+    inputs = handoffs.load_preparation(manifest).prepared.inv_inputs
+    assert dict(inputs.alpha_prior_mean.attrs) == {"mathematical_name": "Pi m", "units": "1"}
+    covariance_attrs = dict(inputs.alpha_prior_covariance.attrs)
+    assert set(covariance_attrs) == {
+        "mathematical_name", "units", "estimated_reciprocal_condition_number", "condition_number_norm",
+    }
+    assert covariance_attrs["mathematical_name"] == "C_alpha"
+    assert dict(inputs.H.attrs) == {"mathematical_name": "H_alpha", "definition": "H U_*", "units": "1e-06"}
+    assert dict(inputs.fixed_prior_contribution.attrs) == {
+        "mathematical_name": "H m - H_alpha Pi m", "units": "1e-06",
+    }
+
+
 def test_multisource_resources_are_protected_from_outputs(files: dict[str, Path], tmp_path: Path) -> None:
     """Class, region and calibration files join the consumed paths the output guards protect."""
     targets = tmp_path / "targets.nc"
     table = _native_prior(files, "absolute_flux_weighted_mean", retained_regions_path=str(files["retained"]),
-                          calibration={"targets_path": str(targets)})
+                          calibration={"targets_path": str(targets), "statistic": "geometric-mean", "cancellation_floor": 0.0})
     del table["sources"]["gpp"]["sigma"]
     native = Co2PreparationConfig.from_params(load_co2_params(params=_request(files, table))).native
     assert native is not None
@@ -431,9 +453,11 @@ def test_retained_regions_marginalize_the_others(
     assert prepared.provenance["native_preparation"]["native_source_priors"]["sources"]["ter"]["retained_states"] == 1
 
 
+@pytest.mark.parametrize("geodesic", [False, True])
 def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
-    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+    tmp_path: Path, merged: MergedData, files: dict[str, Path], geodesic: bool,
 ) -> None:
+    """Each source is calibrated against the kernel it is given, geodesic classes included."""
     classes = _classes()
     weights = xr.DataArray(
         np.stack([(classes.values == 1) * 1.0, (classes.values == 2) * 1.0]) * areagrid(
@@ -445,11 +469,16 @@ def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
                           coords={"source": ["gpp", "ter"], "functional": ["west", "east"]})
     path = tmp_path / "targets.nc"
     xr.Dataset({"functional_weights": weights, "target_relative_sd": target}).to_netcdf(path)
-    table = _native_prior(files, calibration={"targets_path": str(path)})
+    table = _native_prior(files, calibration={"targets_path": str(path), "statistic": "geometric-mean", "cancellation_floor": 0.0})
     del table["sources"]["gpp"]["sigma"], table["sources"]["ter"]["sigma"]
+    kernel = _separable(BIO_LENGTHS, classes.values)
+    if geodesic:
+        for source in ("gpp", "ter"):
+            table["sources"][source]["geodesic_correlation_length_km"] = {"1": 250.0}
+        land = classes.values.ravel() == 1
+        kernel[np.ix_(land, land)] = _geodesic(250.0)[np.ix_(land, land)]
     prepared = handoffs.load_preparation(_prepare(tmp_path, _request(files, table), merged, "calibrated")).prepared
     record = prepared.provenance["native_preparation"]
-    kernel = _separable(BIO_LENGTHS, classes.values)
     for source in ("gpp", "ter"):
         q = weights.values.reshape(2, -1) * merged.flux_data[source].flux.isel(time=0).values.ravel()
         unit_sd = np.sqrt(np.einsum("fi,ij,fj->f", q, kernel, q))
@@ -461,7 +490,6 @@ def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
     assert record["native_source_priors"]["sources"]["ff"]["sigma_origin"] == "configured"
 
 
-@pytest.mark.usefixtures("double_precision")
 def test_multisource_preparation_samples_through_the_runner(
     merged: MergedData, files: dict[str, Path],
 ) -> None:
@@ -556,53 +584,43 @@ def _dense_action(covariance) -> np.ndarray:
     return covariance.apply(identity).transpose("native_source", "lat", "lon", "column").values.reshape(3 * n, 3 * n)
 
 
-def _correlated_geodesic_prior(files: dict[str, Path]) -> Co2MultiSourceNativePrior:
+def _geodesic_biosphere_prior(files: dict[str, Path]) -> Co2MultiSourceNativePrior:
     table = _native_prior(files)
     for source in ("gpp", "ter"):
         table["sources"][source]["geodesic_correlation_length_km"] = {"1": 250.0}
     return Co2MultiSourceNativePrior.from_params(table)
 
 
-def test_correlated_geodesic_pair_shares_one_kernel(files: dict[str, Path]) -> None:
-    from openghg_inversions.rhime.co2.co2_native_preparation import _source_covariance
+def test_identical_geodesic_kernels_share_one_action(files: dict[str, Path]) -> None:
+    """GPP and TER with the same geodesic kernel and classes share one dense factor and stay independent."""
+    from openghg_inversions.rhime.co2.co2_native_preparation import _source_covariance, _unit_source_actions
 
-    prior = _correlated_geodesic_prior(files)
+    prior = _geodesic_biosphere_prior(files)
     classes = _classes()
     lat, lon = classes["lat"], classes["lon"]
-    covariance = _source_covariance(prior, SOURCES, SIGMA, dict.fromkeys(SOURCES, classes), lat, lon)
-    b = _dense_action(covariance)
+    unit = _unit_source_actions(prior, SOURCES, dict.fromkeys(SOURCES, classes), lat, lon)
+    assert unit["gpp"] is unit["ter"] and unit["ff"] is not unit["gpp"]
+    b = _dense_action(_source_covariance(prior, SOURCES, SIGMA, unit))
     land = classes.values.ravel() == 1
     bio = _separable(BIO_LENGTHS, classes.values)
     bio[np.ix_(land, land)] = _geodesic(250.0)[np.ix_(land, land)]
     n = classes.size
     np.testing.assert_allclose(b[n:2 * n, n:2 * n], SIGMA["gpp"] ** 2 * bio, rtol=1e-12, atol=1e-15)
     np.testing.assert_allclose(b[2 * n:, 2 * n:], SIGMA["ter"] ** 2 * bio, rtol=1e-12, atol=1e-15)
-    np.testing.assert_allclose(b[n:2 * n, 2 * n:], RHO * SIGMA["gpp"] * SIGMA["ter"] * bio, rtol=1e-12, atol=1e-15)
-    # No cross-class covariance anywhere in the GPP/TER cross block.
-    assert np.abs(b[n:2 * n, 2 * n:][np.ix_(land, ~land)]).max() == 0.0
+    assert np.abs(b[n:2 * n, 2 * n:]).max() == 0.0
 
 
-@pytest.mark.parametrize("geodesic", [True, False])
-def test_correlated_pair_with_different_class_labels_is_refused(files: dict[str, Path], geodesic: bool) -> None:
-    from openghg_inversions.rhime.co2.co2_native_preparation import _source_covariance
+def test_geodesic_kernels_with_different_class_labels_are_not_shared(files: dict[str, Path]) -> None:
+    from openghg_inversions.rhime.co2.co2_native_preparation import _unit_source_actions
 
-    prior = _correlated_geodesic_prior(files) if geodesic else Co2MultiSourceNativePrior.from_params(
-        _native_prior(files))
+    prior = _geodesic_biosphere_prior(files)
     classes = _classes()
-    other = classes.copy(deep=True)
-    other.values[0, 0] = 2  # one cell moves to the other class: a different partition
-    labels = {"ff": classes, "gpp": classes, "ter": other}
-    with pytest.raises(ValueError, match="different class labels"):
-        _source_covariance(prior, SOURCES, SIGMA, labels, classes["lat"], classes["lon"])
-    # Same partition with swapped labels: the geodesic class 1 now covers other cells, so the kernels differ
-    # and the pair is refused; the separable kernel is unchanged and accepted.
     swapped = classes.copy(data=np.where(classes.values == 1, 2, 1))
-    labels = {"ff": classes, "gpp": classes, "ter": swapped}
-    if geodesic:
-        with pytest.raises(ValueError, match="do not share one unit kernel"):
-            _source_covariance(prior, SOURCES, SIGMA, labels, classes["lat"], classes["lon"])
-    else:
-        _source_covariance(prior, SOURCES, SIGMA, labels, classes["lat"], classes["lon"])
+    unit = _unit_source_actions(
+        prior, SOURCES, {"ff": classes, "gpp": classes, "ter": swapped}, classes["lat"], classes["lon"],
+    )
+    assert unit["gpp"] is not unit["ter"]
+    np.testing.assert_array_equal(unit["ter"].class_labels.values, swapped.values)
 
 
 def test_zero_flux_regions_are_reported_by_source_and_label(merged: MergedData) -> None:
@@ -711,7 +729,7 @@ def test_configured_outer_flux_selects_fixed_outer_basis_states(
     states at their prior mean while sampling the others would not be the
     conditional prior; the option rejects it after selecting them.
     """
-    from openghg_inversions.correlated_state import CorrelatedLognormalPrior
+    from openghg_inversions.correlated_state import CorrelatedPrior
     from openghg_inversions.models.outer_flux import OuterFluxChoice
     from openghg_inversions.rhime.co2.inference import build_co2_inference
 
@@ -729,7 +747,7 @@ def test_configured_outer_flux_selects_fixed_outer_basis_states(
     assert int(outer.sum()) == (len(SOURCES) if per_source else 1)
     covariance = inputs.alpha_prior_covariance.values
     assert np.any(covariance[np.ix_(outer, ~outer)] != 0)
-    prior = CorrelatedLognormalPrior(inputs.alpha_prior_mean, inputs.alpha_prior_covariance,
+    prior = CorrelatedPrior(inputs.alpha_prior_mean, inputs.alpha_prior_covariance,
                                      covariance_dim=str(inputs.alpha_prior_covariance.dims[-1]))
     with pytest.raises(ValueError, match="zero prior covariance"):
         OuterFluxChoice("fixed", ("outer",)).resolve_states(prior)
@@ -785,9 +803,11 @@ def test_preparation_records_each_retained_state_marginal(
     assert prepared.provenance["native_preparation"]["native_prior"]["sources"]["gpp"]["marginal"] == "weibull"
 
 
-@pytest.mark.usefixtures("double_precision")
 def test_source_marginals_sample_through_the_runner(merged: MergedData, files: dict[str, Path]) -> None:
-    # This likelihood samples with numpyro (JAX); gamma uses TensorFlow Probability there.
+    # This likelihood samples with numpyro (JAX); gamma uses TensorFlow Probability there. It samples at the
+    # session's float32: JAX fixes its precision once per process, so float64 here would fail after any
+    # float32 JAX use in the same worker.
+    pytest.importorskip("tensorflow_probability", reason="gamma under JAX needs the 'jax' extra")
     config = _request(files, _with_marginals(_native_prior(files), gpp="weibull", ter="gamma"))
     config["sampling"] = {"draws": 20, "tune": 20, "chains": 1, "progressbar": False, "random_seed": 3}
     config["outputs"] = {"output_format": "none"}
@@ -825,7 +845,6 @@ def test_preparation_stores_the_latent_correlation_floor(
     assert retained_prior_options(prepared.inv_inputs)["latent_correlation_floor"] == 1e-6
 
 
-@pytest.mark.usefixtures("double_precision")
 def test_runner_records_the_prior_marginals_and_repair_in_the_trace(merged: MergedData, files: dict[str, Path]) -> None:
     table = _with_marginals(_native_prior(files), gpp="weibull", ter="weibull")
     table["latent_correlation_floor"] = 1e-6

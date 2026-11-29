@@ -1,7 +1,7 @@
 """Build coherent CO2 inputs from per-source native Gaussian scaling fields.
 
-The source fields may use different kernels and amplitudes, with optional
-GPP/TER correlation, and are reduced jointly to retained (source, region) states.
+The source fields may use different kernels and amplitudes, are independent of
+each other, and are reduced jointly to retained (source, region) states.
 """
 
 from __future__ import annotations
@@ -30,9 +30,9 @@ from openghg_inversions.basis.covariance_products import (
 from openghg_inversions.basis.layout import BASIS_LABEL_DIM
 from openghg_inversions.basis.operators import BucketBasisOperator, MultiSourceBucketBasisOperator
 from openghg_inversions.coherent_reduction import reduce_native_gaussian
-from openghg_inversions.correlated_source_covariance import CorrelatedSourceCovariance
 from openghg_inversions.inversion_data import MergedData, PreparedInputs
 from openghg_inversions.native_b_calibration import calibrate_native_b_amplitudes
+from openghg_inversions.source_covariance import IndependentSourceCovariance, SourceSpatialCovariance
 from openghg_inversions.native_covariance import (
     ClassMixedExponentialCovariance,
     GeodesicExponentialKernel,
@@ -43,7 +43,7 @@ from openghg_inversions.native_flux import resolve_runtime_flux
 from openghg_inversions.utils import areagrid
 
 from .co2_affine_output import import_explicit_affine_flux_map, produce_bucket_affine_flux_map
-from .co2_preparation import LATENT_CORRELATION_FLOOR, Co2PreparedInputs, prepare_co2_inputs
+from .co2_preparation import Co2PreparedInputs, prepare_co2_inputs
 
 if TYPE_CHECKING:
     from .configuration import (
@@ -127,11 +127,10 @@ def prepare_multisource_native_co2_inputs(
     """Reduce per-source native priors jointly into the CO2 artifact.
 
     Each source ``s`` has a dimensionless native scaling field with constant
-    mean ``m_s`` and covariance ``sigma_s**2 K_s``; GPP and TER may be
-    correlated under one shared kernel. One coherent reduction over the
-    stacked ``(native_source, lat, lon)`` state gives the retained (source,
-    region) prior ``C_alpha`` with its GPP/TER cross blocks, ``H_alpha`` and
-    the unresolved covariance ``A`` that includes every cross-source term.
+    mean ``m_s`` and covariance ``sigma_s**2 K_s``, independent of the other
+    sources. One coherent reduction over the stacked ``(native_source, lat,
+    lon)`` state gives the retained (source, region) prior ``C_alpha``,
+    ``H_alpha`` and the unresolved covariance ``A``.
 
     Args:
         canonical: Canonical inputs whose basis is a
@@ -180,8 +179,9 @@ def prepare_multisource_native_co2_inputs(
         attrs={"units": "1"},
     )
     classes = {source: _source_class_labels(resources.class_labels, source, grid) for source in sources}
-    sigmas, calibration = _source_sigmas(prior, sources, flux, classes, resources.calibration_targets, grid)
-    covariance = _source_covariance(prior, sources, sigmas, classes, latitude, longitude)
+    unit_actions = _unit_source_actions(prior, sources, classes, latitude, longitude)
+    sigmas, calibration = _source_sigmas(prior, sources, flux, unit_actions, resources.calibration_targets, grid)
+    covariance = _source_covariance(prior, sources, sigmas, unit_actions)
 
     state_dim = operator.meta.state_dim
     strategy: RetainedProjectionStrategy
@@ -211,6 +211,7 @@ def prepare_multisource_native_co2_inputs(
         canonical, reduction, aggregation_error_rank=aggregation_error_rank,
         bc_centering_weights=bc_centering_weights, provenance=metadata,
         prior_marginal=_retained_marginal(prior, reduction.retained_mean),
+        latent_correlation_floor=prior.latent_correlation_floor,
     )
     source_provenance = {"native_prior": record}
     if restriction is None:
@@ -353,11 +354,16 @@ def _source_sigmas(
     prior: Co2MultiSourceNativePrior,
     sources: Sequence[str],
     flux: xr.DataArray,
-    classes: Mapping[str, xr.DataArray | None],
+    unit_actions: Mapping[str, InvertibleNativeCovarianceAction],
     targets: xr.Dataset | None,
     grid: xr.Dataset,
 ) -> tuple[dict[str, float], dict[str, Any] | None]:
-    """Use configured amplitudes and calibrate the others against SD targets."""
+    """Use configured amplitudes and calibrate the others against SD targets.
+
+    A calibrated source is calibrated against its own unit-amplitude kernel,
+    separable or geodesic and class-blocked as configured, so the calibrated
+    amplitude is the ``sigma`` of exactly the covariance the preparation uses.
+    """
     sigmas: dict[str, float] = {}
     record: dict[str, Any] | None = None
     for source in sources:
@@ -376,22 +382,22 @@ def _source_sigmas(
         result = calibrate_native_b_amplitudes(
             flux.sel({NATIVE_SOURCE_DIM: [source]}).rename({NATIVE_SOURCE_DIM: "source"}),
             weights,
-            correlation_length=configured.correlation_length,
-            latitude_correlation_length=configured.latitude_correlation_length,
-            longitude_correlation_length=configured.longitude_correlation_length,
-            class_labels=classes[source],
+            covariance=unit_actions[source],
             statistic=cast(Any, prior.calibration.statistic),
+            cancellation_floor=prior.calibration.cancellation_floor,
             target_sd=target if name == "target_sd" else None,
             target_relative_sd=target if name == "target_relative_sd" else None,
         )
         sigmas[source] = float(result.amplitudes.sel(source=source))
         diagnostics = result.diagnostics.sel(source=source)
         if record is None:
-            record = {"statistic": prior.calibration.statistic, "targets": name,
+            record = {"statistic": prior.calibration.statistic,
+                      "cancellation_floor": prior.calibration.cancellation_floor, "targets": name,
                       "targets_path": str(prior.calibration.targets_path), "sources": {}}
         record["sources"][source] = {
             "sigma": sigmas[source],
             "fit_status": str(diagnostics["fit_status"].values),
+            "fit_max_abs_log_residual": float(diagnostics["fit_max_abs_log_residual"]),
             "fit_rms_log_residual": float(diagnostics["fit_rms_log_residual"]),
             "functionals": [str(item) for item in diagnostics.indexes["functional"]],
             "achieved_to_target_ratio": [
@@ -401,27 +407,18 @@ def _source_sigmas(
     return sigmas, record
 
 
-def _source_covariance(
+def _unit_source_actions(
     prior: Co2MultiSourceNativePrior,
     sources: Sequence[str],
-    sigmas: Mapping[str, float],
     classes: Mapping[str, xr.DataArray | None],
     latitude: xr.DataArray,
     longitude: xr.DataArray,
-) -> CorrelatedSourceCovariance:
-    """Build each source's covariance and join GPP and TER under one kernel.
+) -> dict[str, InvertibleNativeCovarianceAction]:
+    """Build each source's unit-amplitude (``sigma = 1``) native kernel.
 
-    A correlated GPP/TER pair needs one shared kernel, including one class
-    partition: differing class labels are refused here rather than letting one
-    source silently use the other's classes.
+    Sources with the same geodesic kernel and class labels (often GPP and TER)
+    share one action, and so one dense factor.
     """
-    if prior.gpp_ter_correlation != 0.0:
-        gpp, ter = cast(str, prior.gpp_source), cast(str, prior.ter_source)
-        if not _same_class_partition(classes[gpp], classes[ter]):
-            raise ValueError(
-                f"gpp_ter_correlation requires one shared kernel, but sources {gpp!r} and {ter!r} have "
-                "different class labels in class_labels_path; give them the same classes or set rho = 0."
-            )
     blocks: dict[str, InvertibleNativeCovarianceAction] = {}
     for source in sources:
         configured = prior.sources[source]
@@ -431,32 +428,61 @@ def _source_covariance(
         geodesic = configured.geodesic_correlation_length_km
         if geodesic is None:
             blocks[source] = SeparableExponentialCovariance(
-                latitude, longitude, sigma=sigmas[source], class_labels=classes[source], correlation_length=length,
+                latitude, longitude, sigma=1.0, class_labels=classes[source], correlation_length=length,
                 latitude_correlation_length=latitude_length, longitude_correlation_length=longitude_length,
             )
             continue
-        partner = _shared_kernel_partner(prior, source)
-        if (
-            partner in blocks
-            and isinstance(blocks[partner], ClassMixedExponentialCovariance)
-            and _same_labels(classes[source], classes[cast(str, partner)])
-            and prior.sources[cast(str, partner)].kernel_key == configured.kernel_key
-        ):
-            # Share the dense factors of a correlated partner's identical kernel.
-            blocks[source] = cast(ClassMixedExponentialCovariance, blocks[partner]).with_sigma(sigmas[source])
+        twin = next(
+            (
+                other for other, block in blocks.items()
+                if isinstance(block, ClassMixedExponentialCovariance)
+                and _kernel_key(prior.sources[other]) == _kernel_key(configured)
+                and _same_labels(classes[other], classes[source])
+            ),
+            None,
+        )
+        if twin is not None:
+            blocks[source] = blocks[twin]
             continue
         labels = classes[source]
         if labels is None:
             labels = xr.zeros_like(latitude * longitude, dtype=np.int64).transpose("lat", "lon")
         blocks[source] = ClassMixedExponentialCovariance(
-            latitude, longitude, class_labels=labels, sigma=sigmas[source],
+            latitude, longitude, class_labels=labels, sigma=1.0,
             class_kernels=_geodesic_kernels(geodesic, labels, source), correlation_length=length,
             latitude_correlation_length=latitude_length, longitude_correlation_length=longitude_length,
         )
-    correlations = None
-    if prior.gpp_ter_correlation != 0.0:
-        correlations = {(cast(str, prior.gpp_source), cast(str, prior.ter_source)): prior.gpp_ter_correlation}
-    return CorrelatedSourceCovariance(blocks, correlations, source_dim=NATIVE_SOURCE_DIM)
+    return blocks
+
+
+def _with_sigma(action: InvertibleNativeCovarianceAction, sigma: float) -> InvertibleNativeCovarianceAction:
+    """Return a unit-amplitude kernel scaled to marginal standard deviation ``sigma``."""
+    if isinstance(action, ClassMixedExponentialCovariance):
+        return action.with_sigma(sigma)
+    separable = cast(SeparableExponentialCovariance, action)
+    return SeparableExponentialCovariance(
+        separable.latitude, separable.longitude, sigma=sigma, class_labels=separable.class_labels,
+        correlation_length=separable.correlation_length,
+        latitude_correlation_length=(
+            separable.latitude_correlation_length if separable.latitude_correlation_length_explicit else None
+        ),
+        longitude_correlation_length=(
+            separable.longitude_correlation_length if separable.longitude_correlation_length_explicit else None
+        ),
+    )
+
+
+def _source_covariance(
+    prior: Co2MultiSourceNativePrior,
+    sources: Sequence[str],
+    sigmas: Mapping[str, float],
+    unit_actions: Mapping[str, InvertibleNativeCovarianceAction],
+) -> IndependentSourceCovariance:
+    """Scale each source's unit kernel to its amplitude; sources are independent."""
+    blocks = {source: _with_sigma(unit_actions[source], sigmas[source]) for source in sources}
+    return IndependentSourceCovariance(
+        cast(Mapping[str, SourceSpatialCovariance], blocks), source_dim=NATIVE_SOURCE_DIM,
+    )
 
 
 def _retained_marginal(prior: Co2MultiSourceNativePrior, retained_mean: xr.DataArray) -> xr.DataArray | None:
@@ -464,19 +490,15 @@ def _retained_marginal(prior: Co2MultiSourceNativePrior, retained_mean: xr.DataA
 
     Leaving the variable out when no source sets ``marginal`` keeps existing
     preparations unchanged. A configured ``latent_correlation_floor`` is
-    stored as the variable's attribute of the same name.
+    passed beside it to :func:`prepare_co2_inputs`, which stores it as the
+    variable's attribute of the same name.
     """
     if all(source.marginal is None for source in prior.sources.values()):
         return None
     sources = np.asarray(retained_mean["source"].values).astype(str)
     names = [prior.sources[source].marginal or "lognormal" for source in sources]
-    attrs = (
-        {} if prior.latent_correlation_floor is None
-        else {LATENT_CORRELATION_FLOOR: float(prior.latent_correlation_floor)}
-    )
     return xr.DataArray(
         np.asarray(names, dtype=str), dims=retained_mean.dims, coords=retained_mean.coords, name="alpha_prior_marginal",
-        attrs=attrs,
     )
 
 
@@ -487,31 +509,14 @@ def _same_labels(first: xr.DataArray | None, second: xr.DataArray | None) -> boo
     return bool(np.array_equal(first.transpose("lat", "lon").values, second.transpose("lat", "lon").values))
 
 
-def _same_class_partition(first: xr.DataArray | None, second: xr.DataArray | None) -> bool:
-    """Return whether two sources' class labels split the grid into the same classes."""
-    def partition(labels: xr.DataArray | None) -> np.ndarray | None:
-        if labels is None:
-            return None
-        _, inverse = np.unique(labels.transpose("lat", "lon").values.ravel(), return_inverse=True)
-        # Number classes by first appearance so equal partitions compare equal whatever their label values.
-        order = {value: index for index, value in enumerate(dict.fromkeys(inverse.tolist()))}
-        return np.array([order[value] for value in inverse.tolist()])
-
-    a, b = partition(first), partition(second)
-    if a is None or b is None:
-        single = [p for p in (a, b) if p is not None]
-        return all(int(p.max()) == 0 for p in single)
-    return bool(np.array_equal(a, b))
-
-
-def _shared_kernel_partner(prior: Co2MultiSourceNativePrior, source: str) -> str | None:
-    """Return the correlated GPP/TER partner of ``source``, if any."""
-    if prior.gpp_ter_correlation == 0.0:
-        return None
-    pair = (prior.gpp_source, prior.ter_source)
-    if source not in pair:
-        return None
-    return pair[1] if source == pair[0] else pair[0]
+def _kernel_key(configured: Co2NativeSourcePrior) -> tuple[object, ...]:
+    """Resolved unit-kernel choice of a source; sources with equal keys have the same kernel."""
+    geodesic = configured.geodesic_correlation_length_km
+    return (
+        configured.latitude_correlation_length or configured.correlation_length,
+        configured.longitude_correlation_length or configured.correlation_length,
+        tuple(sorted(geodesic.items())) if isinstance(geodesic, Mapping) else geodesic,
+    )
 
 
 def _geodesic_kernels(
@@ -630,7 +635,7 @@ def _multisource_record(
     sigmas: Mapping[str, float],
     calibration: Mapping[str, Any] | None,
     classes: Mapping[str, xr.DataArray | None],
-    covariance: CorrelatedSourceCovariance,
+    covariance: IndependentSourceCovariance,
     reduction: Any,
     state_dim: str,
 ) -> dict[str, Any]:
@@ -662,10 +667,6 @@ def _multisource_record(
             "type": type(covariance).__name__,
             "source_dim": NATIVE_SOURCE_DIM,
             "source_order": list(sources),
-            "gpp_ter_correlation": prior.gpp_ter_correlation,
-            "gpp_source": prior.gpp_source,
-            "ter_source": prior.ter_source,
-            "sign_convention": "Corr(x_GPP, x_TER) of native scaling anomalies",
             "sources": sources_record,
         },
         "restriction": prior.restriction,

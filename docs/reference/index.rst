@@ -268,8 +268,9 @@ mathematical contracts and eager-computation boundaries.
    openghg_inversions.native_covariance.InvertibleNativeCovarianceAction
    openghg_inversions.native_covariance.SeparableExponentialCovariance
    openghg_inversions.source_covariance.IndependentSourceCovariance
-   openghg_inversions.correlated_source_covariance.CorrelatedSourceCovariance
-   openghg_inversions.correlated_source_covariance.gpp_ter_source_covariance
+   openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes
+   openghg_inversions.native_b_calibration.evaluate_native_b_amplitudes
+   openghg_inversions.native_b_calibration.NativeBAmplitudeCalibration
    openghg_inversions.basis.NativeCovarianceProducts
    openghg_inversions.basis.RetainedProjection
    openghg_inversions.basis.RetainedProjectionStrategy
@@ -303,7 +304,6 @@ component boundary and when to copy a complete recipe instead.
    openghg_inversions.models.StateActivity
    openghg_inversions.models.PreparedLinearSensitivity
    openghg_inversions.models.prepare_linear_sensitivity
-   openghg_inversions.models.CorrelatedLognormalPrior
    openghg_inversions.models.CorrelatedPrior
    openghg_inversions.models.parse_prior
    openghg_inversions.models.add_model_data

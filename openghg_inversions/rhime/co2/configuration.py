@@ -25,6 +25,7 @@ from openghg_inversions.models.boundary.additive_anomalies import AnomalyStructu
 from openghg_inversions.models.boundary.anomaly_scaling import ReferencePolicy
 from openghg_inversions.models.fixed_ou import add_fixed_ou_gaussian_likelihood
 from openghg_inversions.models.outer_flux import OuterFluxChoice, OuterMode
+from openghg_inversions.native_b_calibration import AMPLITUDE_STATISTICS
 from openghg_inversions.models.priors import positive_prior_args
 from openghg_inversions.models.scalar_sigma import add_scalar_sigma_eigen_likelihood
 from openghg_inversions.models.site_sigma import add_site_sigma_gaussian_likelihood
@@ -89,10 +90,10 @@ _NATIVE_PRIOR_OPTION_NAMES = frozenset({
 })
 # A ``sources`` table selects separate native fields per flux source.
 _MULTISOURCE_NATIVE_PRIOR_OPTION_NAMES = frozenset({
-    "sources", "gpp_ter_correlation", "gpp_source", "ter_source", "restriction", "class_labels_path",
+    "sources", "restriction", "class_labels_path",
     "retained_regions_path", "calibration", "latent_correlation_floor",
 })
-_NATIVE_CALIBRATION_OPTION_NAMES = frozenset({"targets_path", "statistic"})
+_NATIVE_CALIBRATION_OPTION_NAMES = frozenset({"targets_path", "statistic", "cancellation_floor"})
 NATIVE_RESTRICTIONS = ("bucket", "absolute_flux_weighted_mean")
 _SAMPLING_OPTION_NAMES = frozenset({
     "draws", "burn", "tune", "chains", "nuts_sampler", "progressbar", "sample_prior_predictive",
@@ -381,7 +382,7 @@ class Co2NativeSourcePrior:
     ``geodesic_correlation_length_km`` use a dense great-circle exponential
     kernel with that length in km instead; a single number makes every class
     geodesic. Without ``sigma`` the amplitude is calibrated against the
-    configured functional SD targets.
+    configured functional SD targets, using this same kernel with unit amplitude.
 
     ``marginal`` sets the distribution of this source's retained states in the
     sampled model: a Gaussian copula with these arithmetic moments and the
@@ -444,16 +445,6 @@ class Co2NativeSourcePrior:
                 result[item.name] = dict(value) if isinstance(value, Mapping) else value
         return result
 
-    @property
-    def kernel_key(self) -> tuple[object, ...]:
-        """Resolved unit-kernel choice; sources that share a kernel have equal keys."""
-        geodesic = self.geodesic_correlation_length_km
-        return (
-            self.latitude_correlation_length or self.correlation_length,
-            self.longitude_correlation_length or self.correlation_length,
-            tuple(sorted(geodesic.items())) if isinstance(geodesic, Mapping) else geodesic,
-        )
-
 
 @dataclass(frozen=True)
 class Co2NativeBCalibration:
@@ -465,15 +456,27 @@ class Co2NativeBCalibration:
     ``target_relative_sd``, on ``(source, functional)`` or ``(functional,)``.
     Each calibrated source gets one amplitude
     (:func:`~openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes`)
-    using its own separable kernel, class labels and the window-mean prior flux.
+    using its own unit-amplitude kernel (separable or geodesic, with its class
+    labels) and the window-mean prior flux, so the amplitude is the ``sigma`` of
+    the covariance the preparation uses.
 
     Attributes:
         targets_path: NetCDF file with the functionals and their targets.
-        statistic: ``"geometric-mean"`` (the A1-style anchor) or ``"median"``.
+        statistic: How several targets of one source are combined:
+            ``"minimax"`` (bounds the worst region's miss),
+            ``"geometric-mean"`` (least squares in log SD) or ``"median"``.
+            Required, because it changes the prior whenever a source has more
+            than one target.
+        cancellation_floor: Fraction of a source's absolute weighted total
+            below which its signed total counts as cancelling, so a relative
+            target refers to ``max(|sum q|, cancellation_floor * sum |q|)``.
+            Between 0 and 1; ``0`` uses the plain ``|sum q|``. Required,
+            because it changes the target of every mixed-sign total.
     """
 
     targets_path: Path
-    statistic: str = "geometric-mean"
+    statistic: str
+    cancellation_floor: float
 
     @classmethod
     def from_params(cls, value: object) -> Co2NativeBCalibration:
@@ -483,17 +486,24 @@ class Co2NativeBCalibration:
         result: dict[str, Any] = {
             "targets_path": _path(_take(options, "targets_path", path), f"{path}.targets_path"),
         }
-        if "statistic" in options:
-            statistic = _string(options.pop("statistic"), f"{path}.statistic")
-            if statistic not in ("geometric-mean", "median"):
-                raise ValueError(f"{path}.statistic must be 'geometric-mean' or 'median'.")
-            result["statistic"] = statistic
+        statistic = _string(_take(options, "statistic", path), f"{path}.statistic")
+        if statistic not in AMPLITUDE_STATISTICS:
+            raise ValueError(f"{path}.statistic must be one of {', '.join(map(repr, AMPLITUDE_STATISTICS))}.")
+        result["statistic"] = statistic
+        floor = _number(_take(options, "cancellation_floor", path), f"{path}.cancellation_floor")
+        if not 0.0 <= floor <= 1.0:
+            raise ValueError(f"{path}.cancellation_floor must be between 0 and 1.")
+        result["cancellation_floor"] = floor
         _reject_unknown(options, path)
         return cls(**result)
 
     def to_params(self) -> dict[str, Any]:
         """Return the table :meth:`from_params` reads back."""
-        return {"targets_path": str(self.targets_path), "statistic": self.statistic}
+        return {
+            "targets_path": str(self.targets_path),
+            "statistic": self.statistic,
+            "cancellation_floor": self.cancellation_floor,
+        }
 
 
 @dataclass(frozen=True)
@@ -501,10 +511,8 @@ class Co2MultiSourceNativePrior:
     """Separate native Gaussian fields per flux source, reduced jointly.
 
     Each source has its own scaling field and covariance
-    (:class:`Co2NativeSourcePrior`). Sources are independent except GPP and
-    TER, whose scaling anomalies have correlation ``gpp_ter_correlation``
-    under one shared kernel
-    (:class:`~openghg_inversions.correlated_source_covariance.CorrelatedSourceCovariance`).
+    (:class:`Co2NativeSourcePrior`), and sources are independent
+    (:class:`~openghg_inversions.source_covariance.IndependentSourceCovariance`).
     The retained state is (source, region): every source keeps its own
     regions of the basis partition.
 
@@ -518,10 +526,6 @@ class Co2MultiSourceNativePrior:
 
     Attributes:
         sources: Per-source priors keyed by acquisition flux source.
-        gpp_ter_correlation: Correlation ``rho`` of the GPP and TER native
-            scaling anomalies, with ``|rho| < 1``.
-        gpp_source: GPP flux source label, required when ``rho != 0``.
-        ter_source: TER flux source label, required when ``rho != 0``.
         restriction: Retained-coordinate policy, one of
             :data:`NATIVE_RESTRICTIONS`.
         class_labels_path: Optional NetCDF with integer ``class_labels`` on
@@ -538,9 +542,6 @@ class Co2MultiSourceNativePrior:
     """
 
     sources: Mapping[str, Co2NativeSourcePrior]
-    gpp_ter_correlation: float = 0.0
-    gpp_source: str | None = None
-    ter_source: str | None = None
     restriction: str = "bucket"
     class_labels_path: Path | None = None
     retained_regions_path: Path | None = None
@@ -569,14 +570,6 @@ class Co2MultiSourceNativePrior:
                 for name, item in sources.items()
             }),
         }
-        if "gpp_ter_correlation" in options:
-            rho = _number(options.pop("gpp_ter_correlation"), f"{path}.gpp_ter_correlation")
-            if abs(rho) >= 1.0:
-                raise ValueError(f"{path}.gpp_ter_correlation must satisfy |rho| < 1.")
-            result["gpp_ter_correlation"] = rho
-        for name in ("gpp_source", "ter_source"):
-            if name in options:
-                result[name] = _string(options.pop(name), f"{path}.{name}")
         if "restriction" in options:
             restriction = _string(options.pop("restriction"), f"{path}.restriction")
             if restriction not in NATIVE_RESTRICTIONS:
@@ -599,21 +592,6 @@ class Co2MultiSourceNativePrior:
 
     def _check(self, path: str) -> None:
         """Check cross-option rules that need the whole table."""
-        for name in ("gpp_source", "ter_source"):
-            label = getattr(self, name)
-            if label is not None and label not in self.sources:
-                raise ValueError(f"{path}.{name} {label!r} is not one of {path}.sources {tuple(self.sources)!r}.")
-        if self.gpp_ter_correlation != 0.0:
-            if self.gpp_source is None or self.ter_source is None:
-                raise ValueError(f"{path}.gpp_ter_correlation requires {path}.gpp_source and {path}.ter_source.")
-            if self.gpp_source == self.ter_source:
-                raise ValueError(f"{path}.gpp_source and {path}.ter_source must differ.")
-            if self.sources[self.gpp_source].kernel_key != self.sources[self.ter_source].kernel_key:
-                raise ValueError(
-                    f"{path}.gpp_ter_correlation requires one shared kernel: give "
-                    f"{path}.sources.{self.gpp_source} and {path}.sources.{self.ter_source} the same "
-                    "correlation lengths and geodesic classes."
-                )
         uncalibrated = [name for name, source in self.sources.items() if source.sigma is None]
         if self.calibration is None and uncalibrated:
             raise ValueError(
@@ -621,12 +599,6 @@ class Co2MultiSourceNativePrior:
             )
         if self.calibration is not None and not uncalibrated:
             raise ValueError(f"{path}.calibration has no source to calibrate; every source sets sigma.")
-        for name in uncalibrated:
-            if self.sources[name].geodesic_correlation_length_km is not None:
-                raise ValueError(
-                    f"{path}.sources.{name}: calibration supports separable kernels only; set sigma for a "
-                    "source with geodesic classes."
-                )
         if self.class_labels_path is None:
             for name, source in self.sources.items():
                 if isinstance(source.geodesic_correlation_length_km, Mapping):
@@ -649,11 +621,6 @@ class Co2MultiSourceNativePrior:
     def to_params(self) -> dict[str, Any]:
         """Return the table :meth:`from_params` reads back, omitting defaults left unset."""
         result: dict[str, Any] = {"sources": {name: source.to_params() for name, source in self.sources.items()}}
-        if self.gpp_ter_correlation != 0.0:
-            result["gpp_ter_correlation"] = self.gpp_ter_correlation
-        for name in ("gpp_source", "ter_source"):
-            if getattr(self, name) is not None:
-                result[name] = getattr(self, name)
         result["restriction"] = self.restriction
         for name in ("class_labels_path", "retained_regions_path"):
             if getattr(self, name) is not None:

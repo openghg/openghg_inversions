@@ -53,19 +53,17 @@ domain = "EUROPE"
 # prior flux of its source, so a repeated partition usually needs
 # retained_regions_path to leave out e.g. biosphere sea regions and ocean land.
 
-# Per-source native priors (E-r07): A1 gross anchor, rho = 0.7, biosphere 3 x 6 deg, FF 1 x 2.5 deg.
+# Per-source native priors (E-r07): A1 gross anchor, biosphere 3 x 6 deg, FF 1 x 2.5 deg.
 # [data.preparation.native_prior]
 # restriction = "absolute_flux_weighted_mean"  # or "bucket" (default)
 # class_labels_path = "native-classes.nc"      # integer class_labels on (source, lat, lon)
 # retained_regions_path = "retained.json"      # optional {source = [partition labels]}; others go into A
-# gpp_ter_correlation = 0.7                    # Corr of the GPP and TER scaling anomalies
-# gpp_source = "co2_BASE_GPP"
-# ter_source = "co2_BASE_TER"
 #
 # # Sources without sigma get one amplitude matching country-total SD targets.
 # [data.preparation.native_prior.calibration]
 # targets_path = "country-sd-targets.nc"       # functional_weights and target_sd
-# statistic = "geometric-mean"
+# statistic = "geometric-mean"                # required: "minimax", "geometric-mean" or "median"
+# cancellation_floor = 0.0                    # required, 0 to 1: floor of a mixed-sign total as a fraction of sum |q|
 #
 # [data.preparation.native_prior.sources.co2_BASE_GPP]
 # latitude_correlation_length = 3.0
@@ -83,12 +81,9 @@ domain = "EUROPE"
 # sigma = 2.6
 # correlation_length = 3.0
 
-# Per-source native priors (geodesic): great-circle kernels of 500 km (biosphere) and 200 km (FF), rho = 0.7.
+# Per-source native priors (geodesic): great-circle kernels of 500 km (biosphere) and 200 km (FF).
 # [data.preparation.native_prior]
 # class_labels_path = "native-classes.nc"
-# gpp_ter_correlation = 0.7
-# gpp_source = "co2_BASE_GPP"
-# ter_source = "co2_BASE_TER"
 #
 # # A geodesic class is a dense block of 8 n**2 bytes for n cells, so name only
 # # classes up to about 1e4 cells (here class 1); other classes stay separable.

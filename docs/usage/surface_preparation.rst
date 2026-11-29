@@ -10,23 +10,17 @@ continue to use their existing owners.
 Dependency and precision
 ------------------------
 
-Ordinary boundary sensitivities, observation alignment and flux convolution reuse
-OpenGHG helpers. Accurate centered boundary normalization and anomaly/mass
-arithmetic are owned by OGI. The normal
-installation temporarily pins OpenGHG devel commit
-``b9a9d1f21f22d2f8dcca714283eb936c22338c57``. This pilot calls its xarray
-integrated and time-resolved convolution operations. Both pip and uv installs receive that revision; VG
-callers need no separate dependency override. Replace this pin with a suitable
-released minimum before publishing OGI to PyPI. The local curtain kernel does
-not depend on an unmerged upstream change:
+OpenGHG supplies ordinary boundary sensitivities, observation alignment and
+flux convolution. OGI owns centered boundary normalization and anomaly/mass
+arithmetic. OGI requires OpenGHG 0.20.0 or newer. The lockfile uses the
+0.20.0 release, which provides the bounded Numba operator:
 
 .. code-block:: bash
 
    uv sync --locked
 
-The required surface tests exercise the installed provider. Missing required
-operations fail explicitly. Private provider imports may migrate to public
-operations later; that transition does not block this workflow.
+Surface tests exercise the installed provider. Missing required operations
+fail explicitly.
 
 Centered boundary provenance records
 ``boundary_operator_owner="openghg_inversions"``.
@@ -109,7 +103,10 @@ the centered acquisition.
 
 Each source and boundary contribution is calculated at native footprint release
 times, then averaged to the chosen observation cadence. Each source is convolved
-independently. ``time_resolved`` includes both its
+independently. Float32 native inputs with hourly lags starting at zero, a
+shared grid and the same hourly timestamp phase use OpenGHG's blockwise
+Numba convolution. Other supported time-resolved inputs use the legacy
+convolution to preserve their alignment and precision. ``time_resolved`` includes both its
 resolved history and its monthly residual; adding an integrated response for
 that same physical contribution would double count it. Modes describe distinct
 physical contributions, not inference state groups. ``fp_x_flux_sectoral`` retains
@@ -278,7 +275,7 @@ Old rounded ``H_bc`` alone cannot recover accurate centered operands.
 
 Standalone CO₂ and linked CO₂/O₂ prepared inputs support saving and reopening
 both ordinary boundaries and centered operands, in the current dedicated
-prepared-input schemas (version 3 for CO₂, version 5 for linked CO₂/O₂). Older
+prepared-input schemas (version 3 for CO₂, version 6 for linked CO₂/O₂). Older
 internal artifacts must be prepared again. See :doc:`prepared_format_support`
 for supported formats.
 

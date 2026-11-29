@@ -110,7 +110,7 @@ group active infers those entries with the same correlated LogNormal state as
 the inner entries. Exact-zero sensitivity pruning composes with either policy.
 
 The builder accepts one prepared
-:class:`~openghg_inversions.correlated_state.CorrelatedLognormalPrior` over the
+:class:`~openghg_inversions.correlated_state.CorrelatedPrior` over the
 complete ordered state. Group-specific arithmetic moments must be aligned and
 assembled before graph construction. A full prior may contain inner/outer
 cross-covariance; it remains part of that one prior and is not also added to
@@ -800,8 +800,8 @@ Per-source native priors
 
 A ``sources`` table in ``native_prior`` replaces the single shared field with
 one dimensionless scaling field per flux source, each with its own mean,
-amplitude and kernel, reduced jointly so that the retained state is
-(source, region) and the unresolved covariance keeps every cross-source term:
+amplitude and kernel. Sources are independent, and they are reduced jointly
+so that the retained state is (source, region):
 
 .. code-block:: toml
 
@@ -809,13 +809,11 @@ amplitude and kernel, reduced jointly so that the retained state is
    restriction = "absolute_flux_weighted_mean"   # or "bucket" (default)
    class_labels_path = "native-classes.nc"       # optional class_labels on (source, lat, lon)
    retained_regions_path = "retained.json"       # optional; absolute_flux_weighted_mean only
-   gpp_ter_correlation = 0.7
-   gpp_source = "co2_BASE_GPP"
-   ter_source = "co2_BASE_TER"
 
    [data.preparation.native_prior.calibration]   # amplitudes for sources without sigma
    targets_path = "country-sd-targets.nc"
-   statistic = "geometric-mean"
+   statistic = "geometric-mean"                 # required: "minimax", "geometric-mean" or "median"
+   cancellation_floor = 0.0                     # required, 0 to 1; 0 uses the plain |sum q|
 
    [data.preparation.native_prior.sources.co2_BASE_GPP]
    latitude_correlation_length = 3.0
@@ -857,17 +855,17 @@ default rejects a non-positive-definite latent correlation. Repair is
 accepted only when its largest change to an implied state correlation is at
 most 0.01. See :ref:`sampled-marginals` for the matching and repair details.
 
-``gpp_ter_correlation`` is the correlation ``rho`` (``|rho| < 1``) of the GPP and
-TER *scaling* anomalies; positive ``rho`` makes their signed flux anomalies
-cancel in the net biosphere flux. It needs one shared kernel, so the two
-sources must have the same lengths and geodesic classes (and class partition).
-
 Sources without ``sigma`` are calibrated with
 :func:`~openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes`
-using their own separable kernel and the window-mean prior flux; the targets
-file holds ``functional_weights`` on ``(functional, lat, lon)`` and
-``target_sd`` or ``target_relative_sd`` on ``(source, functional)``. The
-geometric mean over country totals reproduces the A1-style gross anchor.
+against their own unit-amplitude kernel (separable or geodesic, with their class
+labels) and the window-mean prior flux, so the calibrated amplitude is the
+``sigma`` of the covariance the preparation uses; the targets file holds
+``functional_weights`` on ``(functional, lat, lon)`` and ``target_sd`` or
+``target_relative_sd`` on ``(source, functional)``. ``statistic`` and
+``cancellation_floor`` have no defaults (see :doc:`native_covariance`). The
+geometric mean over country totals reproduces the A1-style gross anchor. A
+source fit is reported ``met`` only when every targeted country is within
+tolerance; the provenance records the worst and the RMS log residual.
 
 ``restriction = "bucket"`` keeps the basis buckets as the conditional-mean lift
 and the bucket affine companion. ``"absolute_flux_weighted_mean"`` uses
@@ -882,7 +880,7 @@ source and label. Leave them out with ``retained_regions_path`` or use a
 source-specific partition. ``basis.fix_outer_regions`` with a generated basis
 gives every source the same ``outer`` and ``inner`` states, labelled with
 ``basis_group`` (see :ref:`grouped-basis-label-sources`). The prepared provenance records every source's mean, amplitude (and
-whether it was calibrated), kernel, ``rho`` and the calibration diagnostics.
+whether it was calibrated), kernel and the calibration diagnostics.
 
 Boundary representation
 """""""""""""""""""""""
