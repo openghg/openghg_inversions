@@ -1145,7 +1145,7 @@ def prepare_co2_inputs(
         temporal = temporal_aggregation_covariance
         if temporal.dims != unresolved.dims:
             raise ValueError("Temporal aggregation covariance must use the unresolved covariance dimensions.")
-        for dim in temporal.dims:
+        for dim in (observation_dim, observation_covariance_dim):
             _require_same_axis(temporal, dim, unresolved.get_index(dim), name="Temporal aggregation covariance")
         _require_equivalent_units(
             temporal.attrs.get("units"), f"({observation_units})**2", name="Temporal aggregation covariance",
