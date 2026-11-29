@@ -446,7 +446,7 @@ validation reports ``[prepared_inputs]`` as an unknown section for this recipe.
 Use ``data.path`` for a saved preparation. For a new preparation, put retrieval
 choices in ``[data.acquisition]`` and scientific preparation choices in
 ``[data.preparation]``. See :ref:`co2-configured-preparation`. Linked CO₂/O₂
-still uses ``[prepared_inputs]`` for saved preparations.
+uses the same ``[data]`` layout, with ``data.path`` for a saved preparation.
 
 Replace linked ``Co2O2RunSetup`` and ``resolve_co2_family_config`` with
 ``Co2O2ModelConfig.from_params(config)`` and pass ``model.bind(prepared)`` as

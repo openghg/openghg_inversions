@@ -294,7 +294,7 @@ companion belongs to preparation; country masks are current reporting choices:
 
 .. code-block:: toml
 
-   [prepared_inputs]
+   [data]
    # Alongside the prepared path, requested dates and domain above:
    reconstruction_path = "co2-affine.nc"
 
@@ -435,8 +435,93 @@ The source states encode two different scientific choices:
   temperature, together with biology and ventilation. A fixed ratio would
   wrongly couple them.
 
-Configured acquisition of the two channels is not wired yet
-(`#1051 <https://github.com/openghg/openghg_inversions/issues/1051>`_).
+``rhime prepare --model co2_o2`` builds this preparation from configuration when
+``[data]`` has build tables instead of ``path``. The layout is the CO₂ route's
+``[data]`` layout (see :ref:`co2-configured-preparation`). A tracer's own
+options sit in a ``co2`` or ``o2`` subtable of the table where the CO₂ route
+keeps them: flux sources in ``[data.<channel>]``, acquisition in
+``[data.acquisition.<channel>]`` and ``use_bc``, ``filters`` and
+``averaging_error`` in ``[data.preparation.<channel>]``. ``source_states`` is
+linked-only and sits in ``[data.preparation]``. Every modelling choice is
+explicit, and nothing is inherited between tracers or between the two ocean
+sources:
+
+.. code-block:: toml
+
+   [data]
+   start_date = "2021-07-01"
+   end_date = "2021-08-01"
+   domain = "EUROPE"
+
+   [data.co2]
+   flux_sources = ["co2_gpp", "co2_ter", "co2_ff", "co2_ocean"]
+   [data.o2]
+   flux_sources = ["o2_gpp", "o2_ter", "o2_ff", "o2_ocean"]   # signed O₂ fluxes
+
+   # One complete table per tracer, with the keys of the CO₂ route's
+   # [data.acquisition]; sites and times may differ.
+   [data.acquisition.co2]
+   # sites, inlet, averaging_period, surface_transport, boundary_reference, ...
+   [data.acquisition.o2]
+
+   [data.preparation.co2]   # optional: use_bc, filters, averaging_error
+   [data.preparation.o2]
+
+   [data.preparation.basis]
+   partition_path = "partition.nc"   # one layer per native source on `source`
+
+   [data.preparation.native_prior]       # the CO₂ route's per-source table
+   restriction = "absolute_flux_weighted_mean"
+   [data.preparation.native_prior.sources.gpp]
+   sigma = 0.5
+   marginal = "weibull"
+   # ... ter, ff
+   [data.preparation.native_prior.sources.co2_ocean]
+   sigma = 0.6
+   [data.preparation.native_prior.sources.o2_ocean]
+   sigma = 0.8
+
+   [data.preparation.source_states.gpp]
+   source = "gpp"
+   tracer_scope = "shared"
+   co2_flux_source = "co2_gpp"
+   o2_flux_source = "o2_gpp"
+   # flux_tracer = "o2"   # optional; shared sources are weighted by CO2 by default
+   # ... ter, ff
+   [data.preparation.source_states.co2_ocean]
+   source = "ocean"
+   tracer_scope = "co2"
+   co2_flux_source = "co2_ocean"
+   [data.preparation.source_states.o2_ocean]
+   source = "ocean"
+   tracer_scope = "o2"
+   o2_flux_source = "o2_ocean"
+
+- ``source_states`` must map every acquired flux source of each tracer exactly
+  once. A shared native source scales both its CO₂ flux source and its O₂ flux
+  source.
+- ``flux_tracer`` picks which of a shared source's two prior flux maps
+  weights it: ``"co2"`` (the default) or ``"o2"``. A shared state has a CO₂
+  prior flux map and an O₂ prior flux map, the latter with the oxidative ratio
+  built in. The flux-weighted restriction
+  (``restriction = "absolute_flux_weighted_mean"``) and amplitude calibration
+  of a source without ``sigma`` each need one map to weight by. The retained
+  state is then the CO₂-flux-weighted regional mean scaling, and the O₂ rows
+  use the same states; where the built-in ratio varies within a region, the
+  O₂ signal the states cannot represent goes into the joint aggregation error.
+  Setting ``"o2"`` changes the shared states' prior weights. Once an oxidative
+  ratio can be supplied and applied to the CO₂ flux
+  (`#1148 <https://github.com/openghg/openghg_inversions/issues/1148>`_), the
+  option will no longer be needed. Tracer-scoped sources, such as the two
+  ocean sources, are weighted by their own tracer's flux and do not accept
+  ``flux_tracer``.
+- Each channel's boundary representation follows its
+  ``[channels.<channel>.boundary]`` choice, or
+  ``data.preparation.boundary_representation``.
+- This native acquisition route requires ppm-scale mole fractions. Import
+  a prepared artifact for a declared per-meg δ(O₂/N₂) channel.
+- The joint aggregation error is stored dense, so ``aggregation_error_rank`` is
+  not accepted.
 
 The packaged ``co2_o2.toml`` template configures these saved phases. It has no
 ``variant`` selector. A minimal request using the saved independent-error vector
@@ -447,7 +532,7 @@ is:
    format_version = 1
    recipe = "co2_o2"
 
-   [prepared_inputs]
+   [data]
    path = "linked-inputs.nc"
    start_date = "2020-01-01"
    end_date = "2020-02-01"
