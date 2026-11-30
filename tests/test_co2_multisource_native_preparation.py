@@ -18,8 +18,19 @@ import pytest
 import xarray as xr
 
 from examples.surface_centered_pilot import acquire_supplied
-from openghg_inversions.inversion_data import MergedData, SiteOptions
-from openghg_inversions.native_covariance import DEFAULT_EARTH_RADIUS_KM
+from openghg_inversions.inversion_data import (
+    InputProvenance,
+    MergedData,
+    MergedDataProvenance,
+    SiteOptions,
+    prepare_surface_site,
+)
+from openghg_inversions.native_covariance import (
+    DEFAULT_EARTH_RADIUS_KM,
+    ClassMixedExponentialCovariance,
+    GeodesicExponentialKernel,
+    SeparableExponentialCovariance,
+)
 from openghg_inversions.rhime.co2 import handoffs
 from openghg_inversions.rhime.co2.co2_affine_output import load_and_bind_affine_flux_map
 from openghg_inversions.rhime.co2.configuration import (
@@ -28,6 +39,7 @@ from openghg_inversions.rhime.co2.configuration import (
     Co2PreparationConfig,
 )
 from openghg_inversions.rhime.co2.execution import load_co2_params, run_co2
+from openghg_inversions.rhime.co2.temporal_aggregation import temporal_aggregation_covariance
 from openghg_inversions.utils import areagrid
 
 WINDOW = {"start_date": "2020-01-16", "end_date": "2020-01-17", "domain": "TOY"}
@@ -308,13 +320,6 @@ def test_multisource_configuration_rejects_inconsistent_options(
         Co2PreparationConfig.from_params(_request(files, table), require_source=True)
 
 
-def test_multisource_configuration_rejects_temporal_aggregation(files: dict[str, Path]) -> None:
-    request = _request(files, _native_prior(files))
-    request["data"]["preparation"]["temporal_aggregation_stdev"] = 0.1
-    with pytest.raises(ValueError, match="temporal_aggregation_stdev is not yet available with per-source"):
-        Co2PreparationConfig.from_params(request, require_source=True)
-
-
 def test_single_field_options_reject_multisource_keys(files: dict[str, Path]) -> None:
     with pytest.raises(ValueError, match="requires per-source priors"):
         Co2PreparationConfig.from_params(_request(files, {"stdev": 0.2, "restriction": "bucket"}))
@@ -390,6 +395,68 @@ def test_multisource_prepare_matches_dense_reference(
     native = bound.state_to_native(alpha).transpose("native_source", "lat", "lon").values.ravel()
     m = np.concatenate([np.full(len(LAT) * len(LON), MEAN[s]) for s in SOURCES])
     np.testing.assert_allclose(native, m + expected["lift"] @ (1.3 - expected["mean"]), rtol=1e-8, atol=1e-10)
+
+
+def _temporal_merged() -> MergedData:
+    """The synthetic case with resolved transport, retained hourly footprints and January hourly flux."""
+    obs, fp, fluxes, bc = _surface_inputs()
+    history = pd.date_range("2020-01-01", "2020-02-01", freq="h", inclusive="left")
+    fluxes = {source: value.reindex(time=history, method="nearest") for source, value in fluxes.items()}
+    fp = fp.assign_coords(H_back=[0, 1])
+    fp["fp_time_resolved"] = xr.concat([fp.fp / 4, fp.fp / 4], dim=fp.H_back).assign_attrs(fp.fp.attrs)
+    fp["fp_residual"] = (fp.fp / 2).assign_attrs(fp.fp.attrs)
+    site = prepare_surface_site(
+        obs, fp, fluxes, species="co2", transport=dict.fromkeys(SOURCES, "time_resolved"),
+        boundary_representation="centered", boundary_data=bc, boundary_reference=400.0,
+        boundary_reference_units="ppm", boundary_mass_tolerance=1e-6, retain_temporal_footprints=True,
+    )
+    identity = {source: InputProvenance(store="hourly", uuid=source, dataversion=1) for source in SOURCES}
+    return MergedData(
+        site_data={"TOY": site}, flux_data=fluxes, boundary_data=bc,
+        site_options=SiteOptions.from_inputs(sites=["TOY"], averaging_period="3h", time_resolved=True),
+        temporal_flux_data=fluxes, provenance=MergedDataProvenance(flux=identity, temporal_flux=identity),
+    )
+
+
+def test_temporal_term_uses_each_source_kernel(tmp_path: Path, files: dict[str, Path]) -> None:
+    """The configured temporal term is the hourly covariance with each source's own kernel shape."""
+    merged = _temporal_merged()
+    config = _request(files, _native_prior(files))
+    config["data"]["acquisition"].update(surface_transport=dict.fromkeys(SOURCES, "time_resolved"), time_resolved=True)
+    spatial = handoffs.load_preparation(_prepare(tmp_path, config, merged, "spatial")).prepared
+    config["data"]["preparation"]["temporal_aggregation_stdev"] = 0.5
+    combined = handoffs.load_preparation(_prepare(tmp_path, config, merged, "combined")).prepared
+
+    latitude, longitude = xr.DataArray(LAT, dims="lat"), xr.DataArray(LON, dims="lon")
+    latitude, longitude = latitude.assign_coords(lat=latitude), longitude.assign_coords(lon=longitude)
+    classes = _classes()
+    bio = SeparableExponentialCovariance(
+        latitude, longitude, sigma=0.5, class_labels=classes,
+        latitude_correlation_length=BIO_LENGTHS[0], longitude_correlation_length=BIO_LENGTHS[1],
+    )
+    ff = ClassMixedExponentialCovariance(
+        latitude, longitude, class_labels=classes, class_kernels={1: GeodesicExponentialKernel(FF_GEODESIC_KM)},
+        sigma=0.5, latitude_correlation_length=FF_LENGTHS[0], longitude_correlation_length=FF_LENGTHS[1],
+    )
+    labels = combined.inv_inputs.indexes["nmeasure"]
+    template = xr.DataArray(
+        np.zeros((len(labels), len(labels))), dims=("observation", "observation_col"),
+        coords={
+            **xr.Coordinates.from_pandas_multiindex(labels, "observation"),
+            **xr.Coordinates.from_pandas_multiindex(labels.set_names(["site_col", "time_col"]), "observation_col"),
+        },
+    )
+    expected = temporal_aggregation_covariance(
+        template=template, site_data=merged.site_data, flux_data=merged.temporal_flux_data,
+        spatial={"ff": ff, "gpp": bio, "ter": bio}, observation_units=combined.inv_inputs.mf.attrs["units"],
+    )
+    difference = (combined.inv_inputs.aggregation_error_covariance - spatial.inv_inputs.aggregation_error_covariance)
+    assert (np.diag(difference) > 0).all()
+    np.testing.assert_allclose(difference.values, expected.values, rtol=1e-8, atol=1e-12)
+    assert combined.provenance["temporal_aggregation_error"] == "mass_conserving"
+    assert combined.provenance["native_preparation"]["temporal_flux"] == {
+        source: {"store": "hourly", "uuid": source, "dataversion": 1} for source in SOURCES
+    }
 
 
 @pytest.mark.parametrize("restriction", ["bucket", "absolute_flux_weighted_mean"])

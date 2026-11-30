@@ -735,11 +735,6 @@ class Co2NativePreparationConfig:
             result["temporal_aggregation_stdev"] = _number(
                 preparation.pop("temporal_aggregation_stdev"), f"{path}.temporal_aggregation_stdev", positive=True,
             )
-            if isinstance(prior, Co2MultiSourceNativePrior):
-                raise ValueError(
-                    f"{path}.temporal_aggregation_stdev is not yet available with per-source native priors "
-                    f"({path}.native_prior.sources); use a shared native_prior or omit the setting."
-                )
         if "aggregation_error_rank" in preparation:
             rank = preparation.pop("aggregation_error_rank")
             result["aggregation_error_rank"] = None if rank == "exact" else _positive_int(
