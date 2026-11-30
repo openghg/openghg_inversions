@@ -101,13 +101,13 @@ def prepare_co2_from_merged_data(
     """Build coherent CO2 inputs and their affine companion from acquired data.
 
     All sources share a dimensionless native scaling field. Their summed
-    response is the native sensitivity, and the first source weights basis design.
+    response is the native sensitivity and its magnitude weights basis generation.
     The same operation handles supplied and freshly acquired merged data.
 
     Args:
         merged_data: Borrowed observations, transport and native flux.
         config: Resolved choices for native scientific preparation.
-        flux_sources: Requested inventories in basis-weighting order.
+        flux_sources: Requested inventories represented in the merged response.
         resources: Basis and centering resources resolved for these choices.
         domain: Requested transport domain.
         start_date: Requested window start.
@@ -158,7 +158,6 @@ def prepare_co2_from_merged_data(
         )
     merged_data.validate_scientific_inputs(
         split_by_sectors=False, use_bc=use_bc, flux_sources=flux_sources,
-        require_footprints=basis_inputs.get("basis_path") is None and basis_inputs.get("basis_partition") is None,
     )
     # Hourly operands are selected by the final retained labels after normal filtering.
     site_data = {
@@ -173,7 +172,6 @@ def prepare_co2_from_merged_data(
     runtime_flux = resolve_runtime_flux(merged_data.flux_data, explicit_surface=True)
     basis_functions = prepare_basis(
         site_data=filtered, runtime_flux=runtime_flux,
-        weighting_flux=merged_data.flux_data[flux_sources[0]]["flux"],
         domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
         nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
         **basis_inputs,

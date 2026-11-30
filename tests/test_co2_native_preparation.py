@@ -462,6 +462,16 @@ def test_native_response_inherits_observation_units(tmp_path: Path, merged: Merg
     xr.testing.assert_identical(actual.inv_inputs.H, expected.inv_inputs.H)
 
 
+def test_co2_generates_basis_from_response_only_inputs(tmp_path: Path, merged: MergedData) -> None:
+    """Generate a shared CO2 basis from retained responses without raw footprints."""
+    from dataclasses import replace
+
+    response_only = replace(merged, site_data={"TOY": merged.site_data["TOY"].drop_vars("fp")})
+    config = request(tmp_path / "unused.nc", basis={"algorithm": "quadtree", "nbasis": 1})
+    prepared = prepare(tmp_path, config, response_only, "response-only")
+    assert prepared.inv_inputs.H.sizes["nmeasure"] > 0
+
+
 def test_native_response_is_read_once_and_masked_before_reduction(
     tmp_path: Path, merged: MergedData, partition: Path,
 ) -> None:

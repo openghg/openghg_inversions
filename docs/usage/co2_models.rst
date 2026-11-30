@@ -769,7 +769,8 @@ value you choose, such as a typical background. ``bc_reference`` stores that
 physical reference converted to the observation concentration units (see
 :doc:`surface_preparation`). These options are checked when the configuration
 is read, before any retrieval. All sources share one dimensionless native
-scaling field. The first entry in ``data.flux_sources`` weights basis design.
+scaling field. Generated bases use the mean magnitude of the total response
+across retained observations.
 The requested window and domain also belong to ``[data]``.
 
 Under ``[data.preparation]``, ``filters`` selects observations and

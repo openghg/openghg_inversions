@@ -181,8 +181,8 @@ recorded source association to select a sector:
 The model uses one two-dimensional sensitivity ``hx`` and one total flux
 concentration contribution ``mu``. Rectangular prepared ``H`` is packed only
 for model construction; the prepared inputs and retained basis remain unchanged.
-The first requested ``flux_sources`` entry supplies automatic basis weighting.
-Changing the order of ``sector_sources`` does not change that preparation choice.
+Generated bases use the sum of per-source mean response magnitudes across
+retained observations. See :ref:`generated-basis-weights` for the weighting rules.
 
 The returned value is the modern, serializable scientific result, including with
 ``output_format="none"``. ``output_format="inv_out"`` requests its file export;
