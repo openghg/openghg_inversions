@@ -11,7 +11,6 @@ from openghg_inversions.basis import (
     basis_functions_from_flat_basis,
     basis_weights_from_data,
     bucket_basis_from_weights,
-    make_basis_functions,
     prepare_basis,
     quadtree_basis_from_weights,
     region_constrained_basis_from_weights,
@@ -76,21 +75,19 @@ def test_dataset_generated_basis_matches_array_kernel(algorithm):
     assert isinstance(actual.flux.data, da.Array)
 
 
-@pytest.mark.parametrize("output_format", ["legacy", "datatree"])
-def test_dataset_saved_basis_uses_runtime_flux_and_source_order(output_format, tmp_path):
+def test_dataset_saved_basis_uses_runtime_flux_and_source_order(tmp_path):
     sites, sources = _inputs()
     classes = xr.ones_like(sources["a"].flux.isel(time=0, drop=True), dtype=int).compute()
-    generated = make_basis_functions(
-        site_data=sites, flux_data=sources, split_by_sectors=True,
-        species="ch4", domain="TEST", start_date="2020-01-01",
-        nbasis=2, basis_algorithm="region_constrained", region_classes=classes,
-        output_path=str(tmp_path), basis_output_format=output_format)
+    generated = prepare_basis(
+        site_data=sites, runtime_flux=resolve_runtime_flux(sources, split_by_sectors=True),
+        multisector=True, domain="TEST", start_date="2020-01-01",
+        nbasis=2, basis_algorithm="region_constrained", region_classes=classes)
+    path = tmp_path / "basis.nc"
+    generated.save(path)
     runtime = {"b": sources["b"] * 3, "a": sources["a"] * 5}
-    loaded = make_basis_functions(
-        site_data=sites, flux_data=runtime, split_by_sectors=True,
-        species="ch4", domain="TEST", start_date="2020-01-01",
-        nbasis=2, fp_basis_case="region_constrained_ch4", basis_directory=str(tmp_path),
-        basis_algorithm="unused_invalid_algorithm")
+    loaded = prepare_basis(
+        site_data=sites, runtime_flux=resolve_runtime_flux(runtime, split_by_sectors=True),
+        multisector=True, domain="TEST", start_date="2020-01-01", nbasis=2, basis_path=path)
     xr.testing.assert_equal(loaded.flat_basis(), generated.flat_basis())
     xr.testing.assert_equal(loaded.flux, resolve_runtime_flux(runtime, split_by_sectors=True))
     assert list(loaded.flux.source.values) == ["b", "a"]
@@ -121,13 +118,13 @@ def test_dataset_fixed_outer_matches_label_composition(empty_inner):
 def test_dataset_region_constrained_requires_classes():
     sites, sources = _inputs()
     with pytest.raises(ValueError, match="region_classes must be supplied"):
-        make_basis_functions(
-            site_data=sites, flux_data=sources, species="ch4", domain="TEST",
+        prepare_basis(
+            site_data=sites, runtime_flux=resolve_runtime_flux(sources), domain="TEST",
             start_date="2020-01-01", nbasis=2,
             basis_algorithm="region_constrained")
 
 
-@pytest.mark.parametrize("entry_point", ["make", "make_fixed", "fixed"])
+@pytest.mark.parametrize("entry_point", ["prepare", "prepare_fixed", "fixed"])
 def test_unknown_algorithm_does_not_execute_borrowed_dask_graph(entry_point):
     from dask import delayed
     from openghg_inversions.basis import fixed_outer_regions_basis_from_data
@@ -148,22 +145,21 @@ def test_unknown_algorithm_does_not_execute_borrowed_dask_graph(entry_point):
             fixed_outer_regions_basis_from_data(
                 sites, sources["a"].flux, "2020-01-01", "invalid", "TEST", outer_regions=xr.DataArray())
         else:
-            make_basis_functions(
-                site_data=sites, flux_data=sources, species="ch4", domain="TEST",
-                start_date="2020-01-01", nbasis=1,
-                basis_algorithm="invalid", fix_outer_regions=entry_point == "make_fixed")
+            fixed = entry_point == "prepare_fixed"
+            prepare_basis(
+                site_data=sites, runtime_flux=resolve_runtime_flux(sources), domain="TEST",
+                start_date="2020-01-01", nbasis=1, basis_algorithm="invalid",
+                fix_outer_regions=fixed, outer_regions=xr.DataArray() if fixed else None)
 
 
 @pytest.mark.parametrize("fixed_outer", [False, True])
-def test_generated_kernel_key_error_is_not_relabelled(monkeypatch, tmp_path, fixed_outer):
+def test_generated_kernel_key_error_is_not_relabelled(monkeypatch, fixed_outer):
     import openghg_inversions.basis._functions as functions
 
     sites, sources = _inputs()
     outer = xr.DataArray([[0, 0, 2, 2], [0, 1, 1, 2], [0, 1, 1, 2], [0, 0, 2, 2]],
                          dims=("lat", "lon"), coords={"lat": sources["a"].lat, "lon": sources["a"].lon},
                          name="region", attrs={"inner_region_label": 1})
-    outer_path = tmp_path / "outer.nc"
-    outer.to_dataset().to_netcdf(outer_path)
     expected_error = KeyError("missing kernel input")
 
     def fail_kernel(*args, **kwargs):
@@ -171,10 +167,10 @@ def test_generated_kernel_key_error_is_not_relabelled(monkeypatch, tmp_path, fix
 
     monkeypatch.setattr(functions, "quadtree_basis_from_weights", fail_kernel)
     with pytest.raises(KeyError) as error:
-        make_basis_functions(
-            site_data=sites, flux_data=sources, species="ch4", domain="TEST",
-            start_date="2020-01-01", nbasis=1,
-            basis_algorithm="quadtree", fix_outer_regions=fixed_outer, outer_regions_path=outer_path)
+        prepare_basis(
+            site_data=sites, runtime_flux=resolve_runtime_flux(sources), domain="TEST",
+            start_date="2020-01-01", nbasis=1, basis_algorithm="quadtree",
+            fix_outer_regions=fixed_outer, outer_regions=outer if fixed_outer else None)
     assert error.value is expected_error
 
 

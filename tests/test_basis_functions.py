@@ -1,5 +1,4 @@
 from collections.abc import Sequence
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -10,28 +9,27 @@ from sparse import SparseArray
 import openghg_inversions.basis as basis_package
 import openghg_inversions.basis._functions as basis_module
 from openghg_inversions.basis.algorithms import ConnectedComponentSplitStrategy
-from openghg_inversions.basis.compatibility import basis
 from openghg_inversions.basis import (
     basis_weights_from_data,
     basis_functions_from_flat_basis,
     fixed_outer_regions_basis_from_data,
-    make_basis_functions,
-    load_basis_functions,
+    prepare_basis,
 )
 from openghg_inversions.inversion_data import MergedData
 from openghg_inversions.inversion_data import SiteOptions
 from openghg_inversions.native_flux import resolve_runtime_flux
 from openghg_inversions.basis import (
     bucket_basis_from_weights,
-    load_country_region_classes,
-    load_intem_outer_regions,
     quadtree_basis_from_weights,
     region_constrained_basis_from_weights,
     region_constrained_fixed_outer_basis_from_weights,
 )
-from openghg_inversions.basis.compatibility import _save_basis, _save_basis_datatree
+from openghg_inversions.basis.support import (
+    load_basis_partition,
+    load_basis_support_map,
+    packaged_basis_support_path,
+)
 from openghg_inversions.basis.basis_functions import (
-    BASIS_ARTIFACT_PATH_ATTR,
     BASIS_ARTIFACT_SOURCE_ATTR,
     BasisFunctions,
 )
@@ -579,13 +577,13 @@ def test_quadtree_basis_function(tac_basis_data, raw_data_path):
         domain="EUROPE",
     )
 
-    basis_func_reloaded = basis(
-        domain="EUROPE", basis_case="quadtree_ch4-test_basis", basis_directory=raw_data_path / "basis"
+    basis_func_reloaded = load_basis_partition(
+        raw_data_path / "basis" / "EUROPE" / "quadtree_ch4-test_basis_EUROPE_2019.nc"
     )
 
     # TODO: create new "fixed" basis function file, since we've switched basis functions from
     # dataset to data array
-    xr.testing.assert_allclose(basis_func, basis_func_reloaded.basis)
+    xr.testing.assert_allclose(basis_func, basis_func_reloaded)
 
 
 def test_bucket_basis_function(tac_basis_data, raw_data_path):
@@ -602,16 +600,16 @@ def test_bucket_basis_function(tac_basis_data, raw_data_path):
         start_date="2019-01-01",
         domain="EUROPE",
         nbasis=98,
-        landsea_classes=load_country_region_classes("EUROPE"),
+        landsea_classes=_packaged_map("landsea", "EUROPE"),
     )
 
-    basis_func_reloaded = basis(
-        domain="EUROPE", basis_case="bucket_ch4-test_basis", basis_directory=raw_data_path / "basis"
+    basis_func_reloaded = load_basis_partition(
+        raw_data_path / "basis" / "EUROPE" / "bucket_ch4-test_basis_EUROPE_2019.nc"
     )
 
     # TODO: create new "fixed" basis function file, since we've switched basis functions from
     # dataset to data array
-    xr.testing.assert_allclose(basis_func, basis_func_reloaded.basis)
+    xr.testing.assert_allclose(basis_func, basis_func_reloaded)
 
 
 def test_fixed_outer_region_basis_function(tac_basis_data):
@@ -625,12 +623,12 @@ def test_fixed_outer_region_basis_function(tac_basis_data):
         start_date="2019-01-01",
         domain="EUROPE",
         basis_algorithm="weighted",
-        outer_regions=load_intem_outer_regions("EUROPE", None),
-        landsea_classes=load_country_region_classes("EUROPE", None),
+        outer_regions=_packaged_map("outer_regions", "EUROPE"),
+        landsea_classes=_packaged_map("landsea", "EUROPE"),
     )
 
     labels = basis_func.squeeze("time", drop=True)
-    outer_regions = load_intem_outer_regions("EUROPE")
+    outer_regions = _packaged_map("outer_regions", "EUROPE")
     _, outer_regions = xr.align(labels, outer_regions, join="override")
     inner_mask = outer_regions == outer_regions.max()
     outer_mask = ~inner_mask
@@ -640,11 +638,17 @@ def test_fixed_outer_region_basis_function(tac_basis_data):
     )
     assert labels.values[inner_mask.values].min() > labels.values[outer_mask.values].max()
 
-    landsea = load_country_region_classes("EUROPE")
+    landsea = _packaged_map("landsea", "EUROPE")
     _, landsea = xr.align(labels, landsea, join="override")
     for label in np.unique(labels.values[inner_mask.values]):
         classes = np.unique(landsea.values[inner_mask.values & (labels.values == label)])
         assert len(classes) == 1
+
+
+def _packaged_map(kind: str, domain: str) -> xr.DataArray:
+    """Load the packaged land/sea or fixed-outer map for ``domain``."""
+    variable = "country" if kind == "landsea" else "region"
+    return load_basis_support_map(packaged_basis_support_path(kind, domain), variable)
 
 
 def _tiny_region_constrained_inputs() -> tuple[dict, dict, xr.DataArray]:
@@ -763,16 +767,13 @@ def test_region_constrained_compressed_name_is_not_exported():
     assert not hasattr(basis_package, "regionconstrainedbasisfunction")
 
 
-def test_make_basis_functions_accepts_region_constrained_algorithm():
-    """make_basis_functions can build a retained basis from caller-supplied classes."""
+def test_prepare_basis_accepts_region_constrained_algorithm():
+    """prepare_basis can build a retained basis from caller-supplied classes."""
     sites, fluxes, region_classes = _tiny_region_constrained_inputs()
-    split_by_sectors = False
 
-    basis_object = make_basis_functions(
+    basis_object = prepare_basis(
         site_data=sites,
-        flux_data=fluxes,
-        split_by_sectors=split_by_sectors,
-        species="ch4",
+        runtime_flux=resolve_runtime_flux(fluxes, split_by_sectors=False),
         domain="TEST",
         start_date="2020-01-01",
         nbasis=4,
@@ -816,9 +817,7 @@ def test_fixed_outer_regions_can_use_region_constrained_algorithm(tmp_path):
         domain="TEST",
         nbasis=4,
         region_classes=region_classes,
-        outer_regions=load_intem_outer_regions(
-            "TEST", outer_regions_path=tmp_path / "outer_region_definition_TEST.nc"
-        ),
+        outer_regions=load_basis_support_map(tmp_path / "outer_region_definition_TEST.nc", "region"),
     )
 
     labels = basis_func.squeeze("time", drop=True)
@@ -834,7 +833,6 @@ def test_fixed_outer_regions_can_use_region_constrained_algorithm(tmp_path):
 def test_fixed_outer_regions_accepts_direct_outer_map_path(tmp_path):
     """A nested-domain outer map need not use the domain-derived filename."""
     sites, fluxes, region_classes = _tiny_region_constrained_inputs()
-    split_by_sectors = False
     outer_values = np.array(
         [
             [0, 0, 1, 1],
@@ -858,23 +856,21 @@ def test_fixed_outer_regions_accepts_direct_outer_map_path(tmp_path):
         domain="TEST",
         nbasis=3,
         region_classes=region_classes,
-        outer_regions=load_intem_outer_regions("TEST", outer_regions_path=outer_path),
+        outer_regions=load_basis_support_map(outer_path, "region"),
     )
 
     assert basis_func.sizes["time"] == 1
     assert bool((basis_func > 0).all())
 
-    retained = make_basis_functions(
+    retained = prepare_basis(
         site_data=sites,
-        flux_data=fluxes,
-        split_by_sectors=split_by_sectors,
-        species="ch4",
+        runtime_flux=resolve_runtime_flux(fluxes, split_by_sectors=False),
         domain="TEST",
         start_date="2020-01-01",
         nbasis=3,
         basis_algorithm="region_constrained",
         fix_outer_regions=True,
-        outer_regions_path=outer_path,
+        outer_regions=load_basis_support_map(outer_path, "region"),
         region_classes=region_classes,
     )
     assert isinstance(retained, BasisFunctions)
@@ -911,7 +907,7 @@ def test_fixed_outer_regions_rejects_misaligned_custom_map_grid(tmp_path, latitu
             domain="TEST",
             nbasis=3,
             region_classes=region_classes,
-            outer_regions=load_intem_outer_regions("TEST", outer_regions_path=outer_path),
+            outer_regions=load_basis_support_map(outer_path, "region"),
         )
 
 
@@ -959,7 +955,7 @@ def test_fixed_outer_regions_empty_inner_raises_by_default(tmp_path):
             basis_algorithm="quadtree",
             domain="TEST",
             nbasis=2,
-            outer_regions=load_intem_outer_regions("TEST", outer_regions_path=outer_path),
+            outer_regions=load_basis_support_map(outer_path, "region"),
         )
 
 
@@ -998,24 +994,22 @@ def test_fixed_outer_regions_keeps_empty_inner_region_fixed_when_allowed(tmp_pat
         domain="TEST",
         nbasis=2,
         allow_empty_inner_region=True,
-        outer_regions=load_intem_outer_regions("TEST", outer_regions_path=outer_path),
+        outer_regions=load_basis_support_map(outer_path, "region"),
     )
 
     labels = basis_func.squeeze("time", drop=True)
     inner_labels = set(np.unique(labels.values[outer_values == 2]))
     assert len(inner_labels) == 1
 
-    retained = make_basis_functions(
+    retained = prepare_basis(
         site_data=zeroed_sites,
-        flux_data=zeroed_fluxes,
-        split_by_sectors=False,
-        species="ch4",
+        runtime_flux=resolve_runtime_flux(zeroed_fluxes, split_by_sectors=False),
         domain="TEST",
         start_date="2020-01-01",
         nbasis=2,
         basis_algorithm="quadtree",
         fix_outer_regions=True,
-        outer_regions_path=outer_path,
+        outer_regions=load_basis_support_map(outer_path, "region"),
         allow_empty_inner_region=True,
     )
     assert isinstance(retained, BasisFunctions)
@@ -1059,7 +1053,7 @@ def test_fixed_outer_regions_uses_explicit_non_maximum_inner_label(monkeypatch, 
         start_date="2020-01-01",
         basis_algorithm="quadtree",
         domain="TEST",
-        outer_regions=load_intem_outer_regions("TEST", outer_regions_path=outer_path),
+        outer_regions=load_basis_support_map(outer_path, "region"),
     )
 
     assert seen["weights"].shape == (2, 2)
@@ -1073,10 +1067,7 @@ def test_fixed_outer_regions_uses_explicit_non_maximum_inner_label(monkeypatch, 
 
 def test_packaged_euhrob_map_marks_the_6km_inner_rectangle():
     """The bundled EUHROB map distinguishes its non-maximum inner label from all outer labels."""
-    regions = load_intem_outer_regions(
-        "EUROPE",
-        outer_regions_path="intem_region_definition_EUHROB.nc",
-    )
+    regions = _packaged_map("outer_regions", "EUHROB")
 
     assert regions.attrs["inner_region_label"] == 6
     assert regions.attrs["inner_domain"] == "EUROPE-6km"
@@ -1160,8 +1151,8 @@ def test_fixed_outer_weighted_basis_crops_landsea_mask_to_inner_region(monkeypat
         start_date="2020-01-01",
         basis_algorithm="weighted",
         domain="TEST",
-        outer_regions=load_intem_outer_regions("TEST", outer_regions_path=outer_path),
-        landsea_classes=load_country_region_classes("TEST", str(tmp_path)),
+        outer_regions=load_basis_support_map(outer_path, "region"),
+        landsea_classes=load_basis_support_map(tmp_path / "country-land-sea_TEST.nc", "country"),
     )
 
     np.testing.assert_array_equal(seen["landsea"], landsea_values[1:3, 1:3])
@@ -1468,7 +1459,7 @@ def test_fixed_outer_loaders_use_separate_custom_paths(tmp_path):
         name="country",
     ).to_dataset().to_netcdf(country_directory / "country-land-sea_TEST.nc")
 
-    loaded_outer_regions = load_intem_outer_regions("TEST", outer_regions_path=outer_regions_path)
+    loaded_outer_regions = load_basis_support_map(outer_regions_path, "region")
     xr.testing.assert_equal(loaded_outer_regions, expected_outer_regions)
 
     labels = region_constrained_fixed_outer_basis_from_weights(
@@ -1476,7 +1467,7 @@ def test_fixed_outer_loaders_use_separate_custom_paths(tmp_path):
         "2020-01-01",
         "TEST",
         nbasis=2,
-        region_classes=load_country_region_classes("TEST", country_directory),
+        region_classes=load_basis_support_map(country_directory / "country-land-sea_TEST.nc", "country"),
         outer_regions=loaded_outer_regions,
         allocation="area",
     ).squeeze("time", drop=True)
@@ -1485,7 +1476,7 @@ def test_fixed_outer_loaders_use_separate_custom_paths(tmp_path):
     assert len(np.unique(labels.values[outer_values == 0])) == 1
 
 
-def test_load_country_region_classes_preserves_multiclass_integer_map(tmp_path):
+def test_landsea_support_map_preserves_multiclass_integer_map(tmp_path):
     """Caller-supplied country maps retain every distinct integer class."""
     coords = {"lat": [50.0, 51.0, 52.0], "lon": [-2.0, -1.0, 0.0]}
     class_values = np.array(
@@ -1499,7 +1490,7 @@ def test_load_country_region_classes_preserves_multiclass_integer_map(tmp_path):
         name="country",
     ).to_dataset().to_netcdf(tmp_path / "country-land-sea_TEST.nc")
 
-    region_classes = load_country_region_classes("TEST", tmp_path)
+    region_classes = load_basis_support_map(tmp_path / "country-land-sea_TEST.nc", "country")
 
     assert region_classes.dtype == np.int16
     assert set(np.unique(region_classes)) == {10, 20, 30, 99}
@@ -1524,8 +1515,8 @@ def test_load_country_region_classes_preserves_multiclass_integer_map(tmp_path):
 @pytest.mark.parametrize("domain", ["EUROPE", "EASTASIA", "SAUSSIE", "WESTUSA"])
 def test_packaged_fixed_outer_and_landsea_fields_compose_on_weights_grid(domain):
     """Packaged outer and land/sea fields retain coordinates and compose for each supported domain."""
-    outer_regions = load_intem_outer_regions(domain)
-    landsea_classes = load_country_region_classes(domain)
+    outer_regions = _packaged_map("outer_regions", domain)
+    landsea_classes = _packaged_map("landsea", domain)
     weights = xr.ones_like(landsea_classes, dtype=float)
 
     basis_func = region_constrained_fixed_outer_basis_from_weights(
@@ -2360,174 +2351,6 @@ def test_flux_from_inputs_rejects_source_only_extra_dimension():
         )
 
 
-def test_save_basis_datatree_roundtrip(tmp_path):
-    """Saving DataTree basis output is readable via BasisFunctions.from_datatree."""
-    basis_flat = make_basis_flat_from_blocks([[1, 1], [2, 2]]).expand_dims(time=[np.datetime64("2019-01-01")])
-    flux = xr.ones_like(basis_flat.isel(time=0, drop=True), dtype=float).rename("flux")
-    bf = BasisFunctions.from_flat_basis(
-        basis_flat=basis_flat,
-        flux=flux,
-        operator_kwargs={"state_dim": "region"},
-    )
-
-    _save_basis_datatree(
-        basis_functions=bf,
-        basis=basis_flat,
-        basis_algorithm="weighted",
-        output_dir=str(tmp_path),
-        domain="EUROPE",
-        species="ch4",
-    )
-
-    saved = list((tmp_path / "EUROPE").glob("*_basis_datatree.nc"))
-    assert len(saved) == 1
-
-    bf2 = BasisFunctions.load(saved[0])
-
-    xr.testing.assert_identical(bf.operator.basis_matrix, bf2.operator.basis_matrix)
-    xr.testing.assert_identical(bf.flux, bf2.flux)
-
-
-def test_save_basis_legacy_and_datatree_filenames(tmp_path):
-    """Legacy and DataTree writers both produce expected output files."""
-    basis_flat = make_basis_flat_from_blocks([[1, 1], [2, 2]]).expand_dims(time=[np.datetime64("2019-01-01")])
-    flux = xr.ones_like(basis_flat.isel(time=0, drop=True), dtype=float).rename("flux")
-    bf = BasisFunctions.from_flat_basis(
-        basis_flat=basis_flat,
-        flux=flux,
-        operator_kwargs={"state_dim": "region"},
-    )
-
-    _save_basis(
-        basis=basis_flat,
-        basis_algorithm="weighted",
-        output_dir=str(tmp_path),
-        domain="EUROPE",
-        species="ch4",
-        output_name="legacy-check",
-    )
-    _save_basis_datatree(
-        basis_functions=bf,
-        basis=basis_flat,
-        basis_algorithm="weighted",
-        output_dir=str(tmp_path),
-        domain="EUROPE",
-        species="ch4",
-        output_name="datatree-check",
-    )
-
-    files = [p.name for p in (tmp_path / "EUROPE").iterdir()]
-    assert any("legacy-check" in name and name.endswith(".nc") for name in files)
-    assert any("datatree-check" in name and name.endswith("_basis_datatree.nc") for name in files)
-
-
-def test_load_basis_functions_prefers_datatree_schema(tmp_path):
-    """DataTree basis artifacts should reload operators but use current-run flux."""
-    basis_flat = make_basis_flat_from_blocks([[1, 1], [2, 2]]).expand_dims(time=[np.datetime64("2019-01-01")])
-    serialized_flux = xr.ones_like(basis_flat.isel(time=0, drop=True), dtype=float).rename("flux")
-    current_flux = (2.0 * xr.ones_like(basis_flat.isel(time=0, drop=True), dtype=float)).rename("flux")
-    bf = BasisFunctions.from_flat_basis(
-        basis_flat=basis_flat,
-        flux=serialized_flux,
-        operator_kwargs={"state_dim": "region"},
-    )
-
-    fluxes = {"emissions": current_flux.to_dataset(name="flux")}
-    split_by_sectors = False
-
-    saved_path = _save_basis_datatree(
-        basis_functions=bf,
-        basis=basis_flat,
-        basis_algorithm="weighted",
-        output_dir=str(tmp_path),
-        domain="EUROPE",
-        species="ch4",
-        output_name="loader",
-    )
-
-    loaded = load_basis_functions(
-        flux_data=fluxes,
-        split_by_sectors=split_by_sectors,
-        domain="EUROPE",
-        basis_case="weighted_ch4-loader",
-        basis_directory=tmp_path,
-    )
-
-    assert loaded.basis_artifact_source == "datatree"
-    assert loaded.basis_artifact_path == str(saved_path)
-    assert isinstance(loaded, BasisFunctions)
-    xr.testing.assert_identical(loaded.flat_basis(), bf.operator.basis_flat.rename("basis"))
-    xr.testing.assert_identical(loaded.operator.basis_matrix, bf.operator.basis_matrix)
-    xr.testing.assert_allclose(loaded.flux, current_flux)
-    assert _flux_nonfinite_metadata(loaded.flux).policy == NONFINITE_POLICY_ZERO_FILL
-
-
-def test_load_basis_functions_reports_multiple_datatree_matches(tmp_path):
-    """Ambiguous DataTree artifacts should list paths and resolution steps."""
-    basis_flat = make_basis_flat_from_blocks([[1, 1], [2, 2]]).expand_dims(time=[np.datetime64("2019-01-01")])
-    flux = xr.ones_like(basis_flat.isel(time=0, drop=True), dtype=float).rename("flux")
-    bf = BasisFunctions.from_flat_basis(
-        basis_flat=basis_flat,
-        flux=flux,
-        operator_kwargs={"state_dim": "region"},
-    )
-
-    fluxes = {"emissions": flux.to_dataset(name="flux")}
-    split_by_sectors = False
-
-    basis_dir = tmp_path / "EUROPE"
-    basis_dir.mkdir()
-    for month in ["2019-01", "2019-02"]:
-        bf.save(basis_dir / f"weighted_ch4-loader_EUROPE_{month}_basis_datatree.nc")
-
-    with pytest.raises(ValueError, match="Use a more specific basis_case"):
-        load_basis_functions(
-            flux_data=fluxes,
-            split_by_sectors=split_by_sectors,
-            domain="EUROPE",
-            basis_case="weighted_ch4-loader",
-            basis_directory=tmp_path,
-        )
-
-
-def test_load_basis_functions_falls_back_to_legacy_flat(tmp_path):
-    """Legacy flat basis artifacts should still load and build retained BasisFunctions."""
-    basis_flat = make_basis_flat_from_blocks([[1, 1], [2, 2]]).expand_dims(time=[np.datetime64("2019-01-01")])
-    flux = xr.ones_like(basis_flat.isel(time=0, drop=True), dtype=float).rename("flux")
-
-    fluxes = {"emissions": flux.to_dataset(name="flux")}
-    split_by_sectors = False
-
-    saved_path = _save_basis(
-        basis=basis_flat,
-        basis_algorithm="weighted",
-        output_dir=str(tmp_path),
-        domain="EUROPE",
-        species="ch4",
-        output_name="loader",
-    )
-
-    loaded = load_basis_functions(
-        flux_data=fluxes,
-        split_by_sectors=split_by_sectors,
-        domain="EUROPE",
-        basis_case="weighted_ch4-loader",
-        basis_directory=tmp_path,
-    )
-
-    expected = BasisFunctions.from_flat_basis(
-        basis_flat=loaded.flat_basis(),
-        flux=flux,
-        operator_kwargs={"state_dim": "region"},
-    )
-    assert loaded.basis_artifact_source == "legacy_flat"
-    assert loaded.basis_artifact_path == str(saved_path)
-    assert isinstance(loaded, BasisFunctions)
-    xr.testing.assert_identical(loaded.operator.basis_matrix, expected.operator.basis_matrix)
-    xr.testing.assert_allclose(loaded.flux, flux)
-    assert _flux_nonfinite_metadata(loaded.flux).policy == NONFINITE_POLICY_ZERO_FILL
-
-
 def test_basis_artifact_metadata_properties_accept_plain_keys():
     """Basis artifact metadata properties accept pre-namespaced metadata keys."""
     basis_flat = make_basis_flat_from_blocks([[1]])
@@ -2541,34 +2364,3 @@ def test_basis_artifact_metadata_properties_accept_plain_keys():
 
     assert basis_functions.basis_artifact_source == "datatree"
     assert basis_functions.basis_artifact_path == "/tmp/plain-basis.nc"
-
-
-def test_make_basis_functions_records_saved_generated_basis_path(tmp_path):
-    """Generated basis saves record the written artifact path on the retained object."""
-    basis_flat = make_basis_flat_from_blocks([[1, 1], [2, 2]]).expand_dims(time=[np.datetime64("2019-01-01")])
-    flux = xr.ones_like(basis_flat.isel(time=0, drop=True), dtype=float).rename("flux")
-    flux = flux.expand_dims(time=[np.datetime64("2019-01-01")])
-    sites = {"TEST": xr.ones_like(flux).rename("fp_x_flux").to_dataset()}
-    fluxes = {"emissions": flux.to_dataset(name="flux")}
-    split_by_sectors = False
-
-    basis_object = make_basis_functions(
-        site_data=sites,
-        flux_data=fluxes,
-        split_by_sectors=split_by_sectors,
-        species="ch4",
-        domain="EUROPE",
-        start_date="2019-01-01",
-        nbasis=2,
-        basis_algorithm="region_constrained",
-        region_classes=basis_flat.isel(time=0, drop=True),
-        outputname="path-check",
-        output_path=str(tmp_path),
-        basis_output_format="datatree",
-    )
-
-    assert basis_object.basis_artifact_source == "generated"
-    assert basis_object.basis_artifact_path is not None
-    assert basis_object.basis_artifact_path.endswith("_basis_datatree.nc")
-    assert Path(basis_object.basis_artifact_path).exists()
-    assert basis_object.metadata[BASIS_ARTIFACT_PATH_ATTR] == basis_object.basis_artifact_path
