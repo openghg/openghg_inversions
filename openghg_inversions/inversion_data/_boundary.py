@@ -3,7 +3,6 @@
 from collections.abc import Mapping
 from typing import Literal, cast, get_args
 
-import dask.array as da
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -63,7 +62,10 @@ def _age_hours(fp: xr.Dataset, direction: str) -> xr.DataArray:
         weights = fp[f"particle_locations_{direction}"]
         if not bool((weights != 0).any().compute()):
             return xr.zeros_like(weights, dtype=float)
-        raise ValueError(f"{name} must be present with duration units convertible to hours.") from exc
+        raise ValueError(
+            f"{name} must be present with duration units convertible to hours; "
+            "set units='hours' on ages stored as plain OpenGHG hours."
+        ) from exc
 
 
 def _boundary_intervals(bc: xr.Dataset, period: str) -> tuple[np.ndarray, np.ndarray]:
@@ -135,6 +137,11 @@ def _lagged_rows(
     return cast(np.ndarray, interval_indices)
 
 
+def _take_rows(window: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """Select each cell's BC row from a window whose last axis holds the rows."""
+    return np.take_along_axis(window, rows[..., None], axis=-1)[..., 0]
+
+
 def _mask_inactive(values: np.ndarray, weights: np.ndarray) -> np.ndarray:
     """Zero inactive cells so placeholders cannot carry NaNs into products."""
     return np.where(weights > 0, values, 0)
@@ -156,11 +163,6 @@ def _mean_age_concentration(
         _lagged_rows, age, weight, weight.time,
         kwargs={"starts": starts, "ends": ends}, dask="parallelized", output_dtypes=[np.int64],
     )
-    spatial_dims = [d for d in weight.dims if d != "time"]
-    spatial_shape = tuple(weight.sizes[d] for d in spatial_dims)
-    cell_count = int(np.prod(spatial_shape))
-    cell_indices = xr.DataArray(np.arange(cell_count).reshape(spatial_shape), dims=spatial_dims)
-
     # Bound the BC rows read before pairing source chunks with lazy index chunks.
     limits = xr.Dataset({
         "first": interval_indices.where(weight > 0, len(starts)).min(),
@@ -170,16 +172,14 @@ def _mean_age_concentration(
     if first > last:
         return xr.zeros_like(weight, dtype=concentration.dtype).assign_attrs(concentration.attrs)
     # Reset inactive placeholders to this window so they cannot pull in older history.
-    interval_indices = interval_indices.where(weight > 0, first) - first
-    # Flatten (interval, cell) as interval * cell_count + cell, preserving cell identity.
-    flat = (interval_indices * cell_count + cell_indices).transpose("time", *spatial_dims)
-    source = concentration.isel(time=slice(first, last + 1)).transpose("time", *spatial_dims)
-    if source.chunks is not None or flat.chunks is not None:
-        values = da.take(da.asarray(source.data).ravel(), da.asarray(flat.data).ravel())
-    else:
-        values = np.take(source.values.ravel(), flat.values.ravel())
-    selected = xr.DataArray(
-        values.reshape(flat.shape), dims=flat.dims, coords=weight.coords, attrs=concentration.attrs,
+    rows = interval_indices.where(weight > 0, first) - first
+    window = concentration.isel(time=slice(first, last + 1)).rename(time="bc_row")
+    if window.chunks is not None:
+        # The gathered BC rows are a core dimension, so the bounded window is one chunk.
+        window = window.chunk({"bc_row": -1})
+    selected = xr.apply_ufunc(
+        _take_rows, window, rows, input_core_dims=[["bc_row"], []],
+        dask="parallelized", output_dtypes=[concentration.dtype], keep_attrs=True,
     ).transpose(*weight.dims)
     return xr.apply_ufunc(
         _mask_inactive, selected, weight, dask="parallelized", keep_attrs=True,
@@ -188,6 +188,56 @@ def _mean_age_concentration(
 
 
 # --------------------------- end of vendored block ---------------------------
+
+
+def _check_time_axes(bc: xr.Dataset, fp: xr.Dataset) -> None:
+    """Require nonempty, unique, increasing indexed datetime axes on BC and transport."""
+    for dataset in (bc, fp):
+        if "time" not in dataset.indexes:
+            raise ValueError("Boundary and footprint time must be indexed coordinates.")
+        index = dataset.indexes["time"]
+        if (
+            not isinstance(index, pd.DatetimeIndex)
+            or not len(index)
+            or not index.is_unique
+            or not index.is_monotonic_increasing
+            or index.hasnans
+        ):
+            raise ValueError("Boundary and footprint time must be nonempty, unique and increasing.")
+    if "time_period" not in bc.attrs:
+        raise ValueError("BC time_period must declare forward-fill coverage.")
+
+
+def _aligned_curtain(bc: xr.Dataset, fp: xr.Dataset, direction: str) -> tuple[xr.DataArray, xr.DataArray]:
+    """Return one curtain's concentration, in weight order, and its weights.
+
+    Spatial indexes must match exactly with matching coordinate units; BC time
+    is left for the caller's timing method. Concentrations need explicit units.
+
+    Raises:
+        ValueError: If dimensions, indexed coordinates or units do not match.
+    """
+    from openghg.util._units import cf_ureg
+
+    weight = fp[f"particle_locations_{direction}"]
+    concentration = bc[f"vmr_{direction}"]
+    # Exact alignment cannot check dimensions lacking indexed coordinates.
+    for dim in weight.dims:
+        if dim not in weight.indexes or dim not in concentration.indexes:
+            raise ValueError(f"Boundary curtain coordinate {dim!r} must be indexed.")
+        bc_unit, fp_unit = concentration[dim].attrs.get("units"), weight[dim].attrs.get("units")
+        if dim != "time" and bc_unit and fp_unit and cf_ureg.Unit(bc_unit) != cf_ureg.Unit(fp_unit):
+            raise ValueError(f"Boundary curtain coordinate units for {dim!r} must match exactly.")
+    try:
+        if set(concentration.dims) != set(weight.dims):
+            raise ValueError("dimension mismatch")
+        concentration = concentration.transpose(*weight.dims)
+        xr.align(concentration, weight, join="exact", copy=False, exclude=["time"])
+    except ValueError as exc:
+        raise ValueError("Boundary curtain dimensions and indexed coordinates must match exactly.") from exc
+    if not concentration.attrs.get("units"):
+        raise ValueError("Boundary concentrations must have explicit units.")
+    return concentration, weight
 
 
 def mean_age_history_start(fp: xr.Dataset) -> pd.Timestamp:
@@ -205,17 +255,26 @@ def mean_age_history_start(fp: xr.Dataset) -> pd.Timestamp:
         every curtain has zero weight.
 
     Raises:
-        ValueError: If ages are missing, unitless or invalid at positive weights.
+        ValueError: If ages are missing, unitless, or not finite, nonnegative
+            and within the datetime range at positive weights.
     """
     release = fp.indexes["time"]
     earliest = release.min()
     for direction in "nesw":
         weight = fp[f"particle_locations_{direction}"]
-        age = _age_hours(fp, direction).transpose(*weight.dims)
+        age = _age_hours(fp, direction).transpose(*weight.dims).astype("float64")
+        active = weight > 0
+        limit = np.iinfo(np.int64).max / _NANOSECONDS_PER_HOUR
+        invalid = (active & (~np.isfinite(age) | (age < 0) | (age >= limit))).any()
         # Releases without active cells lag by zero, i.e. need support at release.
-        maximum = age.where(weight > 0).max([d for d in weight.dims if d != "time"]).fillna(0)
-        lag = fp.time - (maximum.astype("float64") * _NANOSECONDS_PER_HOUR).astype("timedelta64[ns]")
-        earliest = min(earliest, pd.Timestamp(lag.min().compute().values))
+        maximum = age.where(active).max([d for d in weight.dims if d != "time"]).fillna(0)
+        lag = fp.time - np.rint(maximum * _NANOSECONDS_PER_HOUR).astype("timedelta64[ns]")
+        checked = xr.Dataset({"invalid": invalid, "earliest": lag.min()}).compute()
+        if bool(checked["invalid"]):
+            raise ValueError(
+                "Positive-weight particle ages must be finite, nonnegative and within the datetime range."
+            )
+        earliest = min(earliest, pd.Timestamp(checked["earliest"].item(), unit="ns"))
     return earliest
 
 
@@ -230,16 +289,14 @@ def mean_age_boundary_sensitivities(bc: xr.Dataset, fp: xr.Dataset) -> xr.Datase
         Absolute directional contributions in mol/mol.
 
     Raises:
-        ValueError: If curtain grids differ or active cells lack valid ages or coverage.
+        ValueError: If time axes, curtain grids or units are invalid, or active
+            cells lack valid ages or coverage.
     """
-    if "time_period" not in bc.attrs:
-        raise ValueError("BC time_period must declare forward-fill coverage.")
+    _check_time_axes(bc, fp)
     starts, ends = _boundary_intervals(bc, bc.attrs["time_period"])
     operands = {}
     for direction in "nesw":
-        weight = fp[f"particle_locations_{direction}"]
-        concentration = bc[f"vmr_{direction}"].transpose(*weight.dims)
-        xr.align(concentration, weight, join="exact", copy=False, exclude=["time"])
+        concentration, weight = _aligned_curtain(bc, fp, direction)
         lagged = _mean_age_concentration(
             concentration, weight, _age_hours(fp, direction), starts=starts, ends=ends,
         )
@@ -294,8 +351,8 @@ def baseline_reference_sensitivities(
         reference_units: Concentration units of the reference.
         mass_tolerance: Explicit absolute tolerance for raw mass versus unity;
             must be finite and satisfy ``0 <= mass_tolerance < 1``.
-        bc_time_method: ``"release_time"`` (default) or ``"mean_age"``. Mean
-            age requires ``mean_age_particles_n/e/s/w`` with duration units.
+        bc_time_method: ``"release_time"`` (default) or ``"mean_age"``, already
+            validated by the public surface entry points. Mean age requires ``mean_age_particles_n/e/s/w`` with duration units.
 
     Returns:
         Dataset with ``bc_anomaly_n/e/s/w``, dimensionless ``bc_mass_n/e/s/w``
@@ -305,8 +362,6 @@ def baseline_reference_sensitivities(
         ValueError: For invalid data, units, coordinates,
             coverage, reference or mass tolerance.
     """
-    import pandas as pd
-
     from openghg.util import relative_time_offset
     from openghg.util._units import cf_ureg
 
@@ -314,23 +369,7 @@ def baseline_reference_sensitivities(
         raise ValueError("Boundary reference must be finite.")
     if not np.isfinite(mass_tolerance) or not 0 <= mass_tolerance < 1:
         raise ValueError("mass_tolerance must be finite and satisfy 0 <= tolerance < 1.")
-    if bc_time_method not in BOUNDARY_TIME_METHODS:
-        raise ValueError(f"bc_time_method must be one of {BOUNDARY_TIME_METHODS!r}.")
-
-    for dataset in (bc, fp):
-        if "time" not in dataset.indexes:
-            raise ValueError("Boundary and footprint time must be indexed coordinates.")
-        index = dataset.indexes["time"]
-        if (
-            not isinstance(index, pd.DatetimeIndex)
-            or not len(index)
-            or not index.is_unique
-            or not index.is_monotonic_increasing
-            or index.hasnans
-        ):
-            raise ValueError("Boundary and footprint time must be nonempty, unique and increasing.")
-    if "time_period" not in bc.attrs:
-        raise ValueError("BC time_period must declare forward-fill coverage.")
+    _check_time_axes(bc, fp)
     period = relative_time_offset(period=bc.attrs["time_period"])
     bc_time = bc.indexes["time"]
     fp_time = fp.indexes["time"]
@@ -381,23 +420,7 @@ def baseline_reference_sensitivities(
     weights = {}
     concentrations = {}
     for direction in "nesw":
-        weight = fp[f"particle_locations_{direction}"]
-        concentration = bc[f"vmr_{direction}"]
-        # Exact alignment cannot check dimensions lacking indexed coordinates.
-        # Spatial coordinates come from the BC field in either timing method.
-        for dim in weight.dims:
-            if dim not in weight.indexes or dim not in concentration.indexes:
-                raise ValueError(f"Boundary curtain coordinate {dim!r} must be indexed.")
-            bc_unit, fp_unit = concentration[dim].attrs.get("units"), weight[dim].attrs.get("units")
-            if dim != "time" and bc_unit and fp_unit and cf_ureg.Unit(bc_unit) != cf_ureg.Unit(fp_unit):
-                raise ValueError(f"Boundary curtain coordinate units for {dim!r} must match exactly.")
-        try:
-            if set(concentration.dims) != set(weight.dims):
-                raise ValueError("dimension mismatch")
-            concentration = concentration.transpose(*weight.dims)
-            xr.align(concentration, weight, join="exact", copy=False, exclude=["time"])
-        except ValueError as exc:
-            raise ValueError("Boundary curtain dimensions and indexed coordinates must match exactly.") from exc
+        concentration, weight = _aligned_curtain(bc, fp, direction)
         if bc_time_method == "mean_age":
             selected = _mean_age_concentration(
                 concentration, weight, _age_hours(fp, direction), starts=starts, ends=ends,
@@ -405,10 +428,7 @@ def baseline_reference_sensitivities(
         else:
             selected = concentration.reindex(time=fp.time, method="ffill", copy=False)
         selected, weight = xr.align(selected, weight, join="exact", copy=False)
-        concentration_units = concentration.attrs.get("units")
-        if not concentration_units:
-            raise ValueError("Boundary concentrations must have explicit units.")
-        scale = conversion(concentration_units, units)
+        scale = conversion(concentration.attrs["units"], units)
         weight_units = weight.attrs.get("units")
         if not weight_units or conversion(weight_units, "1") != 1:
             raise ValueError("Boundary weights must have unscaled dimensionless units.")

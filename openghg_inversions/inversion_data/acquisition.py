@@ -513,6 +513,8 @@ def _acquire_scenario_data(
     retained = site_options.select_indices(site_indices_to_keep)
     for site, selector in zip(retained.sites, retained.time_resolved, strict=True):
         merged_sites[site].attrs["openghg_inversions_time_resolved"] = str(selector).lower()
+        if use_bc:
+            merged_sites[site].attrs["bc_time_method"] = "release_time"
 
     _warn_calibration_scales(merged_sites, retained)
 
@@ -540,6 +542,7 @@ def _acquire_scenario_data(
             use_bc=use_bc,
             bc_input=bc_input,
             flux_non_finite_check=flux_non_finite_check,
+            bc_time_method="release_time" if use_bc else None,
         ),
     )
 

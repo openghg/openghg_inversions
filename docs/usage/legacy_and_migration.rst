@@ -734,6 +734,12 @@ with HBMCMC. No modern six-tuple replacement or historical-cache converter is
 promised. Use the matching older software for those artifacts.
 Do not relabel an old filtered cache as freshly acquired data.
 
+Configured CO₂ preparation with boundaries requires each merged site dataset to
+record its boundary timing in the ``bc_time_method`` attribute. Acquisition and
+``prepare_surface_site`` record it; merged data produced by earlier versions
+lack it and fail with a request to acquire or prepare them again. No default
+timing is assumed for them.
+
 Removed interfaces
 ------------------
 

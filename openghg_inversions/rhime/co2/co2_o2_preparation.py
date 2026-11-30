@@ -906,9 +906,9 @@ def prepare_co2_o2_inputs(
 ) -> Co2O2PreparedInputs:
     """Validate coherent-reduction channel products and form one joint likelihood.
 
-    Boundary inputs must use one timing method, declared via their
-    ``bc_time_method`` attributes and retained in preparation provenance.
-    Inputs without a timing attribute are treated as release-time operands.
+    Declared boundary timings (``bc_time_method`` attributes on boundary
+    inputs, or in ``provenance``) must agree and are retained in preparation
+    provenance. Inputs without the attribute make no timing claim.
 
     The concrete recipe treats the O2 sensitivity as already containing fixed,
     signed O2-per-CO2 ratios for shared states. Supply their labelled values
@@ -1012,16 +1012,18 @@ def prepare_co2_o2_inputs(
         prepared_provenance[O2_OBSERVABLE_PROVENANCE_KEY] = {"kind": MOLE_FRACTION}
 
     boundary_sensitivity = dict(boundary_sensitivity or {})
+    # Assembled H_bc arrays often drop dataset attributes, so only declared timings are compared.
     boundary_timing = {
-        values.attrs.get("bc_time_method", "release_time")
+        values.attrs["bc_time_method"]
         for values in (*boundary_sensitivity.values(), *(boundary_operands or {}).values())
+        if "bc_time_method" in values.attrs
     }
+    if "bc_time_method" in prepared_provenance:
+        boundary_timing.add(prepared_provenance["bc_time_method"])
     if len(boundary_timing) > 1:
-        raise ValueError("Linked channels require one boundary timing (bc_time_method).")
+        raise ValueError(f"Linked channels require one boundary timing (bc_time_method); got {sorted(boundary_timing)}.")
     if boundary_timing:
-        bc_time_method = next(iter(boundary_timing))
-        if prepared_provenance.setdefault("bc_time_method", bc_time_method) != bc_time_method:
-            raise ValueError("Linked boundary operands and provenance disagree on bc_time_method.")
+        prepared_provenance["bc_time_method"] = next(iter(boundary_timing))
     raw_operands = _raw_centered_channels(boundary_operands or {}, bc_centering_weights or {})
     _validate_centered_channels(raw_operands, boundary_sensitivity, co2_observations, o2_observations, co2_units, o2_units)
     if set(boundary_sensitivity) - {"co2", "o2"}:

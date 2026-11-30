@@ -214,11 +214,12 @@ curtains must cover all positive-weight lagged times. Fresh acquisition
 extends boundary retrieval to cover the earliest such time. The
 ``ModelScenario`` route supports release-time timing only.
 
-Linked CO₂/O₂ preparation requires the same declared timing on both
-channels' boundary inputs. Preserve the ``bc_time_method`` attribute when
-assembling channel sensitivities or operands from surface products.
-Legacy boundary operands without the attribute are treated as release-time
-operands.
+Linked CO₂/O₂ preparation requires every declared boundary timing to agree,
+whether declared by a ``bc_time_method`` attribute on a channel's boundary
+inputs or in the supplied provenance, and records it. Preserve the attribute
+when assembling channel sensitivities or operands from surface products;
+inputs without it make no timing claim. Configured CO₂ preparation requires
+merged site data to record ``bc_time_method``; prepare older merged data again.
 
 For legacy footprints that lack height units, surface preparation assumes
 metres when the indexed height levels match a metre-labelled curtain grid

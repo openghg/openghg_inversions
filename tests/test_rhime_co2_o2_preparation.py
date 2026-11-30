@@ -639,10 +639,15 @@ def test_linked_boundaries_share_and_record_one_bc_time_method():
     inputs = _durable_inputs(ratio_available=True)
     boundaries = inputs["boundary_sensitivity"]
     boundaries["co2"] = boundaries["co2"].assign_attrs(bc_time_method="mean_age")
+    # Assembled H_bc arrays may drop the attribute; undeclared inputs make no claim.
+    assert prepare_co2_o2_inputs(**inputs).provenance["bc_time_method"] == "mean_age"
+    boundaries["o2"] = boundaries["o2"].assign_attrs(bc_time_method="release_time")
     with pytest.raises(ValueError, match="one boundary timing"):
         prepare_co2_o2_inputs(**inputs)
     boundaries["o2"] = boundaries["o2"].assign_attrs(bc_time_method="mean_age")
-    assert prepare_co2_o2_inputs(**inputs).provenance["bc_time_method"] == "mean_age"
+    inputs["provenance"] = {**(inputs.get("provenance") or {}), "bc_time_method": "release_time"}
+    with pytest.raises(ValueError, match="one boundary timing"):
+        prepare_co2_o2_inputs(**inputs)
 
 
 @pytest.mark.parametrize("suffix", [".nc", ".zarr"])

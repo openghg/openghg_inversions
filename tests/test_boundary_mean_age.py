@@ -199,10 +199,21 @@ def test_invalid_ages_are_rejected(change, match):
         calculate(bc, change(fp), "mean_age").compute()
 
 
-def test_unknown_method_is_rejected():
+def test_ordinary_lagged_baseline_validates_curtains_like_centered():
     bc, fp = lagged_inputs()
-    with pytest.raises(ValueError, match="bc_time_method"):
-        calculate(bc, fp, "exit_time")
+    with pytest.raises(ValueError, match="explicit units"):
+        mean_age_boundary_sensitivities(bc.assign(vmr_e=bc.vmr_e.drop_attrs()), fp)
+    km = bc.assign_coords(height=bc.height.assign_attrs(units="km"))
+    with pytest.raises(ValueError, match="coordinate units"):
+        mean_age_boundary_sensitivities(km, fp)
+
+
+def test_history_start_rejects_invalid_active_ages_before_retrieval():
+    _, fp = lagged_inputs()
+    ages = fp.mean_age_particles_n.copy()
+    ages[:, 1, 1] = np.nan  # active cell
+    with pytest.raises(ValueError, match="finite, nonnegative"):
+        mean_age_history_start(fp.assign(mean_age_particles_n=ages))
 
 
 def test_lazy_inputs_match_eager_inputs():
