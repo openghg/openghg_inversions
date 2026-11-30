@@ -122,6 +122,7 @@ class MergedData:
             set(self.provenance.observations) - set(self.site_data)
             or set(self.provenance.footprints) - set(self.site_data)
             or set(self.provenance.flux) - set(self.flux_data)
+            or set(self.provenance.temporal_flux) - set(self.temporal_flux_data)
             or (self.provenance.boundary is not None and self.boundary_data is None)
         ):
             raise ValueError("Provenance identifies inputs absent from the merged data.")
@@ -130,6 +131,10 @@ class MergedData:
             observations={site: self.provenance.observations.get(site, InputProvenance()) for site in self.site_data},
             footprints={site: self.provenance.footprints.get(site, InputProvenance()) for site in self.site_data},
             flux={source: self.provenance.flux.get(source, InputProvenance()) for source in self.flux_data},
+            temporal_flux={
+                source: self.provenance.temporal_flux.get(source, InputProvenance())
+                for source in self.temporal_flux_data
+            },
             boundary=(
                 self.provenance.boundary if self.provenance.boundary is not None else InputProvenance()
             ) if self.boundary_data is not None else None,
@@ -852,7 +857,8 @@ def acquire_surface_data(
             temporal_flux = get_flux_data(
                 sources=extra_sources, species=species, domain=domain,
                 start_date=str(month_start), end_date=str(query_end), store=flux_store,
-                flux_non_finite_check=flux_non_finite_check, allow_older_flux=False,
+                flux_non_finite_check=flux_non_finite_check,
+                allow_older_flux=False, include_previous_interval=True,
             )
     flux_provenance = {source: selected_provenance(value, flux_store) for source, value in retrieved_flux.items()}
     flux_dict = {
@@ -919,6 +925,7 @@ def acquire_surface_data(
         provenance=MergedDataProvenance.from_retrieval(
             observations=observation_provenance, footprints=footprint_provenance,
             flux=flux_provenance, boundary=boundary_provenance,
+            temporal_flux={source: selected_provenance(value, flux_store) for source, value in temporal_flux.items()},
         ),
         acquisition=AcquisitionFacts(
             species=species, domain=domain, start_date=start_date, end_date=end_date,

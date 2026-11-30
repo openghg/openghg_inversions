@@ -12,7 +12,7 @@ import xarray as xr
 
 from examples.surface_centered_pilot import acquire_supplied, surface_inputs
 from openghg_inversions.cli import main
-from openghg_inversions.inversion_data import MergedData, SiteOptions, prepare_surface_site
+from openghg_inversions.inversion_data import InputProvenance, MergedData, MergedDataProvenance, SiteOptions, prepare_surface_site
 from openghg_inversions.models.boundary import AdditiveChoice, MultiplicativeChoice, boundary_preparation
 from openghg_inversions.rhime.co2 import Co2PreparedInputs, handoffs
 from openghg_inversions.rhime.co2.co2_affine_output import load_and_bind_affine_flux_map
@@ -305,6 +305,11 @@ def test_native_preparation_persists_temporal_aggregation(tmp_path, partition):
     merged = MergedData(
         site_data={"TOY": site}, flux_data=fluxes, boundary_data=bc,
         site_options=SiteOptions.from_inputs(sites=["TOY"], averaging_period="3h", time_resolved=True),
+        temporal_flux_data={"biosphere": fluxes["biosphere"]},
+        provenance=MergedDataProvenance(
+            flux={"biosphere": InputProvenance(store="mean", uuid="ordinary", dataversion=1)},
+            temporal_flux={"biosphere": InputProvenance(store="hourly", uuid="full-month", dataversion=2)},
+        ),
     )
     config = request(partition)
     config["data"]["acquisition"].update(surface_transport=transport, time_resolved=True)
@@ -314,6 +319,9 @@ def test_native_preparation_persists_temporal_aggregation(tmp_path, partition):
     difference = combined.inv_inputs.aggregation_error_covariance - original.inv_inputs.aggregation_error_covariance
     assert (np.diag(difference) > 0).all()
     assert combined.provenance["temporal_aggregation_error"] == "mass_conserving"
+    assert combined.provenance["native_preparation"]["temporal_flux"] == {
+        "biosphere": {"store": "hourly", "uuid": "full-month", "dataversion": 2},
+    }
     for name in ("mf", "H", "alpha_prior_mean", "alpha_prior_covariance"):
         xr.testing.assert_identical(original.inv_inputs[name], combined.inv_inputs[name])
 

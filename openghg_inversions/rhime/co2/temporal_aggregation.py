@@ -5,10 +5,10 @@ from collections.abc import Mapping
 import numpy as np
 import pandas as pd
 import xarray as xr
-from openghg.util._units import cf_ureg
 from numba import njit
+from openghg.util import cf_ureg
 
-from openghg_inversions._timing import timed
+from openghg_inversions._timing import log_timing, timed, timer_seconds, timer_start
 from openghg_inversions.array_ops import to_dense
 from openghg_inversions.native_covariance import SeparableExponentialCovariance
 
@@ -30,9 +30,8 @@ def _monthly_rms(flux: xr.DataArray, start: pd.Timestamp, end: pd.Timestamp) -> 
 def _read_footprint_block(field: xr.DataArray, releases: np.ndarray) -> tuple[int, np.ndarray]:
     """Read a contiguous time/lat/lon/lag block including the release halo."""
     first = int(releases[0])
-    with timed("co2.temporal.footprint_read"):
-        block = field.isel(time=slice(first, int(releases[-1]) + 1))
-        values = np.asarray(to_dense(block.transpose("time", "lat", "lon", "temporal_lag")))
+    block = field.isel(time=slice(first, int(releases[-1]) + 1))
+    values = np.asarray(to_dense(block.transpose("time", "lat", "lon", "temporal_lag")))
     return first, values
 
 
@@ -41,16 +40,18 @@ def _add_gram(
     rows: np.ndarray,
     response: np.ndarray,
     spatial: SeparableExponentialCovariance,
+    scale: np.ndarray,
     weight: float = 1.0,
 ) -> None:
-    """Accumulate H S H.T using bounded spatial covariance applications."""
+    """Accumulate the spatial Gram with source scales applied in blocks."""
     lat, lon = spatial.latitude, spatial.longitude
     flat = response.reshape(len(rows), -1)
     for start in range(0, len(rows), 32):
         block = slice(start, start + 32)
-        rhs = xr.DataArray(response[block], dims=("row", "lat", "lon"), coords={"lat": lat, "lon": lon})
-        applied = spatial.apply(rhs).values.reshape(len(rows[block]), -1)
-        target[np.ix_(rows, rows[block])] += weight * (flat @ applied.T)
+        rhs = xr.DataArray(response[block] * scale, dims=("row", "lat", "lon"), coords={"lat": lat, "lon": lon})
+        applied = spatial.apply(rhs).values
+        applied *= scale
+        target[np.ix_(rows, rows[block])] += weight * (flat @ applied.reshape(len(rows[block]), -1).T)
 
 
 def _unblocked_spatial_correlations(
@@ -97,8 +98,6 @@ def _hourly_gram(
     correlations: tuple[np.ndarray, np.ndarray],
 ) -> np.ndarray:
     """Form H S H.T via the separable square root of the occupied grid."""
-    if not np.isfinite(response).all():
-        raise ValueError("Temporal footprint response must be finite.")
     y, x = np.nonzero(np.any(response, axis=0))
     if not y.size:
         return np.zeros((len(response), len(response)))
@@ -150,8 +149,8 @@ def temporal_aggregation_covariance(
         Dense observation covariance with the template's labels and units.
 
     Raises:
-        ValueError: If the selected site footprints or hourly flux do not cover
-            the observations, source months or native grid.
+        ValueError: If the selected site footprints or hourly flux are nonfinite
+            or do not cover the observations, source months or native grid.
     """
     index = template.get_index(template.dims[0])
     if not isinstance(index, pd.MultiIndex) or set(index.names) != {"site", "time"}:
@@ -163,7 +162,7 @@ def temporal_aggregation_covariance(
     native_shape = (spatial.latitude.size, spatial.longitude.size)
     correlations = _unblocked_spatial_correlations(spatial)
 
-    footprints = {}
+    footprints = []
     for site in sites.unique():
         dataset = site_data[site]
         if "fp_temporal_aggregation" not in dataset:
@@ -173,36 +172,46 @@ def temporal_aggregation_covariance(
         xr.align(field, spatial.latitude, spatial.longitude, join="exact", copy=False)
         hours = times[rows].to_numpy(dtype="datetime64[h]")[:, None]
         emission = hours - field.temporal_lag.values.astype("timedelta64[h]")
-        footprints[site] = (rows, field, emission)
+        footprints.append((rows, field, emission, dataset.temporal_source_footprint.to_series().to_dict()))
+
+    # Sources with the same footprint at every site can share the release blocks.
+    source_groups: dict[tuple[int | None, ...], list[str]] = {}
+    sources = sorted({source for _, _, _, positions in footprints for source in positions})
+    for source in sources:
+        signature = tuple(positions.get(source) for _, _, _, positions in footprints)
+        source_groups.setdefault(signature, []).append(source)
 
     output = np.zeros(template.shape)
-    sources = sorted({source for _, field, _ in footprints.values() for source in field.temporal_source.values})
-    for source in sources:
-        flux = flux_data[source].flux
-        xr.align(flux, spatial.latitude, spatial.longitude, join="exact", copy=False)
+    for signature, group in source_groups.items():
         site_fields = []
-        for rows, field, hours in footprints.values():
-            if source in field.temporal_source.values:
-                count = int(field.temporal_lag_count.sel(temporal_source=source))
-                site_fields.append((
-                    rows,
-                    field.sel(temporal_source=source, drop=True).isel(temporal_lag=slice(count)),
-                    hours[:, :count],
-                ))
+        for (rows, field, hours, _), position in zip(footprints, signature, strict=True):
+            if position is not None:
+                field = field.isel(temporal_footprint=position)
+                count = int(field.temporal_lag_count)
+                site_fields.append((rows, field.isel(temporal_lag=slice(count)), hours[:, :count]))
+        source_flux = {}
+        for source in group:
+            flux = flux_data[source].flux
+            xr.align(flux, spatial.latitude, spatial.longitude, join="exact", copy=False)
+            units = cf_ureg.Quantity(1, flux.attrs["units"]) * cf_ureg.Quantity(1, "s m2 / mol")
+            source_flux[source] = (flux, units.to(observation_units).magnitude)
+
         months = np.unique(np.concatenate([hours.ravel().astype("datetime64[M]") for _, _, hours in site_fields]))
-        units = cf_ureg.Quantity(1, flux.attrs["units"]) * cf_ureg.Quantity(1, "s m2 / mol")
-        conversion = units.to(observation_units).magnitude
         for month in months:
             start = pd.Timestamp(month)
             end = start + pd.offsets.MonthBegin()
-            with timed("co2.temporal.monthly_flux_rms", source=source, month=str(month)):
-                monthly_scale = conversion * _monthly_rms(flux, start, end)
+            monthly_scales = {}
+            for source, (flux, conversion) in source_flux.items():
+                with timed("co2.temporal.monthly_flux_rms", source=source, month=str(month)):
+                    monthly_scales[source] = conversion * _monthly_rms(flux, start, end)
+
             selected = [
                 (rows, field, hours, hours.astype("datetime64[M]") == month)
                 for rows, field, hours in site_fields
             ]
             month_rows = np.sort(np.concatenate([rows[mask.any(axis=1)] for rows, _, _, mask in selected]))
             monthly_response = np.zeros((len(month_rows), *native_shape))
+            read_seconds = hourly_seconds = 0.0
             for day in pd.date_range(start, end, freq="D", inclusive="left"):
                 day_start = day.to_datetime64().astype("datetime64[h]")
                 day_end = day_start + np.timedelta64(24, "h")
@@ -211,26 +220,39 @@ def temporal_aggregation_covariance(
                     releases, lags = np.nonzero(mask & (hours >= day_start) & (hours < day_end))
                     if not len(releases):
                         continue
+                    read_start = timer_start()
                     first, values = _read_footprint_block(field, releases)
+                    read_seconds += timer_seconds(read_start)
                     products.append((rows[releases], hours[releases, lags], releases - first, lags, values))
-                with timed("co2.temporal.hourly_covariance"):
-                    for hour in np.arange(day_start, day_end, dtype="datetime64[h]"):
-                        row_parts, response_parts = [], []
-                        for rows, stamp, releases, lags, values in products:
-                            matched = stamp == hour
-                            if matched.any():
-                                row_parts.append(rows[matched])
-                                response_parts.append(values[releases[matched], :, :, lags[matched]])
-                        if not row_parts:
-                            continue
-                        hourly_rows = np.concatenate(row_parts)
-                        response = np.concatenate(response_parts) * monthly_scale
-                        np.nan_to_num(response, copy=False, nan=0, posinf=np.inf, neginf=-np.inf)
+
+                hourly_start = timer_start()
+                for hour in np.arange(day_start, day_end, dtype="datetime64[h]"):
+                    row_parts, response_parts = [], []
+                    for rows, stamp, releases, lags, values in products:
+                        matched = stamp == hour
+                        if matched.any():
+                            row_parts.append(rows[matched])
+                            response_parts.append(values[releases[matched], :, :, lags[matched]])
+                    if not row_parts:
+                        continue
+                    hourly_rows = np.concatenate(row_parts)
+                    response = np.concatenate(response_parts)
+                    if not np.isfinite(response).all():
+                        raise ValueError("Temporal footprint response must be finite.")
+                    for scale in monthly_scales.values():
                         if correlations is None:
-                            _add_gram(output, hourly_rows, response, spatial)
+                            _add_gram(output, hourly_rows, response, spatial, scale)
                         else:
-                            output[np.ix_(hourly_rows, hourly_rows)] += _hourly_gram(response, spatial, correlations)
-                        monthly_response[np.searchsorted(month_rows, hourly_rows)] += response
-            with timed("co2.temporal.monthly_covariance", source=source, month=str(month)):
-                _add_gram(output, month_rows, monthly_response, spatial, weight=-1 / ((end - start) / pd.Timedelta("1h")))
+                            output[np.ix_(hourly_rows, hourly_rows)] += _hourly_gram(
+                                response * scale, spatial, correlations,
+                            )
+                    monthly_response[np.searchsorted(month_rows, hourly_rows)] += response
+                hourly_seconds += timer_seconds(hourly_start)
+
+            log_timing("co2.temporal.footprint_read", read_seconds, sources=group, month=str(month))
+            log_timing("co2.temporal.hourly_covariance", hourly_seconds, sources=group, month=str(month))
+            weight = -1 / ((end - start) / pd.Timedelta("1h"))
+            for source, scale in monthly_scales.items():
+                with timed("co2.temporal.monthly_covariance", source=source, month=str(month)):
+                    _add_gram(output, month_rows, monthly_response, spatial, scale, weight)
     return template.copy(data=(output + output.T) * 0.5)

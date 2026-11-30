@@ -141,7 +141,7 @@ def prepare_co2_from_merged_data(
     )
     # Hourly operands are selected by the final retained labels after normal filtering.
     site_data = {
-        site: dataset.drop_vars(("fp_temporal_aggregation", "temporal_source", "temporal_lag", "temporal_lag_count"), errors="ignore")
+        site: dataset.drop_dims(("temporal_footprint", "temporal_source", "temporal_lag"), errors="ignore")
         for site, dataset in merged_data.site_data.items()
     }
     if use_bc:
@@ -201,6 +201,7 @@ def prepare_co2_from_merged_data(
         native_sensitivity=native_sensitivity, observation_dim="observation",
     )
     temporal = None
+    temporal_provenance = {}
     if config.temporal_aggregation_stdev is not None:
         temporal = temporal_aggregation_covariance(
             template=reduction.unresolved_observation_covariance,
@@ -214,6 +215,15 @@ def prepare_co2_from_merged_data(
             ),
             observation_units=inputs.mf.attrs["units"],
         )
+        flux_identities = {**merged_data.provenance.flux, **merged_data.provenance.temporal_flux}
+        temporal_sources = {
+            str(source) for site in site_options.sites
+            for source in merged_data.site_data[site].indexes["temporal_source"]
+        }
+        temporal_provenance = {
+            "temporal_aggregation_stdev": config.temporal_aggregation_stdev,
+            "temporal_flux": {source: asdict(flux_identities[source]) for source in sorted(temporal_sources)},
+        }
     canonical = replace(canonical, inv_inputs=inputs.drop_dims(("lat", "lon")))
     prepared = prepare_co2_inputs(
         canonical, reduction, aggregation_error_rank=config.aggregation_error_rank,
@@ -226,8 +236,7 @@ def prepare_co2_from_merged_data(
                 "native_prior": asdict(prior),
                 "flux_sources": list(flux_sources),
                 "basis_algorithm": basis.basis_algorithm,
-                **({"temporal_aggregation_stdev": config.temporal_aggregation_stdev}
-                   if config.temporal_aggregation_stdev is not None else {}),
+                **temporal_provenance,
             },
         },
     )

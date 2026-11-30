@@ -187,9 +187,15 @@ earlier request without applying source padding again.
 The ordinary native flux support is retained for forward modelling, basis
 fitting and reporting. With ``retain_temporal_footprints=True``, the site
 dataset also carries ``fp_temporal_aggregation`` in ``s m2 / mol`` with
-dimensions ``(temporal_source, time, lat, lon, temporal_lag)``.
-The ``temporal_lag_count`` coordinate records each source's valid length on
-the lag axis, in hours from zero. Explicit surface native
+dimensions ``(temporal_footprint, time, lat, lon, temporal_lag)``.
+Sources using the same hourly footprints share a slice at the position
+specified by ``temporal_source_footprint``. The ``temporal_lag_count``
+coordinate records each footprint's valid length on the lag axis, in hours
+from zero. Preparation requires finite footprint values within those lags.
+Additional full-month flux retrievals have their own selected identities in
+``merged.provenance.temporal_flux``. Saved CO₂ preparation records the flux
+identities used by the temporal term under
+``provenance["native_preparation"]["temporal_flux"]``. Explicit surface native
 prior-flux reporting sorts source labels and converts to the first sorted
 source's flux units. Default acquisition retains source insertion order.
 Older-inventory relabelling and climatological year reuse are disabled.

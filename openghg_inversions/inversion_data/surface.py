@@ -316,8 +316,9 @@ def prepare_surface_site(
         retain_temporal_footprints: Retain the first 24 resolved hours for
             temporal aggregation error. Requires native footprint releases to
             coincide with the aligned observations. The output adds
-            ``fp_temporal_aggregation(temporal_source, time, lat, lon, temporal_lag)``
-            in ``s m2 / mol``, with a ``temporal_lag_count`` coordinate per source.
+            ``fp_temporal_aggregation(temporal_footprint, time, lat, lon, temporal_lag)``
+            in ``s m2 / mol``, with a ``temporal_lag_count`` per footprint
+            and ``temporal_source_footprint`` mapping sources to footprint positions.
 
     Returns:
         Dataset with aligned ``mf``, available errors/filter fields,
@@ -501,7 +502,9 @@ def _surface_site_responses(
 
     # Each source product is formed on native releases, then averaged to the bins.
     responses = []
-    temporal_footprints = {}
+    temporal_footprints: list[xr.DataArray] = []
+    footprint_positions: dict[int, int] = {}
+    temporal_sources: dict[str, int] = {}
     for source in sorted(flux_views):
         aligned_fp = native_footprints[source]
         flux = flux_views[source]
@@ -518,7 +521,7 @@ def _surface_site_responses(
             else:
                 resolved_fp = aligned_fp[["fp_time_resolved", "fp_residual"]]
             response = resolved(resolved_fp, flux)
-            if retain_temporal_footprints:
+            if retain_temporal_footprints and id(aligned_fp) not in footprint_positions:
                 if not aligned_fp.indexes["time"].equals(obs_times):
                     raise ValueError("Temporal aggregation error requires one native footprint per observation bin.")
                 # Legacy transport puts the integrated tail in the last age slot.
@@ -530,7 +533,10 @@ def _surface_site_responses(
                 same_grid = all(hourly.indexes[dim].equals(site.indexes[dim]) for dim in ("lat", "lon"))
                 if not same_grid:
                     raise ValueError("Temporal aggregation error requires a common native grid.")
-                temporal_footprints[source] = hourly.rename(H_back="temporal_lag")
+                footprint_positions[id(aligned_fp)] = len(temporal_footprints)
+                temporal_footprints.append(_convert(hourly.rename(H_back="temporal_lag"), "s m2 / mol"))
+            if retain_temporal_footprints:
+                temporal_sources[source] = footprint_positions[id(aligned_fp)]
         response = observation_means(_convert(response, units).rename("response").to_dataset()).response
         if set(response.dims) != {"lat", "lon", "time"} or not response.indexes["time"].equals(obs_times):
             raise ValueError(
@@ -547,15 +553,15 @@ def _surface_site_responses(
     if retain_temporal_footprints:
         if not temporal_footprints:
             raise ValueError("Temporal aggregation error requires time-resolved surface transport.")
-        first = next(iter(temporal_footprints.values()))
-        # Standardize units before combining different source footprint products.
-        footprints = [_convert(fp, "s m2 / mol") for fp in temporal_footprints.values()]
         site["fp_temporal_aggregation"] = xr.concat(
-            footprints, dim=xr.IndexVariable("temporal_source", list(temporal_footprints)),
-            join="outer", fill_value=0.0,
-        ).transpose("temporal_source", "time", "lat", "lon", "temporal_lag").assign_coords(
-            temporal_lag_count=("temporal_source", [fp.sizes["temporal_lag"] for fp in footprints]),
-        ).assign_attrs({**first.attrs, "units": "s m2 / mol"})
+            temporal_footprints, dim="temporal_footprint", join="outer", fill_value=0.0,
+        ).transpose("temporal_footprint", "time", "lat", "lon", "temporal_lag").assign_coords(
+            temporal_lag_count=("temporal_footprint", [fp.sizes["temporal_lag"] for fp in temporal_footprints]),
+        )
+        site = site.assign_coords(
+            temporal_source=list(temporal_sources),
+            temporal_source_footprint=("temporal_source", list(temporal_sources.values())),
+        )
     site["fp_x_flux_sectoral"] = sectoral
     site["fp_x_flux"] = sectoral.sum("source", skipna=False, keep_attrs=True)
     site["mf_mod_sectoral"] = sectoral.sum(["lat", "lon"], skipna=False, keep_attrs=True)

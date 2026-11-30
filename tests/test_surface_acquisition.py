@@ -453,11 +453,14 @@ def test_resolved_acquisition_requests_history_and_complete_months(
     fp = fp.drop_dims("H_back").assign(fp_time_resolved=resolved).assign_coords(time=fp.time + shift)
     ordinary_start = obs.indexes["time"][0] - pd.Timedelta(hours=lag_count)
     requests = []
+    retrieved = []
 
     def get_flux(**kwargs):
         requests.append(kwargs)
         span = flux.sel(time=slice(pd.Timestamp(kwargs["start_date"]), None))
-        return {"a": SimpleNamespace(data=span, metadata={})}
+        retrieved.append(span)
+        identity = {"uuid": f"retrieval-{len(requests)}", "dataversion": len(requests)}
+        return {source: SimpleNamespace(data=span, metadata=identity) for source in kwargs["sources"]}
 
     monkeypatch.setattr(acquisition, "get_flux_data", get_flux)
     monkeypatch.setattr(acquisition, "get_obs_data", lambda **kw: SimpleNamespace(data=obs, metadata={}))
@@ -468,21 +471,31 @@ def test_resolved_acquisition_requests_history_and_complete_months(
         domain="EUROPE",
         start_date="2020-01-01",
         end_date="2020-01-02",
-        flux_sources=["a"],
+        flux_sources=["a", "b"],
         use_bc=False,
-        surface_transport={"a": "time_resolved"},
+        surface_transport={"a": "time_resolved", "b": "time_resolved"},
         retain_temporal_footprints=retain_temporal,
     )
+    assert all(request["include_previous_interval"] for request in requests)
     assert requests[0]["allow_older_flux"] is False
     assert pd.Timestamp(requests[0]["start_date"]) == ordinary_start
+    assert result.flux_data["a"] is retrieved[0]
+    assert result.provenance.flux["a"].uuid == "retrieval-1"
     assert result.flux_data["a"].indexes["time"][0] == ordinary_start
     assert len(requests) == (2 if extra else 1)
     if extra:
         assert pd.Timestamp(requests[1]["start_date"]) == pd.Timestamp("2019-12-01")
+        assert result.temporal_flux_data["a"] is retrieved[1]
+        assert result.provenance.temporal_flux["a"].uuid == "retrieval-2"
+        assert result.provenance.temporal_flux["a"].dataversion == 2
         assert result.temporal_flux_data["a"].indexes["time"][0] == pd.Timestamp("2019-12-01")
     else:
         assert not result.temporal_flux_data
-    assert ("fp_temporal_aggregation" in result.site_data["MHD"]) == retain_temporal
+    site = result.site_data["MHD"]
+    assert ("fp_temporal_aggregation" in site) == retain_temporal
+    if retain_temporal:
+        assert site.fp_temporal_aggregation.sizes["temporal_footprint"] == 1
+        assert site.temporal_source_footprint.values.tolist() == [0, 0]
     assert pd.Timestamp(requests[0]["end_date"]) - pd.Timedelta(seconds=2) + pd.Timedelta("1ns") == pd.Timestamp("2020-02-01")
 
 
