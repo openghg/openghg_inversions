@@ -12,6 +12,7 @@ import xarray as xr
 from openghg.util import timestamp_now  # pyright: ignore[reportPrivateImportUsage]
 
 from openghg_inversions import utils
+from openghg_inversions._inventory_cadence import period_is_missing
 from openghg_inversions.array_ops import align_sparse_lat_lon
 from openghg_inversions.config.version import code_version
 from openghg_inversions.flux_sanitization import copy_flux_nonfinite_attrs
@@ -1811,7 +1812,7 @@ def infer_flux_frequency(flux: xr.DataArray) -> str:
         normalized_period = utils._normalize_flux_period(time_period)
         if normalized_period is not None:
             return normalized_period
-        if not utils._flux_period_is_missing(time_period):
+        if not period_is_missing(time_period):
             raise ValueError(
                 f"Flux period {time_period!r} from flux.attrs['time_period'] is not a recognized "
                 "calendar period or a positive fixed duration."

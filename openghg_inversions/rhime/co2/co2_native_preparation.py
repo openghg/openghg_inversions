@@ -28,7 +28,8 @@ from openghg_inversions.basis.covariance_products import (
 from openghg_inversions.basis.operators import MultiSourceBucketBasisOperator
 from openghg_inversions.coherent_reduction import reduce_native_gaussian
 from openghg_inversions.inversion_data import PreparedInputs
-from openghg_inversions.inversion_data._surface_support import _flux_interval_offset, _time_index
+from openghg_inversions._inventory_cadence import declared_period, resolve_cadence
+from openghg_inversions.inversion_data._surface_support import _time_index
 from openghg_inversions.native_b_calibration import calibrate_native_b_amplitudes
 from openghg_inversions.source_covariance import IndependentSourceCovariance, SourceSpatialCovariance
 from openghg_inversions.native_covariance import (
@@ -292,7 +293,7 @@ def _inventory_overlap_seconds(
 ) -> np.ndarray:
     """Clip each source's inventory interval to the request and the next inventory label."""
     interval_end = times[1:].append(pd.DatetimeIndex([end]))
-    offset = _flux_interval_offset(times, period, name=f"Prior flux for source {source!r}")
+    offset = resolve_cadence(times, period, name=f"Prior flux for source {source!r}")
     if offset is not None:
         nominal_end = pd.DatetimeIndex([time + offset for time in times])
         interval_end = interval_end.where(interval_end <= nominal_end, nominal_end)
@@ -326,7 +327,9 @@ def _source_flux(
         periods = flux_time_periods or {}
         default_period = flux.attrs.get("time_period")
         seconds = np.stack([
-            _inventory_overlap_seconds(times, start, end, periods.get(source, default_period), source=source)
+            _inventory_overlap_seconds(
+                times, start, end, declared_period(periods.get(source), default_period), source=source,
+            )
             for source in sources
         ])
         missing = [source for source, durations in zip(sources, seconds, strict=True) if not durations.any()]

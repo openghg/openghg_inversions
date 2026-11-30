@@ -9,6 +9,7 @@ from typing import Any, cast
 import numpy as np
 import xarray as xr
 
+from openghg_inversions._inventory_cadence import declared_period
 from openghg_inversions.basis import prepare_basis
 from openghg_inversions.basis._helpers import bc_sensitivity
 from openghg_inversions.basis.affine_flux_map_io import AffineFluxMapArtifact
@@ -209,7 +210,7 @@ def prepare_co2_from_merged_data(
         operator = cast(MultiSourceBucketBasisOperator, basis_functions.operator)
         sensitivity = _native_source_sensitivity(filtered, canonical, operator.source_labels)
         flux_time_periods = {
-            source: dataset.flux.attrs.get("time_period", dataset.attrs.get("time_period"))
+            source: declared_period(dataset.flux.attrs.get("time_period"), dataset.attrs.get("time_period"))
             for source, dataset in merged_data.flux_data.items()
         }
         return prepare_multisource_native_co2_inputs(

@@ -46,3 +46,13 @@ def test_explicit_resolved_rejects_provider_monthly_fallback(cadence):
     flux = xr.Dataset({"flux": ("time", np.ones(len(times)))}, coords={"time": times})
     with pytest.raises(ValueError, match="provider would substitute monthly flux"):
         validate_flux_coverage(flux, fp, source="a", mode="time_resolved")
+
+
+def test_missing_variable_period_defers_to_dataset_period():
+    fp = xr.Dataset(coords={"time": pd.date_range("2020-03-01", periods=2, freq="h")})
+    flux = xr.Dataset(
+        {"flux": ("time", [1.0], {"time_period": np.nan})},
+        coords={"time": pd.DatetimeIndex(["2020-03-01"])},
+        attrs={"time_period": "monthly"},
+    )
+    validate_flux_coverage(flux, fp, source="a", mode="integrated")
