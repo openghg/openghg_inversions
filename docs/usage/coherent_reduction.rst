@@ -293,7 +293,7 @@ output. A
 full-width factor of the exact :math:`A` gives the exact update with sampled
 OU amplitudes.
 
-When retained states are marginalised into :math:`A`,
+When the likelihood includes covariance from marginalised retained states,
 :func:`openghg_inversions.coherent_reduction.marginalise_functional_states`
 moves their functional contribution into :math:`Q x_\perp`, matching a
 reduction with the kept rows of :math:`\Pi`. For CO2 country outputs, pass
@@ -360,6 +360,103 @@ reported.
 Country sector totals are summed from the same complete (country, source)
 draws. States marginalised at preparation are declared from
 ``state_information_marginalised`` when the artifact records it.
+
+Marginalising low-information states
+------------------------------------
+
+Some retained states barely affect the observations. A state with a tiny
+signal and a wide LogNormal prior can still sit far in the prior tail during
+sampling, where the signal becomes large and the sampler diverges. Such states
+can be integrated out before sampling with an information threshold on
+:class:`~openghg_inversions.models.StateActivity`.
+
+For retained prior standard deviation :math:`s_j = \sqrt{(C_\alpha)_{jj}}`
+and prior observation-error or model-mismatch variance :math:`\sigma_o^2`,
+the prior-predicted information of state :math:`j` is
+
+.. math::
+
+   I_j = \sum_o \frac{\left((H_\alpha)_{oj}\, s_j\right)^2}{\sigma_o^2}.
+
+It uses only the prior and the operator, never observed values. States with
+:math:`I_j < I_{\min}` are marginalised. Split the retained states into kept
+:math:`K` and marginalised :math:`D`, with
+:math:`G = C_{DK} C_{KK}^{-1}` and Schur complement
+:math:`S = C_{DD} - G C_{KD}`. The conditional model for Gaussian retained states is
+
+.. math::
+
+   y \mid \alpha_K \sim \mathcal N\!\left(
+      Hm + H'_K(\alpha_K - \Pi_K m),\; R + A + H_D S H_D^\mathsf{T}
+   \right),
+   \qquad
+   H'_K = H_K + H_D G.
+
+This is the coherent reduction with restriction :math:`\Pi_K`; when the
+marginalised states are prior-uncorrelated with the kept ones it equals
+reducing again with the smaller bucket basis. This preserves the prior
+predictive covariance of :math:`y`. With LogNormal or mixed retained
+marginals, the Gaussian conditional is a moment-based approximation.
+
+The prepared artifact stores the full-restriction :math:`C_\alpha`,
+:math:`H_\alpha` and :math:`A`, along with the marginalised mask.
+:func:`~openghg_inversions.coherent_reduction.marginalisation_terms` derives
+the fitted sensitivity :math:`H'` with zero marginalised columns and the
+independent factor :math:`F = H_D S^{1/2}`. The CO2 runners adjust the affine
+intercept to :math:`H m - H' \Pi m` and use
+:class:`~openghg_inversions.observation_error.ObservationCovariance` to combine
+:math:`F F^\mathsf{T}` with :math:`A` for the likelihood. With low-rank
+storage, the factor is added as exact columns at fit time. The
+full-restriction arrays preserve the prepared reduction's identity for
+country functionals.
+
+Pass the selection alongside its reduction at preparation::
+
+   from openghg_inversions.coherent_reduction import marginalise_low_information_states
+   from openghg_inversions.models import StateActivity
+   from openghg_inversions.rhime.co2 import prepare_co2_inputs
+
+   selection = marginalise_low_information_states(
+       reduction,
+       observation_variance=mismatch_variance,  # sigma_o**2 on the observation axis
+       policy=StateActivity(group_coord="source", min_information={"co2_ocean": 0.1}),
+   )
+   co2_inputs = prepare_co2_inputs(
+       canonical_inputs,
+       selection.reduction,
+       aggregation_error_rank=None,
+       information_selection=selection,
+   )
+
+A scalar ``min_information`` applies to every state. A mapping applies
+thresholds to the named groups of ``group_coord``, such as an ocean source.
+The default ``None`` keeps every state. The threshold must leave at least one
+state. The CO2-only ordinary and cached fixed-OU runners support this
+preparation option. A selection that marginalises states cannot be combined
+with outer-flux marginalisation. If using a scalar-sigma eigenbasis, build it from
+the same prepared inputs so it includes the added covariance.
+
+``selection.information``, ``selection.threshold``,
+``selection.marginalised`` and ``selection.unresolved_variance_increase``
+(the diagonal of :math:`F F^\mathsf{T}`) are returned with the
+reduction. ``selection.to_dataset()`` collects them for saving, and
+``selection.provenance`` summarizes them as JSON. With
+``information_selection``, the CO2 handoff saves them as
+``state_information``, ``state_information_threshold``,
+``state_information_marginalised`` and
+``state_information_variance_increase``. It also records the summary under
+``provenance["information_threshold"]`` and marks marginalised states
+inactive, with fixed value equal to their retained prior mean.
+
+Retained-state flux reconstructions hold marginalised states at their prior
+means and omit their conditional response and uncertainty. Complete country
+outputs (see `Staged CO2 outputs`_) integrate those states into the country
+functionals and use the combined fixed covariance in the observation solve.
+For Gaussian retained states and exact :math:`A`, the complete outputs recover
+their conditional contribution exactly.
+Calibrate :math:`I_{\min}` on synthetic observations: an information of
+``0.1`` means one prior standard deviation of the state changes the
+observations by about a third of one noise standard deviation in total.
 
 Assumptions and limitations
 ---------------------------

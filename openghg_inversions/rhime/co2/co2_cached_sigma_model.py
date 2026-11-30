@@ -537,7 +537,7 @@ def build_co2_cached_sigma_model(
         fixed_prior_contribution=fixed_prior_contribution,
         observations=observations,
         observation_error=observation_error,
-        aggregation_error=aggregation_error,
+        observation_covariance=aggregation_error,
         tau_hours=tau_hours,
         site_amplitude_prior=site_amplitude_prior,
         initial_site_amplitudes=initial_site_amplitudes,
@@ -560,7 +560,7 @@ def _build_co2_cached_sigma_model(
     fixed_prior_contribution: xr.DataArray,
     observations: xr.DataArray,
     observation_error: xr.DataArray,
-    aggregation_error: ObservationCovariance,
+    observation_covariance: ObservationCovariance,
     tau_hours: float | Mapping[str, float],
     site_amplitude_prior: PriorArgs | None = None,
     initial_site_amplitudes: float | Mapping[str, float] | None = None,
@@ -634,7 +634,7 @@ def _build_co2_cached_sigma_model(
         if outer_states is not None and outer_states.choice.mode == "marginalise"
         else None
     )
-    fixed_covariance = aggregation_error.with_added_factor(outer_flux_factor)
+    fixed_covariance = observation_covariance.with_added_factor(outer_flux_factor)
     factor, aggregation_diagonal = aggregation_error_as_low_rank(fixed_covariance)
     covariance = prepare_fixed_ou_low_rank(
         factor,

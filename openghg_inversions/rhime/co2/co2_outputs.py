@@ -32,7 +32,7 @@ from openghg_inversions.utils import write_netcdf_preserving_bounds_attrs
 
 from openghg_inversions.postprocessing.boundary_outputs import decode_saved_boundaries, reconstruct_boundary
 from .co2_affine_output import BoundCo2AffineFluxMap
-from .co2_preparation import Co2PreparedInputs, _require_equivalent_units
+from .co2_preparation import MARGINALISED_STATES, Co2PreparedInputs, _require_equivalent_units
 from .co2_unresolved import co2_unresolved_conditioning
 
 
@@ -276,7 +276,8 @@ def reconstruct_co2_concentrations(trace: xr.DataTree, prepared: Co2PreparedInpu
         prior and posterior sample counts. Marginalised outer-flux runs
         include the fitted affine intercept and keep state draws in the raw
         trace. Other runs also return the full and active state draws when
-        present. Inputs remain borrowed.
+        present. Information-threshold runs use the fitted affine intercept
+        and also retain the state draws. Inputs remain borrowed.
 
     Raises:
         ValueError: If a required role, fitted intercept, or exact label
@@ -286,11 +287,13 @@ def reconstruct_co2_concentrations(trace: xr.DataTree, prepared: Co2PreparedInpu
     observations = prepared.inv_inputs["mf"]
     fixed = prepared.inv_inputs["fixed_prior_contribution"]
     marginalised = _marginalises_outer_flux(trace)
-    if marginalised:
+    information_mask = prepared.inv_inputs.get(MARGINALISED_STATES)
+    information_marginalised = information_mask is not None and bool(information_mask.any().compute())
+    if marginalised or information_marginalised:
         name = roles.get("coherent_prior_contribution")
         constants = trace.children.get("constant_data")
         if not isinstance(name, str) or constants is None or name not in constants:
-            raise ValueError("CO2 concentration with marginalised outer flux requires the saved fitted intercept.")
+            raise ValueError("CO2 concentration with marginalised states requires the saved fitted intercept.")
         fixed, _ = xr.align(constants[name], observations, join="exact", copy=False)
 
     result = {"observed": observations, "affine": fixed}

@@ -38,7 +38,13 @@ from .co2_cached_sigma_model import (
     _build_co2_cached_sigma_model,
 )
 from .co2_model import _normalise_offset_args
-from .co2_preparation import ALPHA_PRIOR_MARGINAL, Co2PreparedInputs, retained_prior_options
+from .co2_preparation import (
+    ALPHA_PRIOR_MARGINAL,
+    MARGINALISED_STATES,
+    Co2PreparedInputs,
+    _fit_information_marginalisation,
+    retained_prior_options,
+)
 from .co2_runner import (
     _bind_co2_boundary,
     _materialize_co2_inputs,
@@ -81,6 +87,8 @@ def co2_cached_sigma_input_names(
         names.append("state_is_active")
         if "state_fixed_value" in inputs:
             names.append("state_fixed_value")
+    if MARGINALISED_STATES in inputs:
+        names.append(MARGINALISED_STATES)
     if ALPHA_PRIOR_MARGINAL in inputs:
         names.append(ALPHA_PRIOR_MARGINAL)
     missing = [name for name in names if name not in inputs]
@@ -366,10 +374,12 @@ def build_rhime_co2_cached_sigma(
     )
     site_amplitude_prior = eager_priors.get("amplitude")
     offset_prior = eager_priors.get("offset")
-    aggregation_error = resolve_aggregation_error(
-        model_inputs,
-        prepared.aggregation_error_mode,
-    )
+    model_inputs, information_factor = _fit_information_marginalisation(model_inputs)
+    if information_factor is not None and outer_flux is not None and outer_flux.mode == "marginalise":
+        raise ValueError("Information-threshold and outer-flux marginalisation cannot be combined.")
+    fixed_covariance = resolve_aggregation_error(
+        model_inputs, prepared.aggregation_error_mode,
+    ).with_added_factor(information_factor)
     prior_covariance = model_inputs["alpha_prior_covariance"]
     retained_prior = CorrelatedPrior(
         model_inputs["alpha_prior_mean"],
@@ -383,7 +393,7 @@ def build_rhime_co2_cached_sigma(
         fixed_prior_contribution=model_inputs["fixed_prior_contribution"],
         observations=model_inputs["mf"],
         observation_error=model_inputs["mf_error"],
-        aggregation_error=aggregation_error,
+        observation_covariance=fixed_covariance,
         tau_hours=tau_hours,
         site_amplitude_prior=site_amplitude_prior,
         initial_site_amplitudes=initial_site_amplitudes,

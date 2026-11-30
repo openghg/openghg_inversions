@@ -34,7 +34,9 @@ from openghg_inversions.array_ops import (
 )
 from openghg_inversions.coherent_reduction import (
     CoherentGaussianReduction,
+    InformationSelection,
     NativeFunctionalProducts,
+    marginalisation_terms,
     reduction_identity,
 )
 from openghg_inversions.correlated_state import STATE_MARGINALS, _checked_latent_correlation_floor
@@ -74,6 +76,7 @@ CO2_PREPARED_INPUTS_SCHEMA_VERSION = 4
 COUNTRY_FUNCTIONALS_NODE = "country_functionals"
 REDUCTION_IDENTITY = "reduction_identity"
 NATIVE_REDUCTION_IDENTITY = "native_reduction_identity"
+MARGINALISED_STATES = "state_information_marginalised"
 # Relative tolerances for the persisted unresolved functional covariance.
 _SYMMETRY_TOLERANCE = 1e-10
 _PSD_TOLERANCE = 1e-8
@@ -263,6 +266,10 @@ def _validate_co2_dataset(inputs: xr.Dataset) -> None:
     if mean.dims != (state_dim,):
         raise ValueError("CO2 alpha_prior_mean must use the H retained-state dimension.")
     _require_same_axis(mean, state_dim, state_index, name="CO2 alpha_prior_mean")
+    if MARGINALISED_STATES in inputs:
+        mask = inputs[MARGINALISED_STATES]
+        if mask.dims != (state_dim,) or mask.dtype != np.dtype(bool):
+            raise ValueError(f"CO2 {MARGINALISED_STATES} must be boolean on the H retained-state dimension.")
     if ALPHA_PRIOR_MARGINAL in inputs:
         marginal = inputs[ALPHA_PRIOR_MARGINAL]
         if marginal.dims != (state_dim,):
@@ -371,7 +378,8 @@ class Co2PreparedInputs:
     Invariant: ``alpha_prior_covariance`` and ``H`` are the full-restriction
     ``C_alpha`` and ``H_alpha`` of the coherent reduction. Marginalising
     country functional products relies on that; an artifact that stores
-    kept-state versions must use other variable names.
+    kept-state versions must use other variable names. Fit and replay derive
+    the information-marginalisation terms from the full arrays and saved mask.
     """
 
     rhime_inputs: PreparedInputs
@@ -892,6 +900,83 @@ def requested_co2_facts(
     return facts
 
 
+def _fit_information_marginalisation(inputs: xr.Dataset) -> tuple[xr.Dataset, xr.DataArray | None]:
+    """Derive the fitted sensitivity and intercept and return the independent covariance factor.
+
+    Args:
+        inputs: CO2 inputs carrying the full-restriction arrays and optional
+            prepared information mask.
+
+    Returns:
+        A shallow dataset view with fitted sensitivity and intercept, and the
+        factor of the extra observation covariance. With no selected states,
+        return the original dataset and no factor.
+    """
+    mask = inputs.get(MARGINALISED_STATES)
+    if mask is None:
+        return inputs, None
+    (mask,) = materialize_together(mask, purpose="CO2 information-threshold mask")
+    if not bool(mask.any()):
+        return inputs, None
+    state_dim = str(inputs["alpha_prior_mean"].dims[0])
+    operator, covariance, prior_mean, intercept = materialize_together(
+        inputs["H"].transpose("nmeasure", state_dim),
+        inputs["alpha_prior_covariance"],
+        inputs["alpha_prior_mean"],
+        inputs["fixed_prior_contribution"],
+        purpose="CO2 information marginalisation",
+    )
+    terms = marginalisation_terms(
+        retained_covariance=covariance,
+        effective_observation_operator=operator,
+        marginalised=mask,
+    )
+    fitted_operator = terms.effective_observation_operator
+    fitted_intercept = intercept + xr.dot(operator - fitted_operator, prior_mean, dim=state_dim)
+    return inputs.assign(
+        H=fitted_operator.transpose(*inputs["H"].dims).variable,
+        fixed_prior_contribution=fitted_intercept.assign_attrs(intercept.attrs).variable,
+    ), terms.unresolved_factor
+
+
+def _record_information_selection(
+    mapped: xr.Dataset,
+    selection: InformationSelection,
+    *,
+    state_dim: str,
+    reduced_state_dim: str,
+    observation_dim: str,
+) -> None:
+    """Save threshold diagnostics and deactivate marginalised states in place.
+
+    ``mapped`` is the dataset under construction by :func:`prepare_co2_inputs`.
+    """
+    diagnostics = {
+        "state_information": selection.information,
+        "state_information_threshold": selection.threshold,
+        MARGINALISED_STATES: selection.marginalised,
+    }
+    for name, array in diagnostics.items():
+        mapped[name] = _borrow_without_axis_coordinates(
+            _renamed(array, {reduced_state_dim: state_dim}, name=name), state_dim
+        )
+    increase = selection.unresolved_variance_increase
+    mapped["state_information_variance_increase"] = _borrow_without_axis_coordinates(
+        _renamed(increase, {observation_dim: "nmeasure"}, name="state_information_variance_increase"),
+        "nmeasure",
+    )
+    marginalised = mapped[MARGINALISED_STATES]
+    if not bool(marginalised.any()):
+        return
+    active = mapped["state_is_active"] if "state_is_active" in mapped else xr.ones_like(marginalised)
+    fixed = mapped["state_fixed_value"] if "state_fixed_value" in mapped else xr.full_like(
+        mapped["alpha_prior_mean"], 1.0, dtype=float
+    )
+    mapped["state_is_active"] = (active.astype(bool) & ~marginalised).variable
+    mapped["state_fixed_value"] = xr.where(
+        marginalised, mapped["alpha_prior_mean"], fixed
+    ).assign_attrs(units="1").variable
+
 _PREPARATION_AGGREGATION_KEYS = ("aggregation_error", "aggregation_error_rank_selection", "temporal_aggregation_error")
 
 
@@ -949,6 +1034,7 @@ def prepare_co2_inputs(
     reference_covariance: xr.DataArray | None = None,
     bc_centering_weights: xr.DataArray | None = None,
     provenance: Mapping[str, Any] | None = None,
+    information_selection: InformationSelection | None = None,
     prior_marginal: xr.DataArray | None = None,
     latent_correlation_floor: float | None = None,
     temporal_aggregation_covariance: xr.DataArray | None = None,
@@ -1019,6 +1105,18 @@ def prepare_co2_inputs(
         provenance: Optional JSON-serializable project or preparation
             provenance. The reduction strategy and LRPD diagnostics are added
             by this boundary.
+        information_selection: Optional result of
+            :func:`~openghg_inversions.coherent_reduction.marginalise_low_information_states`
+            whose ``reduction`` is ``reduction``, the full-restriction
+            reduction. The artifact keeps storing that reduction's ``H``,
+            ``C_alpha`` and ``A``. The per-state information, thresholds,
+            marginalised mask and added observation variance are saved as
+            ``state_information``, ``state_information_threshold``,
+            ``state_information_marginalised`` and
+            ``state_information_variance_increase``, and summarized under
+            ``provenance["information_threshold"]``. Marginalised states are
+            made inactive with fixed value equal to their retained prior mean.
+            The likelihood combines their separate covariance term with ``A``.
         prior_marginal: Optional marginal family name per retained state, on
             the reduction's retained-state labels. It is stored as
             ``alpha_prior_marginal`` and selects each state's marginal in the
@@ -1055,6 +1153,8 @@ def prepare_co2_inputs(
         ValueError: If labels, dimensions, units, rank, covariance
             representation, or provenance are invalid.
     """
+    if information_selection is not None and information_selection.reduction is not reduction:
+        raise ValueError("information_selection must describe the supplied coherent reduction.")
     canonical = canonical_inputs.validated()
     inputs = canonical.inv_inputs
     if "mf" not in inputs:
@@ -1330,6 +1430,15 @@ def prepare_co2_inputs(
         mode = "low_rank"
 
     metadata = dict(provenance or {})
+    if information_selection is not None:
+        _record_information_selection(
+            mapped,
+            information_selection,
+            state_dim=state_dim,
+            reduced_state_dim=reduced_state_dim,
+            observation_dim=observation_dim,
+        )
+        metadata["information_threshold"] = information_selection.provenance
     # These keys describe this preparation's aggregation-error representation; never inherit them.
     for key in _PREPARATION_AGGREGATION_KEYS:
         metadata.pop(key, None)

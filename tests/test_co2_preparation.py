@@ -16,11 +16,19 @@ import xarray as xr
 
 from openghg_inversions._labelled_matrices import renamed_column_coordinates
 from openghg_inversions.basis.basis_functions import BasisFunctions
-from openghg_inversions.coherent_reduction import CoherentGaussianReduction
+from openghg_inversions.coherent_reduction import (
+    CoherentGaussianReduction,
+    marginalise_low_information_states,
+)
+from openghg_inversions.models import StateActivity
 from openghg_inversions.inversion_data import PreparedInputs
 from openghg_inversions.models.fixed_ou import fixed_ou_mismatch_covariance
 from openghg_inversions.rhime.co2 import Co2PreparedInputs, prepare_co2_inputs
-from openghg_inversions.rhime.co2.co2_preparation import CO2_PREPARED_INPUTS_SCHEMA_VERSION
+from openghg_inversions.observation_error import resolve_aggregation_error
+from openghg_inversions.rhime.co2.co2_preparation import (
+    CO2_PREPARED_INPUTS_SCHEMA_VERSION,
+    _fit_information_marginalisation,
+)
 from openghg_inversions.rhime.co2 import (
     co2_cached_sigma_runner,
     co2_runner,
@@ -361,6 +369,81 @@ def test_co2_prepared_inputs_round_trip(
     xr.testing.assert_identical(restored.inv_inputs, prepared.inv_inputs)
 
 
+def test_prepare_co2_inputs_records_information_threshold(tmp_path: Path) -> None:
+    """Marginalised states are saved, deactivated, held at the prior and round-trip."""
+    canonical = _canonical_inputs()
+    canonical = PreparedInputs(
+        inv_inputs=canonical.inv_inputs.assign(state_is_active=("region", [True, True])),
+        basis_functions=canonical.basis_functions,
+        site_metadata=canonical.site_metadata,
+    )
+    reduction = _reduction(canonical)
+    variance = xr.DataArray(
+        [0.01, 0.04, 0.09],
+        dims="observation",
+        coords={"observation": reduction.observation_intercept.indexes["observation"]},
+        attrs={"units": "ppm**2"},
+    )
+    selection = marginalise_low_information_states(
+        reduction, observation_variance=variance, policy=StateActivity(min_information=5.0)
+    )
+    np.testing.assert_array_equal(selection.marginalised.values, [False, True])
+
+    assert selection.reduction is reduction
+    prepared = prepare_co2_inputs(
+        canonical, reduction, aggregation_error_rank=None, information_selection=selection
+    )
+    inputs = prepared.inv_inputs
+    np.testing.assert_allclose(inputs["state_information"], selection.information)
+    np.testing.assert_array_equal(inputs["state_information_marginalised"], [False, True])
+    np.testing.assert_array_equal(inputs["state_is_active"], [True, False])
+    np.testing.assert_allclose(inputs["state_fixed_value"], [1.0, 0.9])
+    # The artifact stores the full-restriction reduction ...
+    np.testing.assert_array_equal(inputs["H"].values, reduction.effective_observation_operator.values)
+    np.testing.assert_array_equal(
+        inputs["aggregation_error_covariance"].values, reduction.unresolved_observation_covariance.values
+    )
+    fitted, factor = _fit_information_marginalisation(inputs)
+    assert factor is not None
+    np.testing.assert_array_equal(fitted["H"].values[:, 1], 0.0)
+    np.testing.assert_allclose(
+        fitted["fixed_prior_contribution"] + fitted["H"] @ fitted["alpha_prior_mean"],
+        inputs["fixed_prior_contribution"] + inputs["H"] @ inputs["alpha_prior_mean"],
+        rtol=1e-12,
+    )
+    xr.testing.assert_identical(fitted["aggregation_error_covariance"], inputs["aggregation_error_covariance"])
+    covariance = resolve_aggregation_error(fitted, "dense").with_added_factor(factor)
+    assert covariance.includes_added_factor
+    np.testing.assert_allclose(
+        covariance.marginal_variance - np.diag(inputs["aggregation_error_covariance"].values),
+        inputs["state_information_variance_increase"].values,
+    )
+    low_rank = prepare_co2_inputs(canonical, reduction, aggregation_error_rank=2, information_selection=selection)
+    stored = low_rank.inv_inputs
+    low_rank_fitted, low_rank_factor = _fit_information_marginalisation(stored)
+    xr.testing.assert_identical(low_rank_fitted["low_rank_factor"], stored["low_rank_factor"])
+    base_covariance = resolve_aggregation_error(low_rank_fitted, "low_rank")
+    combined = base_covariance.with_added_factor(low_rank_factor)
+    assert combined.factor is not None
+    assert combined.factor.sizes["agg_rank"] == stored.sizes["agg_rank"] + 1
+    np.testing.assert_allclose(
+        combined.marginal_variance - base_covariance.marginal_variance,
+        inputs["state_information_variance_increase"].values,
+    )
+    record = prepared.provenance["information_threshold"]
+    assert record["n_marginalised"] == 1
+    assert record["marginalised_states"][0]["state"] == 2
+
+    path = tmp_path / "co2-information.nc"
+    prepared.save(path)
+    restored = Co2PreparedInputs.load(path)
+    assert restored.provenance == prepared.provenance
+    xr.testing.assert_identical(restored.inv_inputs, prepared.inv_inputs)
+
+    with pytest.raises(ValueError, match="supplied coherent reduction"):
+        prepare_co2_inputs(canonical, replace(reduction), information_selection=selection)
+
+
 def test_prepare_co2_inputs_rejects_conflicting_projection_strategy() -> None:
     """User provenance cannot contradict the reduction projection strategy."""
     canonical = _canonical_inputs()
@@ -504,7 +587,7 @@ def test_reloaded_truncated_low_rank_artifact_drives_cached_runner_selection(
             site_amplitude_prior={"pdf": "halfnormal", "sigma": 0.75},
         )
 
-    selected = received["aggregation_error"]
+    selected = received["observation_covariance"]
     assert selected.mode == "low_rank"
     assert selected.factor is not None
     assert selected.factor.shape == (3, 1)
@@ -534,7 +617,7 @@ def test_standard_runner_uses_real_co2_prepared_inputs(monkeypatch: pytest.Monke
             fixed_model_mismatch=0.0, no_model_error=True,
         )
 
-    assert received["aggregation_error"].mode == "low_rank"
+    assert received["observation_covariance"].mode == "low_rank"
 
 
 def test_scalar_sigma_preparation_uses_artifact_aggregation_mode() -> None:
