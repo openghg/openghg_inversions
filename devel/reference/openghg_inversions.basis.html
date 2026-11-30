@@ -371,7 +371,6 @@
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.affine_flux_map_io.html">openghg_inversions.basis.affine_flux_map_io</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.basis_functions.html">openghg_inversions.basis.basis_functions</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.boundary.html">openghg_inversions.basis.boundary</a></li>
-<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.compatibility.html">openghg_inversions.basis.compatibility</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.covariance_products.html">openghg_inversions.basis.covariance_products</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.layout.html">openghg_inversions.basis.layout</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.operators.html">openghg_inversions.basis.operators</a></li>
@@ -690,30 +689,62 @@ one region. There is no top boundary. Coordinate attributes are retained.</p>
 
 <dl class="py function">
 <dt class="sig sig-object py" id="openghg_inversions.basis.basis_weights_from_data">
-<span class="sig-name descname"><span class="pre">basis_weights_from_data</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">site_data</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">weighting_flux</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">abs_flux</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mask</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.basis_weights_from_data" title="Link to this definition">#</a></dt>
-<dd><p>Materialize mean-footprint times mean-flux weights for basis fitting.</p>
-<p>All site footprint times contribute to the measurement-weighted footprint
-mean. Flux is averaged over its own native time axis; it is not paired to
-individual observation times. This named eager algorithm boundary leaves
-borrowed inputs unchanged.</p>
+<span class="sig-name descname"><span class="pre">basis_weights_from_data</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">site_data</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">multisector</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">weight_rule</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">mask</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.basis_weights_from_data" title="Link to this definition">#</a></dt>
+<dd><p>Materialize response-magnitude weights for generated basis fitting.</p>
+<p>Weights come from the observation-indexed responses already formed by the
+transport provider, so raw footprints (<code class="docutils literal notranslate"><span class="pre">fp</span></code> or a history-resolved
+<code class="docutils literal notranslate"><span class="pre">fp_time_resolved</span></code>) and native flux are not read. The absolute value is
+taken for each retained observation before averaging, so temporal sign
+changes cannot cancel. Observations are pooled across sites by count: each
+retained observation contributes once, and sites are not given equal
+weight.</p>
+<p>Two rules reduce sector responses <code class="docutils literal notranslate"><span class="pre">R_s</span></code>:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;abs_of_sum&quot;</span></code>: <code class="docutils literal notranslate"><span class="pre">W</span> <span class="pre">=</span> <span class="pre">mean_o(abs(sum_s</span> <span class="pre">R_s))</span></code>. Sectors are summed
+before the absolute value, so opposing sector responses cancel and
+resolution follows the net signal.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">&quot;sum_of_abs&quot;</span></code>: <code class="docutils literal notranslate"><span class="pre">W</span> <span class="pre">=</span> <span class="pre">sum_s</span> <span class="pre">mean_o(abs(R_s))</span></code>. Each sector contributes
+its own magnitude, so cancellation between sectors does not remove
+resolution.</p></li>
+</ul>
+<p>By default the state layout selects the rule. Sectors sharing one scaling
+state (standard RHIME) use <code class="docutils literal notranslate"><span class="pre">&quot;abs_of_sum&quot;</span></code> on the selected-source total
+<code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code>. Sectors with separate scaling states sharing one partition
+(multisector) use <code class="docutils literal notranslate"><span class="pre">&quot;sum_of_abs&quot;</span></code> on <code class="docutils literal notranslate"><span class="pre">fp_x_flux_sectoral</span></code>. A
+multisector caller may choose <code class="docutils literal notranslate"><span class="pre">&quot;abs_of_sum&quot;</span></code> instead, for example when
+positively correlated sector scalings (such as GPP and TER) make the net
+response the informative signal.</p>
+<p>This named eager algorithm boundary computes the reduced two-dimensional
+field once, densifying sparse payloads. Borrowed inputs are unchanged.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a><em>]</em>) – Non-empty mapping of site datasets containing <code class="docutils literal notranslate"><span class="pre">fp</span></code> with
-<code class="docutils literal notranslate"><span class="pre">time</span></code> and spatial dimensions. Spatial cells must already match
-the flux grid in size and order; footprint coordinates are adopted.</p></li>
-<li><p><strong>weighting_flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – One selected source flux with <code class="docutils literal notranslate"><span class="pre">time</span></code> and the same
-spatial dimensions as the footprints. Callers implementing the
-standard RHIME policy select the first requested source.</p></li>
-<li><p><strong>abs_flux</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Take absolute flux values before temporal averaging.</p></li>
-<li><p><strong>mask</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional Boolean spatial mask; cells outside it are dropped.</p></li>
+<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a><em>]</em>) – Non-empty mapping of filtered site datasets. Each contains
+<code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code> (or <code class="docutils literal notranslate"><span class="pre">fp_x_flux_sectoral</span></code> with a <code class="docutils literal notranslate"><span class="pre">source</span></code>
+dimension when <code class="docutils literal notranslate"><span class="pre">multisector</span></code>) with <code class="docutils literal notranslate"><span class="pre">time</span></code> and <code class="docutils literal notranslate"><span class="pre">lat</span></code>/<code class="docutils literal notranslate"><span class="pre">lon</span></code>
+dimensions, with the same spatial coordinates at every site. Sites
+may have no retained observations, provided at least one remains overall.</p></li>
+<li><p><strong>multisector</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Weight source-resolved responses for sectors with separate
+scaling states instead of the shared total response.</p></li>
+<li><p><strong>weight_rule</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'abs_of_sum'</em><em>, </em><em>'sum_of_abs'</em><em>] </em><em>| </em><em>None</em>) – <code class="docutils literal notranslate"><span class="pre">&quot;abs_of_sum&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;sum_of_abs&quot;</span></code>; None selects the
+state-layout default. <code class="docutils literal notranslate"><span class="pre">&quot;sum_of_abs&quot;</span></code> requires <code class="docutils literal notranslate"><span class="pre">multisector</span></code>.</p></li>
+<li><p><strong>mask</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional Boolean mask with exactly the <code class="docutils literal notranslate"><span class="pre">lat</span></code>/<code class="docutils literal notranslate"><span class="pre">lon</span></code>
+dimensions and sizes of the weights. Cells are matched by
+position: the mask’s coordinates are replaced by the response
+grid’s. Cells outside it are dropped.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>Eager spatial weights equal to mean footprint times mean selected flux.</p>
+<dd class="field-even"><p>Eager <code class="docutils literal notranslate"><span class="pre">(lat,</span> <span class="pre">lon)</span></code> weights on the response grid.</p>
 </dd>
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dt class="field-odd">Raises<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If the rule is invalid for the layout, no site or retained
+    observation is supplied, a response is missing or lacks <code class="docutils literal notranslate"><span class="pre">time</span></code>,
+    responses do not reduce to <code class="docutils literal notranslate"><span class="pre">lat</span></code>/<code class="docutils literal notranslate"><span class="pre">lon</span></code> weights, site response
+    grids differ, or the mask is not Boolean on the weights’ grid.</p>
+</dd>
+<dt class="field-even">Return type<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -935,13 +966,14 @@ dimension, and integer region labels.</p>
 
 <dl>
 <dd><em class="sig-param"><span class="n"><span class="pre">site_data</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">weighting_flux</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">flux</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">start_date</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">basis_algorithm</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">domain</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">nbasis</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">100</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">abs_flux</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">multisector</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">weight_rule</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">outer_regions</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">landsea_classes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">region_classes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
@@ -967,7 +999,8 @@ legacy files without that metadata continue to use their largest label.
 This inner mask is passed to <code class="docutils literal notranslate"><span class="pre">basis_algorithm</span></code> and then inserted back
 into the fixed outer map. This fitting boundary materializes a dense local
 geometry map after coordinate alignment; borrowed Dask/sparse inputs remain
-unchanged. Weight preparation has its existing eager fitting boundary.</p>
+unchanged. Inner weights come from <a class="reference internal" href="#openghg_inversions.basis.basis_weights_from_data" title="openghg_inversions.basis.basis_weights_from_data"><code class="xref py py-func docutils literal notranslate"><span class="pre">basis_weights_from_data()</span></code></a>, with
+its eager fitting boundary and state-layout weighting rule.</p>
 <p>For nested outer-domain preparation, <code class="docutils literal notranslate"><span class="pre">allow_empty_inner_region=True</span></code>
 keeps the inner label unsplit when its masked weights contain finite values
 but all are zero. Otherwise the selected basis algorithm handles the inner
@@ -975,15 +1008,21 @@ weights normally.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a><em>]</em>) – Borrowed site datasets containing footprints.</p></li>
-<li><p><strong>weighting_flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Borrowed singular source flux used to fit weights.</p></li>
+<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a><em>]</em>) – Borrowed filtered site datasets containing <code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code>,
+or <code class="docutils literal notranslate"><span class="pre">fp_x_flux_sectoral</span></code> when <code class="docutils literal notranslate"><span class="pre">multisector</span></code>.</p></li>
+<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Borrowed native flux whose spatial grid is authoritative for the
+outer-region map. Its values are not used for weighting.</p></li>
 <li><p><strong>start_date</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Start date of the inversion period.</p></li>
 <li><p><strong>basis_algorithm</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Algorithm used to fit the inner region. Supported
 values are <code class="docutils literal notranslate"><span class="pre">&quot;quadtree&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;weighted&quot;</span></code>, and
 <code class="docutils literal notranslate"><span class="pre">&quot;region_constrained&quot;</span></code>.</p></li>
 <li><p><strong>domain</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Domain across which to calculate basis functions.</p></li>
 <li><p><strong>nbasis</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – Desired number of inner-region basis labels.</p></li>
-<li><p><strong>abs_flux</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – If true, use absolute flux values when constructing weights.</p></li>
+<li><p><strong>multisector</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Weight source-resolved responses for sectors with
+separate scaling states instead of the shared total response.</p></li>
+<li><p><strong>weight_rule</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'abs_of_sum'</em><em>, </em><em>'sum_of_abs'</em><em>] </em><em>| </em><em>None</em>) – <code class="docutils literal notranslate"><span class="pre">&quot;abs_of_sum&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;sum_of_abs&quot;</span></code> sector reduction;
+None selects the state-layout default. See
+<a class="reference internal" href="#openghg_inversions.basis.basis_weights_from_data" title="openghg_inversions.basis.basis_weights_from_data"><code class="xref py py-func docutils literal notranslate"><span class="pre">basis_weights_from_data()</span></code></a>.</p></li>
 <li><p><strong>outer_regions</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Borrowed resolved fixed outer-region map.</p></li>
 <li><p><strong>landsea_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Borrowed resolved land/sea classes for weighted fitting.</p></li>
 <li><p><strong>region_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Region or country class field used only with
@@ -1024,93 +1063,12 @@ zero, its label is kept unsplit.</p>
 </dd></dl>
 
 <dl class="py function">
-<dt class="sig sig-object py" id="openghg_inversions.basis.load_basis_functions">
-<span class="sig-name descname"><span class="pre">load_basis_functions</span></span><span class="sig-paren">(</span>
-
-<dl>
-<dd><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">flux_data</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">split_by_sectors</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">domain</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">basis_case</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">basis_directory</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-</dl>
-
-<span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.load_basis_functions" title="Link to this definition">#</a></dt>
-<dd><p>Load a saved basis artifact as retained <code class="docutils literal notranslate"><span class="pre">BasisFunctions</span></code>.</p>
-<p>DataTree artifacts are preferred when the matching file carries the
-<code class="docutils literal notranslate"><span class="pre">openghg_inversions.flux_weighted_basis</span></code> schema and are loaded through
-<code class="docutils literal notranslate"><span class="pre">BasisFunctions.reuse_operator</span></code> with current runtime flux. Saved flux
-payloads are not read. Otherwise the existing legacy flat artifact loader
-is used and a retained basis object is built from runtime flux in
-<code class="docutils literal notranslate"><span class="pre">flux_data</span></code>. Use <code class="docutils literal notranslate"><span class="pre">BasisFunctions.load</span></code> to restore the saved prior.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><ul class="simple">
-<li><p><strong>flux_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a><em>]</em>) – Borrowed runtime flux datasets used for flat artifacts and
-to replace serialized DataTree flux.</p></li>
-<li><p><strong>split_by_sectors</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Retain all runtime sources separately in mapping order.</p></li>
-<li><p><strong>domain</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Inversion domain used in the artifact path convention.</p></li>
-<li><p><strong>basis_case</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Basis case prefix used in the artifact path convention.</p></li>
-<li><p><strong>basis_directory</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/pathlib.html#pathlib.Path" title="(in Python v3.15)"><em>Path</em></a><em> | </em><em>None</em>) – Optional root directory containing per-domain basis
-artifact subdirectories.</p></li>
-</ul>
-</dd>
-<dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>Loaded retained basis object with <code class="docutils literal notranslate"><span class="pre">basis_artifact_source</span></code> metadata.</p>
-</dd>
-<dt class="field-odd">Raises<span class="colon">:</span></dt>
-<dd class="field-odd"><ul class="simple">
-<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#FileNotFoundError" title="(in Python v3.15)"><strong>FileNotFoundError</strong></a> – If no matching artifact files are found.</p></li>
-<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If more than one matching DataTree artifact is found.</p></li>
-</ul>
-</dd>
-<dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference internal" href="openghg_inversions.basis.basis_functions.html#openghg_inversions.basis.basis_functions.FluxWeightedBasis" title="openghg_inversions.basis.basis_functions.FluxWeightedBasis"><em>FluxWeightedBasis</em></a></p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py function">
 <dt class="sig sig-object py" id="openghg_inversions.basis.load_affine_flux_map">
 <span class="sig-name descname"><span class="pre">load_affine_flux_map</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.load_affine_flux_map" title="Link to this definition">#</a></dt>
 <dd><p>Load and validate a NetCDF or Zarr affine reconstruction artifact.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><a class="reference internal" href="openghg_inversions.basis.affine_flux_map_io.html#openghg_inversions.basis.affine_flux_map_io.AffineFluxMapArtifact" title="openghg_inversions.basis.affine_flux_map_io.AffineFluxMapArtifact"><em>AffineFluxMapArtifact</em></a></p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py function">
-<dt class="sig sig-object py" id="openghg_inversions.basis.load_country_region_classes">
-<span class="sig-name descname"><span class="pre">load_country_region_classes</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">domain</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">country_directory</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.load_country_region_classes" title="Link to this definition">#</a></dt>
-<dd><p>Compatibility selector for historical country/land-sea directories.</p>
-<p>Every class value is preserved. A missing domain never selects another
-domain. Modern callers use an exact support path and resolved map arrays.
-<code class="docutils literal notranslate"><span class="pre">country_directory</span></code> selects <code class="docutils literal notranslate"><span class="pre">country-land-sea_&lt;domain&gt;.nc</span></code>; None selects
-the exact domain’s packaged map. Returns an eager <code class="docutils literal notranslate"><span class="pre">country</span></code> array with
-file/variable attributes, without grid alignment. File and variable errors
-propagate to the caller.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py function">
-<dt class="sig sig-object py" id="openghg_inversions.basis.load_intem_outer_regions">
-<span class="sig-name descname"><span class="pre">load_intem_outer_regions</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">domain</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">outer_regions_path</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.load_intem_outer_regions" title="Link to this definition">#</a></dt>
-<dd><p>Eagerly read <code class="docutils literal notranslate"><span class="pre">region</span></code> from a historical fixed-outer map selection.</p>
-<p>None selects the exact domain’s packaged map. Explicit paths are used as
-given; an absent relative path can resolve beside this module for historical
-packaged filenames. Returns labelled geometry without grid alignment, and
-preserves the <code class="docutils literal notranslate"><span class="pre">inner_region_label</span></code> attribute when present. File and
-variable errors propagate. Modern callers use an exact support-file path.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1437,74 +1395,6 @@ For maps without inactive cells, this numbering matches
 </dd></dl>
 
 <dl class="py function">
-<dt class="sig sig-object py" id="openghg_inversions.basis.make_basis_functions">
-<span class="sig-name descname"><span class="pre">make_basis_functions</span></span><span class="sig-paren">(</span>
-
-<dl>
-<dd><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">site_data</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">flux_data</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">split_by_sectors</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">species</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">domain</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">start_date</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">flux_sources</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">_Unset.TOKEN</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">emissions_name</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">_Unset.TOKEN</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">nbasis</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">basis_algorithm</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">fix_outer_regions</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">fp_basis_case</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">basis_directory</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">country_directory</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">outer_regions_path</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">outputname</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">output_path</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">basis_output_format</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'datatree'</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">region_classes</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">region_allocation</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'weight'</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">min_regions_per_class</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">1</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">split_acceptance</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'none'</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">contrast_contribution</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">contrast_cell_weight</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">min_contrast_delta_eig</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">min_contrast_lambda</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">contrast_tau</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">contrast_sigma_design</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">contrast_s_diag</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">allow_empty_inner_region</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
-</dl>
-
-<span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.make_basis_functions" title="Link to this definition">#</a></dt>
-<dd><p>Translate historical basis keywords once, then call modern preparation.</p>
-<p>Calling this adapter emits DeprecationWarning. Directory/name output
-conventions are deprecated; legacy flat output remains explicitly
-available, with no automatic removal date. Prefer
-<a class="reference internal" href="#openghg_inversions.basis.prepare_basis" title="openghg_inversions.basis.prepare_basis"><code class="xref py py-func docutils literal notranslate"><span class="pre">prepare_basis()</span></code></a> for the shared generation
-arguments and scientific-map contracts.</p>
-<p><code class="docutils literal notranslate"><span class="pre">fp_basis_case</span></code> bypasses generation and discovers matching saved files
-below <code class="docutils literal notranslate"><span class="pre">basis_directory/domain</span></code> (default: repository <code class="docutils literal notranslate"><span class="pre">basis_functions</span></code>).
-Otherwise <code class="docutils literal notranslate"><span class="pre">basis_algorithm</span></code> is required, and <code class="docutils literal notranslate"><span class="pre">country_directory</span></code> selects
-historical support filenames before numerical work. <code class="docutils literal notranslate"><span class="pre">outer_regions_path</span></code>
-follows the historical relative-path convention. Inputs remain borrowed;
-selected support maps are loaded eagerly.</p>
-<p><code class="docutils literal notranslate"><span class="pre">emissions_name</span></code> aliases <code class="docutils literal notranslate"><span class="pre">flux_sources</span></code> and cannot be supplied with it.
-The first requested source supplies generation weights, falling back to
-the first <code class="docutils literal notranslate"><span class="pre">flux_data</span></code> entry. All runtime sources are retained, separately
-in mapping order when <code class="docutils literal notranslate"><span class="pre">split_by_sectors=True</span></code> and combined otherwise.
-<code class="docutils literal notranslate"><span class="pre">output_path</span></code> is a historical root directory, with a domain subdirectory
-and filename derived from <code class="docutils literal notranslate"><span class="pre">species</span></code>, algorithm, month and <code class="docutils literal notranslate"><span class="pre">outputname</span></code>.
-It is used only for generated bases. <code class="docutils literal notranslate"><span class="pre">basis_output_format=&quot;datatree&quot;</span></code>
-writes a retained operator/flux artifact; <code class="docutils literal notranslate"><span class="pre">&quot;legacy&quot;</span></code> writes its flat
-partition. <code class="docutils literal notranslate"><span class="pre">output_path=None</span></code> disables saving. Returns the operator bound
-to runtime flux with source and, where applicable, artifact-path metadata.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference internal" href="openghg_inversions.basis.basis_functions.html#openghg_inversions.basis.basis_functions.FluxWeightedBasis" title="openghg_inversions.basis.basis_functions.FluxWeightedBasis"><em>FluxWeightedBasis</em></a></p>
-</dd>
-</dl>
-</dd></dl>
-
-<dl class="py function">
 <dt class="sig sig-object py" id="openghg_inversions.basis.prepare_basis">
 <span class="sig-name descname"><span class="pre">prepare_basis</span></span><span class="sig-paren">(</span>
 
@@ -1512,10 +1402,11 @@ to runtime flux with source and, where applicable, artifact-path metadata.</p>
 <dd><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">site_data</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">runtime_flux</span></span></em>,</dd>
-<dd><em class="sig-param"><span class="n"><span class="pre">weighting_flux</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">domain</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">start_date</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">nbasis</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">multisector</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">weight_rule</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">basis_algorithm</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">fix_outer_regions</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">basis_path</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
@@ -1544,25 +1435,36 @@ to runtime flux with source and, where applicable, artifact-path metadata.</p>
 callers resolve paths and packaged resources before acquisition. Loading
 reuses the saved operator with current runtime flux. Reconstruction uses
 <code class="docutils literal notranslate"><span class="pre">BasisFunctions.load</span></code> to restore the complete saved object instead.
-Generation fits an eager numerical kernel. Callers may explicitly export
-the returned object with <code class="docutils literal notranslate"><span class="pre">BasisFunctions.save</span></code>. Borrowed inputs are not modified.</p>
+Generation fits an eager numerical kernel to response-magnitude weights
+from <a class="reference internal" href="#openghg_inversions.basis.basis_weights_from_data" title="openghg_inversions.basis.basis_weights_from_data"><code class="xref py py-func docutils literal notranslate"><span class="pre">basis_weights_from_data()</span></code></a>; raw
+footprints and native flux values are not used for weighting. Callers may
+explicitly export the returned object with <code class="docutils literal notranslate"><span class="pre">BasisFunctions.save</span></code>.
+Borrowed inputs are not modified.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a><em>]</em>) – Site datasets with footprints used to construct weights.
-Unused when an artifact or partition is selected.</p></li>
+<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a><em>]</em>) – Filtered site datasets whose retained <code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code>
+responses (<code class="docutils literal notranslate"><span class="pre">fp_x_flux_sectoral</span></code> when <code class="docutils literal notranslate"><span class="pre">multisector</span></code>) weight
+generation. Unused when an artifact or partition is selected.</p></li>
 <li><p><strong>runtime_flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Resolved native prior containing all retained sources on
 their inventory time axis, independent of observation-aligned
 responses. Replaces any saved prior when an operator is reused.
 Resolve source combination with
-<a class="reference internal" href="openghg_inversions.native_flux.html#openghg_inversions.native_flux.resolve_runtime_flux" title="openghg_inversions.native_flux.resolve_runtime_flux"><code class="xref py py-func docutils literal notranslate"><span class="pre">resolve_runtime_flux()</span></code></a>.</p></li>
-<li><p><strong>weighting_flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – One source flux used for basis-design weights.
-Standard RHIME callers select the first requested source. Unused
-when an artifact or partition is selected.</p></li>
+<a class="reference internal" href="openghg_inversions.native_flux.html#openghg_inversions.native_flux.resolve_runtime_flux" title="openghg_inversions.native_flux.resolve_runtime_flux"><code class="xref py py-func docutils literal notranslate"><span class="pre">resolve_runtime_flux()</span></code></a>.
+Its grid is authoritative for fixed outer regions.</p></li>
 <li><p><strong>domain</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Domain label for generated-basis metadata.</p></li>
 <li><p><strong>start_date</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Date attached to a generated partition’s singleton time axis.</p></li>
 <li><p><strong>nbasis</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – Requested generated-region count; with fixed outer regions,
 this counts inner regions only.</p></li>
+<li><p><strong>multisector</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Sectors keep separate scaling states on the generated
+partition, as in multisector RHIME, so weights sum each sector’s
+response magnitude. Otherwise sectors share one state and weights
+use the magnitude of their total response. Follow the model’s
+state layout.</p></li>
+<li><p><strong>weight_rule</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'abs_of_sum'</em><em>, </em><em>'sum_of_abs'</em><em>] </em><em>| </em><em>None</em>) – Override the layout’s sector reduction with
+<code class="docutils literal notranslate"><span class="pre">&quot;abs_of_sum&quot;</span></code> (<code class="docutils literal notranslate"><span class="pre">mean_o(abs(sum_s</span> <span class="pre">R_s))</span></code>) or <code class="docutils literal notranslate"><span class="pre">&quot;sum_of_abs&quot;</span></code>
+(<code class="docutils literal notranslate"><span class="pre">sum_s</span> <span class="pre">mean_o(abs(R_s))</span></code>, multisector only). None keeps the
+layout default. Unused when an artifact or partition is selected.</p></li>
 <li><p><strong>basis_algorithm</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><em>None</em>) – Generation algorithm: <code class="docutils literal notranslate"><span class="pre">&quot;quadtree&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">&quot;weighted&quot;</span></code>
 or <code class="docutils literal notranslate"><span class="pre">&quot;region_constrained&quot;</span></code>. Required only without a saved input.</p></li>
 <li><p><strong>fix_outer_regions</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Fit only the inner region of <code class="docutils literal notranslate"><span class="pre">outer_regions</span></code>.</p></li>
@@ -1657,7 +1559,7 @@ or class interpretation is performed here.</p>
 <span class="sig-name descname"><span class="pre">load_basis_partition</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.load_basis_partition" title="Link to this definition">#</a></dt>
 <dd><p>Read an exact selected labelled partition with variable <code class="docutils literal notranslate"><span class="pre">basis</span></code>.</p>
 <p>This scientific representation is separate from retained operator/flux
-artifacts; historical multi-file discovery belongs to compatibility.
+artifacts. Files are never discovered; the caller selects each path.
 <code class="docutils literal notranslate"><span class="pre">path</span></code> is an exact NetCDF file. The returned array and its coordinates
 are loaded into memory before the file closes, without grid alignment or
 label validation. A missing <code class="docutils literal notranslate"><span class="pre">basis</span></code> variable raises KeyError.</p>
@@ -1673,41 +1575,6 @@ label validation. A missing <code class="docutils literal notranslate"><span cla
 <span class="sig-name descname"><span class="pre">save_affine_flux_map</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">artifact</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">path</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.save_affine_flux_map" title="Link to this definition">#</a></dt>
 <dd><p>Save a NetCDF or Zarr affine reconstruction artifact.</p>
 <dl class="field-list simple">
-</dl>
-</dd></dl>
-
-<dl class="py function">
-<dt class="sig sig-object py" id="openghg_inversions.basis.paired_abs_response_weights">
-<span class="sig-name descname"><span class="pre">paired_abs_response_weights</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">flux</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">footprints</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">mask</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.paired_abs_response_weights" title="Link to this definition">#</a></dt>
-<dd><p>Build weights from retained footprint observations paired with prior flux.</p>
-<p>Each retained footprint time is multiplied by the prior flux at the same
-timestamp, and absolute responses are averaged over retained observations:
-<code class="docutils literal notranslate"><span class="pre">mean_o(abs(fp_o</span> <span class="pre">*</span> <span class="pre">flux_at_o))</span></code>. This helper is intentionally pure and
-lower-level; callers are responsible for passing footprints after any
-observation filters have been applied.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><ul class="simple">
-<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Prior flux field with <code class="docutils literal notranslate"><span class="pre">time</span></code> plus spatial dimensions.</p></li>
-<li><p><strong>footprints</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#list" title="(in Python v3.15)"><em>list</em></a><em>[</em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em>]</em>) – Retained footprint fields for each site.</p></li>
-<li><p><strong>mask</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional Boolean spatial mask. When supplied, weights outside the
-mask are dropped from the returned field.</p></li>
-</ul>
-</dd>
-<dt class="field-even">Returns<span class="colon">:</span></dt>
-<dd class="field-even"><p>Two-dimensional response weight field with spatial coordinates
-preserved.</p>
-</dd>
-<dt class="field-odd">Raises<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If no footprints are supplied, required <code class="docutils literal notranslate"><span class="pre">time</span></code> dimensions
-    are absent, or a retained footprint time cannot be paired with a
-    flux time. Also raised when paired arrays do not have exactly two
-    matching spatial dimensions and coordinates, or when a mask is not
-    Boolean and defined on those spatial dimensions.</p>
-</dd>
-<dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
-</dd>
 </dl>
 </dd></dl>
 
@@ -2159,17 +2026,6 @@ active-state model sampling.</p></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.basis.boundary.html#openghg_inversions.basis.boundary.twelve_region_basis"><code class="docutils literal notranslate"><span class="pre">twelve_region_basis()</span></code></a></li>
 </ul>
 </li>
-<li class="toctree-l1"><a class="reference internal" href="openghg_inversions.basis.compatibility.html">openghg_inversions.basis.compatibility</a><ul>
-<li class="toctree-l2"><a class="reference internal" href="openghg_inversions.basis.compatibility.html#openghg_inversions.basis.compatibility.make_basis_functions"><code class="docutils literal notranslate"><span class="pre">make_basis_functions()</span></code></a></li>
-<li class="toctree-l2"><a class="reference internal" href="openghg_inversions.basis.compatibility.html#openghg_inversions.basis.compatibility.load_basis_functions"><code class="docutils literal notranslate"><span class="pre">load_basis_functions()</span></code></a></li>
-<li class="toctree-l2"><a class="reference internal" href="openghg_inversions.basis.compatibility.html#openghg_inversions.basis.compatibility.resolve_legacy_basis_inputs"><code class="docutils literal notranslate"><span class="pre">resolve_legacy_basis_inputs()</span></code></a></li>
-<li class="toctree-l2"><a class="reference internal" href="openghg_inversions.basis.compatibility.html#openghg_inversions.basis.compatibility.basis"><code class="docutils literal notranslate"><span class="pre">basis()</span></code></a></li>
-<li class="toctree-l2"><a class="reference internal" href="openghg_inversions.basis.compatibility.html#openghg_inversions.basis.compatibility.load_country_region_classes"><code class="docutils literal notranslate"><span class="pre">load_country_region_classes()</span></code></a></li>
-<li class="toctree-l2"><a class="reference internal" href="openghg_inversions.basis.compatibility.html#openghg_inversions.basis.compatibility.load_intem_outer_regions"><code class="docutils literal notranslate"><span class="pre">load_intem_outer_regions()</span></code></a></li>
-<li class="toctree-l2"><a class="reference internal" href="openghg_inversions.basis.compatibility.html#openghg_inversions.basis.compatibility.load_landsea_indices"><code class="docutils literal notranslate"><span class="pre">load_landsea_indices()</span></code></a></li>
-<li class="toctree-l2"><a class="reference internal" href="openghg_inversions.basis.compatibility.html#openghg_inversions.basis.compatibility.resolve_legacy_outer_path"><code class="docutils literal notranslate"><span class="pre">resolve_legacy_outer_path()</span></code></a></li>
-</ul>
-</li>
 <li class="toctree-l1"><a class="reference internal" href="openghg_inversions.basis.covariance_products.html">openghg_inversions.basis.covariance_products</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.basis.covariance_products.html#openghg_inversions.basis.covariance_products.RetainedProjection"><code class="docutils literal notranslate"><span class="pre">RetainedProjection</span></code></a></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.basis.covariance_products.html#openghg_inversions.basis.covariance_products.RetainedProjectionStrategy"><code class="docutils literal notranslate"><span class="pre">RetainedProjectionStrategy</span></code></a><ul>
@@ -2335,10 +2191,7 @@ active-state model sampling.</p></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.BasisFunctions"><code class="docutils literal notranslate"><span class="pre">BasisFunctions</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.bucket_basis_from_weights"><code class="docutils literal notranslate"><span class="pre">bucket_basis_from_weights()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.fixed_outer_regions_basis_from_data"><code class="docutils literal notranslate"><span class="pre">fixed_outer_regions_basis_from_data()</span></code></a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.load_basis_functions"><code class="docutils literal notranslate"><span class="pre">load_basis_functions()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.load_affine_flux_map"><code class="docutils literal notranslate"><span class="pre">load_affine_flux_map()</span></code></a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.load_country_region_classes"><code class="docutils literal notranslate"><span class="pre">load_country_region_classes()</span></code></a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.load_intem_outer_regions"><code class="docutils literal notranslate"><span class="pre">load_intem_outer_regions()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.NativeCovarianceProducts"><code class="docutils literal notranslate"><span class="pre">NativeCovarianceProducts</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.PreserveBucketProlongation"><code class="docutils literal notranslate"><span class="pre">PreserveBucketProlongation</span></code></a><ul class="nav section-nav flex-column">
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.PreserveBucketProlongation.basis_prolongation"><code class="docutils literal notranslate"><span class="pre">PreserveBucketProlongation.basis_prolongation</span></code></a></li>
@@ -2359,13 +2212,11 @@ active-state model sampling.</p></li>
 </ul>
 </li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.absolute_weighted_regional_mean_restriction"><code class="docutils literal notranslate"><span class="pre">absolute_weighted_regional_mean_restriction()</span></code></a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.make_basis_functions"><code class="docutils literal notranslate"><span class="pre">make_basis_functions()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.prepare_basis"><code class="docutils literal notranslate"><span class="pre">prepare_basis()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.packaged_basis_support_path"><code class="docutils literal notranslate"><span class="pre">packaged_basis_support_path()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.load_basis_support_map"><code class="docutils literal notranslate"><span class="pre">load_basis_support_map()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.load_basis_partition"><code class="docutils literal notranslate"><span class="pre">load_basis_partition()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.save_affine_flux_map"><code class="docutils literal notranslate"><span class="pre">save_affine_flux_map()</span></code></a></li>
-<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.paired_abs_response_weights"><code class="docutils literal notranslate"><span class="pre">paired_abs_response_weights()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.project_basis_prior_stdev"><code class="docutils literal notranslate"><span class="pre">project_basis_prior_stdev()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.project_native_covariance"><code class="docutils literal notranslate"><span class="pre">project_native_covariance()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.basis.quadtree_basis_from_weights"><code class="docutils literal notranslate"><span class="pre">quadtree_basis_from_weights()</span></code></a></li>

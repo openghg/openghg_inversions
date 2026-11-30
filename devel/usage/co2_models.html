@@ -1238,7 +1238,8 @@ value you choose, such as a typical background. <code class="docutils literal no
 physical reference converted to the observation concentration units (see
 <a class="reference internal" href="surface_preparation.html"><span class="doc">Surface CO₂/O₂ preparation pilot</span></a>). These options are checked when the configuration
 is read, before any retrieval. All sources share one dimensionless native
-scaling field. The first entry in <code class="docutils literal notranslate"><span class="pre">data.flux_sources</span></code> weights basis design.
+scaling field. Generated bases use the mean magnitude of the total response
+across retained observations.
 The requested window and domain also belong to <code class="docutils literal notranslate"><span class="pre">[data]</span></code>.</p>
 <p>Under <code class="docutils literal notranslate"><span class="pre">[data.preparation]</span></code>, <code class="docutils literal notranslate"><span class="pre">filters</span></code> selects observations and
 <code class="docutils literal notranslate"><span class="pre">averaging_error</span></code> controls whether variability contributes to derived

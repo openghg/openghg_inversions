@@ -21,18 +21,9 @@ SHALL preserve the caller-selected export destination, including a separately
 requested export outside the checkpoint directory. Checkpoint containment SHALL
 NOT rebase or restrict that separate export.
 
-For independently deprecated standalone basis adapters, historical case/glob
-discovery, filename construction, legacy schema adaptation and explicit legacy
-writing SHALL remain independently supported through `basis.compatibility`.
-Modern run-resource selection SHALL use explicit canonical inputs without
-HBMCMC or historical discovery. Saved bases SHALL default to modern retained
-artifacts; legacy output SHALL remain explicit opt-in through that adapter. Its independent deprecation SHALL NOT imply
-automatic removal. Canonical scientific operations SHALL receive exact paths or
-labelled arrays without depending on historical discovery or naming policy.
-HBMCMC retirement under its isolation contract SHALL NOT authorize deletion of
-these independent basis capabilities or imply their automatic removal date.
-Exact destinations and useful labelled
-partition inputs SHALL remain independently supported.
+Basis preparation SHALL receive its selections as exact artifact paths,
+labelled partition arrays and resolved support-map arrays. Saving a basis SHALL
+write a retained operator/flux artifact to the exact path the caller selects.
 
 #### Scenario: Arbitrary retained artifact destination
 
@@ -40,12 +31,11 @@ partition inputs SHALL remain independently supported.
 - **THEN** no filename parsing or glob discovery is required
 - **AND** staged preparation preserves the caller's exact destination, including a separately selected export outside its checkpoint directory
 
-#### Scenario: Historical basis entry boundary
+#### Scenario: Exact basis selections reach preparation
 
-- **WHEN** supported deprecated basis arguments are supplied
-- **THEN** a compatibility adapter warns and translates them once
-- **AND** canonical preparation receives exact paths or labelled arrays
-- **AND** explicit legacy writing preserves partitions and scientific results
+- **WHEN** a caller selects a retained artifact, a labelled partition or support-map files
+- **THEN** preparation receives the exact artifact path or the loaded labelled arrays
+- **AND** a saved basis is a retained artifact at the caller's exact path
 
 ### Requirement: Selected resources resolve before acquisition
 

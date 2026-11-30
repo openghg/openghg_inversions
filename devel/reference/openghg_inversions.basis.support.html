@@ -371,7 +371,6 @@
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.affine_flux_map_io.html">openghg_inversions.basis.affine_flux_map_io</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.basis_functions.html">openghg_inversions.basis.basis_functions</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.boundary.html">openghg_inversions.basis.boundary</a></li>
-<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.compatibility.html">openghg_inversions.basis.compatibility</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.covariance_products.html">openghg_inversions.basis.covariance_products</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.layout.html">openghg_inversions.basis.layout</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.operators.html">openghg_inversions.basis.operators</a></li>
@@ -677,7 +676,7 @@ errors propagate before acquisition; grid alignment belongs to fitting.</p>
 <span class="sig-name descname"><span class="pre">load_basis_partition</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.support.load_basis_partition" title="Link to this definition">#</a></dt>
 <dd><p>Read an exact selected labelled partition with variable <code class="docutils literal notranslate"><span class="pre">basis</span></code>.</p>
 <p>This scientific representation is separate from retained operator/flux
-artifacts; historical multi-file discovery belongs to compatibility.
+artifacts. Files are never discovered; the caller selects each path.
 <code class="docutils literal notranslate"><span class="pre">path</span></code> is an exact NetCDF file. The returned array and its coordinates
 are loaded into memory before the file closes, without grid alignment or
 label validation. A missing <code class="docutils literal notranslate"><span class="pre">basis</span></code> variable raises KeyError.</p>

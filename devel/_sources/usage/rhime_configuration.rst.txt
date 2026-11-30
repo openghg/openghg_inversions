@@ -191,8 +191,9 @@ outside a preparation checkpoint directory.
 A selected retained artifact supplies its operator and metadata to new
 preparation. The runner resolves current native prior flux once after filtering
 and binds it with ``BasisFunctions.reuse_operator``; the saved flux payload is
-not read. Generated-basis weights use only the first requested source (or the
-first source mapping entry), while retained flux includes all runtime sources.
+not read. Generated-basis weights come from the filtered sites' responses
+(see :ref:`generated-basis-weights`), while retained flux includes all runtime
+sources.
 These resolved arrays are local scientific inputs, not configuration fields.
 ``BasisFunctions.load`` has a separate reconstruction contract: it restores the
 complete saved basis with its saved prior, without acquisition. See the
@@ -241,22 +242,15 @@ requiring a written-product destination. Preparation-only workflows do not
 require reporting resources. Packaged tutorial fixtures remain usable when
 explicitly selected.
 
-For devel/0.8, saving a basis uses the retained modern artifact by default.
-For historical callers, ``basis.compatibility.make_basis_functions`` accepts
-``basis_output_format="legacy"`` as explicit opt-in. This is an adapter option,
-not a canonical ``RhimeConfig`` field.
-Its independent retention/deprecation decisions remain with #951; the
-:doc:`development boundary <legacy_and_migration>` does not remove this
-capability. Basis artifacts are independent of the final inversion product's
-``output_format``.
+Saving a basis writes the retained modern artifact. Basis artifacts are
+independent of the final inversion product's ``output_format``.
 
 Historical ``fp_basis_case`` / ``basis_directory`` discovery, directory-style
-basis outputs, ``emissions_name`` and legacy artifact
-adaptation belong to the compatibility boundary. Deprecated public
-``make_basis_functions`` and ``load_basis_functions`` adapters live in
-``basis.compatibility`` and invoke canonical modern operations. Their independent
-dispositions remain with #951; HBMCMC retirement does not authorize their removal. Migrate a
-case/directory pair to an explicit artifact and output destination::
+basis outputs and flat basis writing are not supported. The
+``basis.compatibility`` module and its ``make_basis_functions`` and
+``load_basis_functions`` adapters have been removed; call ``prepare_basis``
+with exact paths and resolved maps. Migrate a case/directory pair to an
+explicit artifact and output destination::
 
    # Before: fp_basis_case="monthly", basis_directory="/data/bases"
    #         basis_output_path="/data/generated" (historical directory)
@@ -264,8 +258,8 @@ case/directory pair to an explicit artifact and output destination::
    options["basis_output_path"] = "/data/generated/my-retained-basis.zarr"
    options["landsea_path"] = "/data/maps/classes.nc"
 
-The first requested flux source still determines generated-basis weighting;
-all runtime sources are retained. A selected saved basis takes precedence over
+Generated bases use :ref:`retained observation responses <generated-basis-weights>`.
+All runtime sources are retained. A selected saved basis takes precedence over
 generation.
 
 Boundary-condition basis options form one nested ``bc_basis`` group with

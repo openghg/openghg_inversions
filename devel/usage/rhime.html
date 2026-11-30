@@ -1091,8 +1091,8 @@ custom country map remain distinct classes. Small float storage differences are
 accepted; incompatible coordinate values, units, or CRS definitions are rejected,
 and null outer cells remain label <code class="docutils literal notranslate"><span class="pre">0</span></code>. The weights-first helper is not yet
 routed through RHIME configuration. It is separate from
-<code class="docutils literal notranslate"><span class="pre">fixed_outer_regions_basis_from_data</span></code>, which receives site datasets and a
-singular explicit <code class="docutils literal notranslate"><span class="pre">weighting_flux</span></code> array.</p>
+<code class="docutils literal notranslate"><span class="pre">fixed_outer_regions_basis_from_data</span></code>, which receives site datasets, whose
+retained responses weight the inner region, and native flux for its grid.</p>
 <p>This groundwork composes a transient class field and still passes one weight
 field to the downstream algorithm. Separate source weights, sensitivities, and
 <code class="docutils literal notranslate"><span class="pre">basis_group</span></code> metadata remain distinct inputs and are not created by this

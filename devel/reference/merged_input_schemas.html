@@ -425,7 +425,7 @@ The generated description is for documentation, not executable schema restoratio
 <section id="standard-observations-with-a-supplied-basis-and-no-bcs">
 <h2>Standard observations with a supplied basis and no BCs<a class="headerlink" href="#standard-observations-with-a-supplied-basis-and-no-bcs" title="Link to this heading">#</a></h2>
 <p>Schema factory: <code class="docutils literal notranslate"><span class="pre">openghg_inversions.inversion_data._merged_schema:merged_site_schema</span></code>.</p>
-<p>Selected options: <code class="docutils literal notranslate"><span class="pre">{&quot;split_by_sectors&quot;:</span> <span class="pre">false,</span> <span class="pre">&quot;require_footprints&quot;:</span> <span class="pre">false,</span> <span class="pre">&quot;use_bc&quot;:</span> <span class="pre">false}</span></code>.</p>
+<p>Selected options: <code class="docutils literal notranslate"><span class="pre">{&quot;split_by_sectors&quot;:</span> <span class="pre">false,</span> <span class="pre">&quot;use_bc&quot;:</span> <span class="pre">false}</span></code>.</p>
 <p class="rubric">Dataset: Variables</p>
 <p>Extra fields are allowed.</p>
 <div class="pst-scrollable-table-container"><table class="table">
@@ -530,7 +530,7 @@ The generated description is for documentation, not executable schema restoratio
 <section id="multisector-observations-with-a-generated-spatial-basis-and-ordinary-bcs">
 <h2>Multisector observations with a generated spatial basis and ordinary BCs<a class="headerlink" href="#multisector-observations-with-a-generated-spatial-basis-and-ordinary-bcs" title="Link to this heading">#</a></h2>
 <p>Schema factory: <code class="docutils literal notranslate"><span class="pre">openghg_inversions.inversion_data._merged_schema:merged_site_schema</span></code>.</p>
-<p>Selected options: <code class="docutils literal notranslate"><span class="pre">{&quot;split_by_sectors&quot;:</span> <span class="pre">true,</span> <span class="pre">&quot;require_footprints&quot;:</span> <span class="pre">true,</span> <span class="pre">&quot;use_bc&quot;:</span> <span class="pre">true}</span></code>.</p>
+<p>Selected options: <code class="docutils literal notranslate"><span class="pre">{&quot;split_by_sectors&quot;:</span> <span class="pre">true,</span> <span class="pre">&quot;use_bc&quot;:</span> <span class="pre">true}</span></code>.</p>
 <p class="rubric">Dataset: Variables</p>
 <p>Extra fields are allowed.</p>
 <div class="pst-scrollable-table-container"><table class="table">
@@ -563,27 +563,22 @@ The generated description is for documentation, not executable schema restoratio
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lat&quot;,</span> <span class="pre">&quot;lon&quot;,</span> <span class="pre">&quot;time&quot;,</span> <span class="pre">&quot;source&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">fp</span></code></p></td>
-<td><p>Yes</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lat&quot;,</span> <span class="pre">&quot;lon&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
-<td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
-</tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_n</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_n</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lon&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_e</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_e</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lat&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_s</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_s</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lon&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_w</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_w</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lat&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
@@ -670,7 +665,7 @@ The generated description is for documentation, not executable schema restoratio
 <section id="standard-observations-with-a-generated-spatial-basis-and-centered-bcs">
 <h2>Standard observations with a generated spatial basis and centered BCs<a class="headerlink" href="#standard-observations-with-a-generated-spatial-basis-and-centered-bcs" title="Link to this heading">#</a></h2>
 <p>Schema factory: <code class="docutils literal notranslate"><span class="pre">openghg_inversions.inversion_data._merged_schema:merged_site_schema</span></code>.</p>
-<p>Selected options: <code class="docutils literal notranslate"><span class="pre">{&quot;split_by_sectors&quot;:</span> <span class="pre">false,</span> <span class="pre">&quot;require_footprints&quot;:</span> <span class="pre">true,</span> <span class="pre">&quot;use_bc&quot;:</span> <span class="pre">true,</span> <span class="pre">&quot;boundary_representation&quot;:</span> <span class="pre">&quot;centered-v1&quot;}</span></code>.</p>
+<p>Selected options: <code class="docutils literal notranslate"><span class="pre">{&quot;split_by_sectors&quot;:</span> <span class="pre">false,</span> <span class="pre">&quot;use_bc&quot;:</span> <span class="pre">true,</span> <span class="pre">&quot;boundary_representation&quot;:</span> <span class="pre">&quot;centered-v1&quot;}</span></code>.</p>
 <p class="rubric">Dataset: Variables</p>
 <p>Extra fields are allowed.</p>
 <div class="pst-scrollable-table-container"><table class="table">
@@ -703,52 +698,47 @@ The generated description is for documentation, not executable schema restoratio
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lat&quot;,</span> <span class="pre">&quot;lon&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">fp</span></code></p></td>
-<td><p>Yes</p></td>
-<td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lat&quot;,</span> <span class="pre">&quot;lon&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
-<td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
-</tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_anomaly_n</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_anomaly_n</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lon&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_mass_n</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_mass_n</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lon&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_anomaly_e</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_anomaly_e</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lat&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_mass_e</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_mass_e</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lat&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_anomaly_s</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_anomaly_s</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lon&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_mass_s</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_mass_s</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lon&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_anomaly_w</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_anomaly_w</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lat&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_mass_w</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_mass_w</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;lat&quot;,</span> <span class="pre">&quot;height&quot;,</span> <span class="pre">&quot;time&quot;]</span></code> (any order)</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bc_reference</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bc_reference</span></code></p></td>
 <td><p>Yes</p></td>
 <td><p>Scalar</p></td>
 <td><p>dtype: <code class="docutils literal notranslate"><span class="pre">integer</span> <span class="pre">or</span> <span class="pre">floating</span></code></p></td>

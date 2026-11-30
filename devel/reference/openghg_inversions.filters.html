@@ -371,7 +371,6 @@
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.affine_flux_map_io.html">openghg_inversions.basis.affine_flux_map_io</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.basis_functions.html">openghg_inversions.basis.basis_functions</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.boundary.html">openghg_inversions.basis.boundary</a></li>
-<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.compatibility.html">openghg_inversions.basis.compatibility</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.covariance_products.html">openghg_inversions.basis.covariance_products</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.layout.html">openghg_inversions.basis.layout</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.operators.html">openghg_inversions.basis.operators</a></li>
@@ -851,7 +850,8 @@ window around the release point, as a fraction of the whole-domain
 footprint. The filter reads a cached <code class="docutils literal notranslate"><span class="pre">local_ratio_{n}x{n}</span></code> series when
 present (or, for 5×5, a variable with <code class="docutils literal notranslate"><span class="pre">standard_name=&quot;local_ratio&quot;</span></code>), and
 otherwise computes it with <a class="reference internal" href="#openghg_inversions.filters.local_ratios" title="openghg_inversions.filters.local_ratios"><code class="xref py py-func docutils literal notranslate"><span class="pre">local_ratios()</span></code></a>. Only the ratio series is
-computed; other variables keep their storage.</p>
+computed; other variables keep their storage. Response-only merged inputs,
+which retain <code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code> but not <code class="docutils literal notranslate"><span class="pre">fp</span></code>, need the cached ratio.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">

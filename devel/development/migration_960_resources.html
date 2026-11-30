@@ -620,6 +620,41 @@ C: <code class="docutils literal notranslate"><span class="pre">country-director
 </table>
 </div>
 </section>
+<section id="basis-adapter-disposition-30-november-2026">
+<h2>Basis adapter disposition, 30 November 2026<a class="headerlink" href="#basis-adapter-disposition-30-november-2026" title="Link to this heading">#</a></h2>
+<p><a class="reference external" href="https://github.com/openghg/openghg_inversions/pull/1158">PR 1158</a> removes
+the standalone <code class="docutils literal notranslate"><span class="pre">basis.compatibility</span></code> adapter under #951. The pinned
+<code class="docutils literal notranslate"><span class="pre">0a32d73a</span></code> evidence above describes resource selection through the ordinary
+HBMCMC adapter. #719 removed that route, while the standalone basis adapter
+still offered discovery, directory-based maps and dated flat writing on the
+base of PR 1158 (<code class="docutils literal notranslate"><span class="pre">4ea165c7</span></code>). #1045 changed how generated partitions are
+weighted. The dispositions below concern resource and artifact handling.</p>
+<ul class="simple">
+<li><p><strong>Basis case discovery is removed.</strong> Callers select an exact retained
+artifact via <code class="docutils literal notranslate"><span class="pre">basis_path</span></code> or a labelled flat partition via
+<code class="docutils literal notranslate"><span class="pre">basis_partition_path</span></code>. Use <code class="docutils literal notranslate"><span class="pre">basis_partition_paths</span></code> to name a collection
+explicitly. Callers choose among the files that would have matched the old
+case, including when a retained artifact and flat files coexist. #949 owns
+any future converter policy for the historical inputs.</p></li>
+<li><p><strong>Support-map directory lookup is removed.</strong> Callers select exact
+<code class="docutils literal notranslate"><span class="pre">landsea_path</span></code> and <code class="docutils literal notranslate"><span class="pre">outer_regions_path</span></code> files or use the configured
+domain’s packaged defaults where available. <code class="docutils literal notranslate"><span class="pre">country_file</span></code> still selects
+reporting geometry independently. The modern replacements retain labelled
+map values and attributes.</p></li>
+<li><p><strong>The legacy flat writer is removed.</strong> Configured <code class="docutils literal notranslate"><span class="pre">basis_output_path</span></code> and
+<code class="docutils literal notranslate"><span class="pre">BasisFunctions.save</span></code> write retained artifacts to the chosen path. For a
+dated flat file, export a single <code class="docutils literal notranslate"><span class="pre">flat_basis()</span></code> partition with the singleton
+<code class="docutils literal notranslate"><span class="pre">time</span></code> coordinate restored from the start date, as shown in
+<a class="reference internal" href="../usage/legacy_and_migration.html#retained-basis-migration"><span class="std std-ref">Retained basis and prepared-input capabilities</span></a>. This preserves the date used by readers of
+the old format.</p></li>
+</ul>
+<p>On the PR 1158 branch, <code class="docutils literal notranslate"><span class="pre">tests/test_basis_paths.py</span></code> exercises exact artifacts,
+labelled partition reads and support-map preflight, and
+<code class="docutils literal notranslate"><span class="pre">tests/test_basis_functions.py</span></code> checks exact and packaged map data. A synthetic
+NetCDF round trip using the dated export recipe verified that
+<code class="docutils literal notranslate"><span class="pre">load_basis_partition</span></code> can select the original start date and recover the
+same partition labels. This validation covers resource and artifact behavior.</p>
+</section>
 <section id="fixture-format-and-rerun">
 <h2>Fixture format and rerun<a class="headerlink" href="#fixture-format-and-rerun" title="Link to this heading">#</a></h2>
 <p><code class="docutils literal notranslate"><span class="pre">tests/fixtures/migration_960/resources/cases.json</span></code> contains original inputs,
@@ -696,6 +731,7 @@ No inference equivalence is claimed.</p>
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#revisions-and-evidence-classes">Revisions and evidence classes</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#ledger">Ledger</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#basis-adapter-disposition-30-november-2026">Basis adapter disposition, 30 November 2026</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#fixture-format-and-rerun">Fixture format and rerun</a></li>
 </ul>
   </nav></div>

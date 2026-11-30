@@ -644,8 +644,9 @@ outside a preparation checkpoint directory.</p>
 <p>A selected retained artifact supplies its operator and metadata to new
 preparation. The runner resolves current native prior flux once after filtering
 and binds it with <code class="docutils literal notranslate"><span class="pre">BasisFunctions.reuse_operator</span></code>; the saved flux payload is
-not read. Generated-basis weights use only the first requested source (or the
-first source mapping entry), while retained flux includes all runtime sources.
+not read. Generated-basis weights come from the filtered sites’ responses
+(see <a class="reference internal" href="legacy_and_migration.html#generated-basis-weights"><span class="std std-ref">Generated-basis weights</span></a>), while retained flux includes all runtime
+sources.
 These resolved arrays are local scientific inputs, not configuration fields.
 <code class="docutils literal notranslate"><span class="pre">BasisFunctions.load</span></code> has a separate reconstruction contract: it restores the
 complete saved basis with its saved prior, without acquisition. See the
@@ -689,21 +690,14 @@ sample loading; PARIS products require <code class="docutils literal notranslate
 requiring a written-product destination. Preparation-only workflows do not
 require reporting resources. Packaged tutorial fixtures remain usable when
 explicitly selected.</p>
-<p>For devel/0.8, saving a basis uses the retained modern artifact by default.
-For historical callers, <code class="docutils literal notranslate"><span class="pre">basis.compatibility.make_basis_functions</span></code> accepts
-<code class="docutils literal notranslate"><span class="pre">basis_output_format=&quot;legacy&quot;</span></code> as explicit opt-in. This is an adapter option,
-not a canonical <code class="docutils literal notranslate"><span class="pre">RhimeConfig</span></code> field.
-Its independent retention/deprecation decisions remain with #951; the
-<a class="reference internal" href="legacy_and_migration.html"><span class="doc">development boundary</span></a> does not remove this
-capability. Basis artifacts are independent of the final inversion product’s
-<code class="docutils literal notranslate"><span class="pre">output_format</span></code>.</p>
+<p>Saving a basis writes the retained modern artifact. Basis artifacts are
+independent of the final inversion product’s <code class="docutils literal notranslate"><span class="pre">output_format</span></code>.</p>
 <p>Historical <code class="docutils literal notranslate"><span class="pre">fp_basis_case</span></code> / <code class="docutils literal notranslate"><span class="pre">basis_directory</span></code> discovery, directory-style
-basis outputs, <code class="docutils literal notranslate"><span class="pre">emissions_name</span></code> and legacy artifact
-adaptation belong to the compatibility boundary. Deprecated public
-<code class="docutils literal notranslate"><span class="pre">make_basis_functions</span></code> and <code class="docutils literal notranslate"><span class="pre">load_basis_functions</span></code> adapters live in
-<code class="docutils literal notranslate"><span class="pre">basis.compatibility</span></code> and invoke canonical modern operations. Their independent
-dispositions remain with #951; HBMCMC retirement does not authorize their removal. Migrate a
-case/directory pair to an explicit artifact and output destination:</p>
+basis outputs and flat basis writing are not supported. The
+<code class="docutils literal notranslate"><span class="pre">basis.compatibility</span></code> module and its <code class="docutils literal notranslate"><span class="pre">make_basis_functions</span></code> and
+<code class="docutils literal notranslate"><span class="pre">load_basis_functions</span></code> adapters have been removed; call <code class="docutils literal notranslate"><span class="pre">prepare_basis</span></code>
+with exact paths and resolved maps. Migrate a case/directory pair to an
+explicit artifact and output destination:</p>
 <div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="c1"># Before: fp_basis_case="monthly", basis_directory="/data/bases"</span>
 <span class="c1">#         basis_output_path="/data/generated" (historical directory)</span>
 <span class="n">options</span><span class="p">[</span><span class="s2">"basis_path"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"/data/bases/selected-month.nc"</span>
@@ -711,8 +705,8 @@ case/directory pair to an explicit artifact and output destination:</p>
 <span class="n">options</span><span class="p">[</span><span class="s2">"landsea_path"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"/data/maps/classes.nc"</span>
 </pre></div>
 </div>
-<p>The first requested flux source still determines generated-basis weighting;
-all runtime sources are retained. A selected saved basis takes precedence over
+<p>Generated bases use <a class="reference internal" href="legacy_and_migration.html#generated-basis-weights"><span class="std std-ref">retained observation responses</span></a>.
+All runtime sources are retained. A selected saved basis takes precedence over
 generation.</p>
 <p>Boundary-condition basis options form one nested <code class="docutils literal notranslate"><span class="pre">bc_basis</span></code> group with
 <code class="docutils literal notranslate"><span class="pre">paths</span></code>, <code class="docutils literal notranslate"><span class="pre">algorithm</span></code> and <code class="docutils literal notranslate"><span class="pre">split_height</span></code> fields. Python requests and JSON

@@ -638,8 +638,8 @@ recorded source association to select a sector:</p>
 <p>The model uses one two-dimensional sensitivity <code class="docutils literal notranslate"><span class="pre">hx</span></code> and one total flux
 concentration contribution <code class="docutils literal notranslate"><span class="pre">mu</span></code>. Rectangular prepared <code class="docutils literal notranslate"><span class="pre">H</span></code> is packed only
 for model construction; the prepared inputs and retained basis remain unchanged.
-The first requested <code class="docutils literal notranslate"><span class="pre">flux_sources</span></code> entry supplies automatic basis weighting.
-Changing the order of <code class="docutils literal notranslate"><span class="pre">sector_sources</span></code> does not change that preparation choice.</p>
+Generated bases use the sum of per-source mean response magnitudes across
+retained observations. See <a class="reference internal" href="legacy_and_migration.html#generated-basis-weights"><span class="std std-ref">Generated-basis weights</span></a> for the weighting rules.</p>
 <p>The returned value is the modern, serializable scientific result, including with
 <code class="docutils literal notranslate"><span class="pre">output_format=&quot;none&quot;</span></code>. <code class="docutils literal notranslate"><span class="pre">output_format=&quot;inv_out&quot;</span></code> requests its file export;
 <code class="docutils literal notranslate"><span class="pre">save_inversion_output</span></code> and <code class="docutils literal notranslate"><span class="pre">save_trace</span></code> control optional exports. Current

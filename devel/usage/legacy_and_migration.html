@@ -47,6 +47,7 @@
     <script src="../_static/thebelab-helper.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/require.js/2.3.4/require.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/@jupyter-widgets/html-manager@^1.0.1/dist/embed-amd.js"></script>
+    <script defer="defer" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"></script>
     <script>DOCUMENTATION_OPTIONS.pagename = 'usage/legacy_and_migration';</script>
     <script>
         DOCUMENTATION_OPTIONS.theme_version = '0.21.0';
@@ -917,8 +918,8 @@ codecs and final product formats are preserved; this migration does not convert
 below are unsupported in modern runners and acquisition. Convert the intended
 settings explicitly; runners and <code class="docutils literal notranslate"><span class="pre">RhimeConfig.from_params</span></code> do not translate
 aliases or emit alias deprecation warnings.</p>
-<div class="pst-scrollable-table-container"><table class="table" id="id5">
-<caption><span class="caption-text">Fixedbasis-to-RHIME names</span><a class="headerlink" href="#id5" title="Link to this table">#</a></caption>
+<div class="pst-scrollable-table-container"><table class="table" id="id6">
+<caption><span class="caption-text">Fixedbasis-to-RHIME names</span><a class="headerlink" href="#id6" title="Link to this table">#</a></caption>
 <colgroup>
 <col style="width: 28.0%" />
 <col style="width: 24.0%" />
@@ -1103,8 +1104,8 @@ replacement API. Current <code class="docutils literal notranslate"><span class=
 using the non-robust residual standard deviation.</p>
 <p>Code that imported fixed-basis preparation or model helpers should move to
 the retained RHIME abstractions:</p>
-<div class="pst-scrollable-table-container"><table class="table" id="id6">
-<caption><span class="caption-text">Removed helper mappings</span><a class="headerlink" href="#id6" title="Link to this table">#</a></caption>
+<div class="pst-scrollable-table-container"><table class="table" id="id7">
+<caption><span class="caption-text">Removed helper mappings</span><a class="headerlink" href="#id7" title="Link to this table">#</a></caption>
 <colgroup>
 <col style="width: 38.0%" />
 <col style="width: 30.0%" />
@@ -1208,27 +1209,102 @@ of spelling changes; use matching 0.7 software for historical scientific quirks.
 The original observations and modern comparisons are preserved separately in
 <a class="reference internal" href="../development/migration_960.html"><span class="doc">Migration evidence before compatibility removal</span></a>.</p>
 </section>
+<section id="generated-basis-weights">
+<span id="id5"></span><h2>Generated-basis weights<a class="headerlink" href="#generated-basis-weights" title="Link to this heading">#</a></h2>
+<p>Generated partitions are now fitted to response-magnitude weights computed from
+the observation-indexed responses that preparation already holds, instead of
+the mean raw footprint times the mean flux of the first requested source. Let
+<span class="math notranslate nohighlight">\(R_s(o)\)</span> be the gridded response of sector <span class="math notranslate nohighlight">\(s\)</span> at observation
+<span class="math notranslate nohighlight">\(o\)</span> retained after filtering:</p>
+<ul class="simple">
+<li><p>when sectors share one scaling state (standard and nested RHIME), weights are
+<span class="math notranslate nohighlight">\(\mathrm{mean}_o\,|\sum_s R_s(o)|\)</span>, using the selected-source total
+<code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code>. Opposing sector responses cancel before the absolute value;</p></li>
+<li><p>when sectors keep separate scaling states on one partition (multisector RHIME),
+weights are <span class="math notranslate nohighlight">\(\sum_s \mathrm{mean}_o\,|R_s(o)|\)</span>, using
+<code class="docutils literal notranslate"><span class="pre">fp_x_flux_sectoral</span></code>. Cancellation between sectors does not remove
+resolution.</p></li>
+</ul>
+<p>The absolute value is taken per observation, so temporal sign changes cannot
+cancel. Observations are pooled across sites by count. By default the rule
+follows from the model’s state layout. Fixed-outer and nested generation use the
+same rule for their inner regions.</p>
+<p>Callers may choose the rule explicitly with <code class="docutils literal notranslate"><span class="pre">weight_rule=&quot;abs_of_sum&quot;</span></code> or
+<code class="docutils literal notranslate"><span class="pre">weight_rule=&quot;sum_of_abs&quot;</span></code> on <code class="docutils literal notranslate"><span class="pre">prepare_basis</span></code>, <code class="docutils literal notranslate"><span class="pre">basis_weights_from_data</span></code>
+and <code class="docutils literal notranslate"><span class="pre">fixed_outer_regions_basis_from_data</span></code>; <code class="docutils literal notranslate"><span class="pre">None</span></code> keeps the layout default.
+<code class="docutils literal notranslate"><span class="pre">&quot;abs_of_sum&quot;</span></code> can suit a partition shared by separately scaled sectors whose
+scalings are positively correlated, such as GPP and TER, where their perturbations
+partly cancel in the net flux and resolution should follow the net signal.
+<code class="docutils literal notranslate"><span class="pre">&quot;sum_of_abs&quot;</span></code> needs source-resolved responses, so it requires
+<code class="docutils literal notranslate"><span class="pre">multisector=True</span></code>. The option is not yet exposed in RHIME configuration.</p>
+<p><strong>Generated partitions, and therefore fitted results, may change.</strong> For a
+time-varying or signed flux the new weights deliberately differ from the old
+product of separately averaged footprint and flux, and all selected sources now
+contribute. Reusing a saved operator through <code class="docutils literal notranslate"><span class="pre">basis_path</span></code> is unaffected.</p>
+<p>Generation no longer reads raw footprints, so merged inputs need only
+<code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code> (or <code class="docutils literal notranslate"><span class="pre">fp_x_flux_sectoral</span></code>). Workflows can drop <code class="docutils literal notranslate"><span class="pre">fp</span></code> and a
+history-resolved <code class="docutils literal notranslate"><span class="pre">fp_time_resolved</span></code> once the response is formed, unless
+another selected consumer needs them: the <code class="docutils literal notranslate"><span class="pre">local_influence</span></code> filter still
+requires <code class="docutils literal notranslate"><span class="pre">fp</span></code> or a precomputed <code class="docutils literal notranslate"><span class="pre">local_ratio</span></code> variable and reports a clear
+error otherwise. API changes:</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">prepare_basis</span></code> no longer accepts <code class="docutils literal notranslate"><span class="pre">weighting_flux</span></code>; pass
+<code class="docutils literal notranslate"><span class="pre">multisector=True</span></code> when sectors have separate states, and optionally
+<code class="docutils literal notranslate"><span class="pre">weight_rule</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">basis_weights_from_data(site_data,</span> <span class="pre">*,</span> <span class="pre">multisector=False,</span> <span class="pre">weight_rule=None,</span>
+<span class="pre">mask=None)</span></code> no longer accepts a flux or <code class="docutils literal notranslate"><span class="pre">abs_flux</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">fixed_outer_regions_basis_from_data</span></code> takes native <code class="docutils literal notranslate"><span class="pre">flux</span></code> only for its grid,
+plus <code class="docutils literal notranslate"><span class="pre">multisector</span></code> and <code class="docutils literal notranslate"><span class="pre">weight_rule</span></code>; <code class="docutils literal notranslate"><span class="pre">abs_flux</span></code> is removed.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">paired_abs_response_weights</span></code> is removed; use <code class="docutils literal notranslate"><span class="pre">basis_weights_from_data</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">MergedData.validate_scientific_inputs</span></code> and <code class="docutils literal notranslate"><span class="pre">merged_site_schema</span></code> no longer
+accept <code class="docutils literal notranslate"><span class="pre">require_footprints</span></code>.</p></li>
+</ul>
+</section>
 <section id="retained-basis-and-prepared-input-capabilities">
-<h2>Retained basis and prepared-input capabilities<a class="headerlink" href="#retained-basis-and-prepared-input-capabilities" title="Link to this heading">#</a></h2>
+<span id="retained-basis-migration"></span><h2>Retained basis and prepared-input capabilities<a class="headerlink" href="#retained-basis-and-prepared-input-capabilities" title="Link to this heading">#</a></h2>
 <p>Modern acquisition uses <code class="docutils literal notranslate"><span class="pre">MergedData.from_options</span></code> or direct dataset
 construction. Modern runners resolve native prior flux once with
 <code class="docutils literal notranslate"><span class="pre">native_flux.resolve_runtime_flux(merged.flux_data,</span> <span class="pre">split_by_sectors=...)</span></code>.
 Modern <code class="docutils literal notranslate"><span class="pre">prepare_basis</span></code> accepts explicit <code class="docutils literal notranslate"><span class="pre">site_data</span></code>, resolved <code class="docutils literal notranslate"><span class="pre">runtime_flux</span></code>
-and singular <code class="docutils literal notranslate"><span class="pre">weighting_flux</span></code> arrays, an exact <code class="docutils literal notranslate"><span class="pre">basis_path</span></code> input,
+arrays, an exact <code class="docutils literal notranslate"><span class="pre">basis_path</span></code> input,
 and resolved scientific map arrays. The <code class="docutils literal notranslate"><span class="pre">output_path</span></code> argument has been
 removed: call <code class="docutils literal notranslate"><span class="pre">basis.save(selected_path)</span></code> on the returned object to export
 it. Configured runners own <code class="docutils literal notranslate"><span class="pre">basis_output_path</span></code> and preserve export metadata.
-Historical run selectors are unsupported in modern runners.
-Flat-file adaptation and explicit legacy writing remain in
-<code class="docutils literal notranslate"><span class="pre">basis.compatibility</span></code> pending the independent #951 dispositions; removing HBMCMC
-does not authorize removing these adapters. See <a class="reference internal" href="rhime_configuration.html"><span class="doc">Advanced RHIME configuration</span></a> for the
-modern basis artifact default, explicit legacy opt-in, and migration examples. For reusable
+Historical run selectors are unsupported in modern runners.</p>
+<p>The <code class="docutils literal notranslate"><span class="pre">basis.compatibility</span></code> module has been removed, together with its
+<code class="docutils literal notranslate"><span class="pre">make_basis_functions</span></code>, <code class="docutils literal notranslate"><span class="pre">load_basis_functions</span></code>,
+<code class="docutils literal notranslate"><span class="pre">load_country_region_classes</span></code> and <code class="docutils literal notranslate"><span class="pre">load_intem_outer_regions</span></code> exports.
+Replace them as follows:</p>
+<ul>
+<li><p><code class="docutils literal notranslate"><span class="pre">make_basis_functions</span></code> without <code class="docutils literal notranslate"><span class="pre">fp_basis_case</span></code>: call <code class="docutils literal notranslate"><span class="pre">prepare_basis</span></code>
+with <code class="docutils literal notranslate"><span class="pre">runtime_flux=resolve_runtime_flux(flux_data,</span> <span class="pre">split_by_sectors=...)</span></code>,
+<code class="docutils literal notranslate"><span class="pre">multisector=split_by_sectors</span></code> and resolved <code class="docutils literal notranslate"><span class="pre">landsea_classes</span></code> /
+<code class="docutils literal notranslate"><span class="pre">outer_regions</span></code> maps, then <code class="docutils literal notranslate"><span class="pre">basis.save(path)</span></code> to export it.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">fp_basis_case</span></code> + <code class="docutils literal notranslate"><span class="pre">basis_directory</span></code> or <code class="docutils literal notranslate"><span class="pre">load_basis_functions</span></code>: pass the
+exact retained artifact as <code class="docutils literal notranslate"><span class="pre">prepare_basis(basis_path=...)</span></code>, or a flat
+partition read with <code class="docutils literal notranslate"><span class="pre">load_basis_partition</span></code> as <code class="docutils literal notranslate"><span class="pre">basis_partition</span></code>.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">load_country_region_classes</span></code> / <code class="docutils literal notranslate"><span class="pre">load_intem_outer_regions</span></code>: call
+<code class="docutils literal notranslate"><span class="pre">load_basis_support_map(path,</span> <span class="pre">&quot;country&quot;)</span></code> or
+<code class="docutils literal notranslate"><span class="pre">load_basis_support_map(path,</span> <span class="pre">&quot;region&quot;)</span></code>; <code class="docutils literal notranslate"><span class="pre">packaged_basis_support_path</span></code>
+selects a packaged map for a domain.</p></li>
+<li><p>For an export that used <code class="docutils literal notranslate"><span class="pre">basis_output_format=&quot;legacy&quot;</span></code>, restore the
+singleton <code class="docutils literal notranslate"><span class="pre">time</span></code> coordinate using the inversion start date.
+<code class="docutils literal notranslate"><span class="pre">flat_basis()</span></code> supplies the <code class="docutils literal notranslate"><span class="pre">basis</span></code> variable for a single partition.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>
+
+<span class="n">flat</span> <span class="o">=</span> <span class="n">basis</span><span class="o">.</span><span class="n">flat_basis</span><span class="p">()</span>
+<span class="n">flat</span><span class="o">.</span><span class="n">expand_dims</span><span class="p">(</span><span class="n">time</span><span class="o">=</span><span class="p">[</span><span class="n">pd</span><span class="o">.</span><span class="n">Timestamp</span><span class="p">(</span><span class="n">start_date</span><span class="p">)])</span><span class="o">.</span><span class="n">to_netcdf</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+</pre></div>
+</div>
+</li>
+</ul>
+<p>See <a class="reference internal" href="rhime_configuration.html"><span class="doc">Advanced RHIME configuration</span></a> for the modern basis artifact default and
+migration examples. For reusable
 RHIME runs, save <code class="docutils literal notranslate"><span class="pre">PreparedInputs</span></code>; historical merged-data files require
 matching older software.</p>
-<p>Independent flat-partition basis adapters resolve native flux once at their
-compatibility boundary. <code class="docutils literal notranslate"><span class="pre">basis_functions_from_flat_basis</span></code> now accepts
+<p><code class="docutils literal notranslate"><span class="pre">basis_functions_from_flat_basis</span></code> now accepts
 <code class="docutils literal notranslate"><span class="pre">flux=</span></code> rather than source datasets and a combination flag. Weight builders
-accept one <code class="docutils literal notranslate"><span class="pre">weighting_flux</span></code> array rather than a source dictionary and selector.</p>
+no longer accept a weighting flux; see <a class="reference internal" href="#generated-basis-weights"><span class="std std-ref">Generated-basis weights</span></a>.</p>
 <p>For new preparation, <code class="docutils literal notranslate"><span class="pre">BasisFunctions.reuse_operator(path,</span> <span class="pre">flux=runtime_flux)</span></code>
 reuses the saved partition and binds the current prior without reading the saved
 flux payload. <code class="docutils literal notranslate"><span class="pre">prepare_basis(basis_path=...,</span> <span class="pre">...)</span></code> performs that operation.
@@ -1304,6 +1380,7 @@ deferred to #829.</p>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#merged-data-acquisition-and-prepared-input-reuse">Merged-data acquisition and prepared-input reuse</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#removed-interfaces">Removed interfaces</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#scientific-compatibility">Scientific compatibility</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#generated-basis-weights">Generated-basis weights</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#retained-basis-and-prepared-input-capabilities">Retained basis and prepared-input capabilities</a></li>
 </ul>
   </nav></div>

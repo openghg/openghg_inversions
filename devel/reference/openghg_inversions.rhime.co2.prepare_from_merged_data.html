@@ -371,7 +371,6 @@
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.affine_flux_map_io.html">openghg_inversions.basis.affine_flux_map_io</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.basis_functions.html">openghg_inversions.basis.basis_functions</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.boundary.html">openghg_inversions.basis.boundary</a></li>
-<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.compatibility.html">openghg_inversions.basis.compatibility</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.covariance_products.html">openghg_inversions.basis.covariance_products</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.layout.html">openghg_inversions.basis.layout</a></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.basis.operators.html">openghg_inversions.basis.operators</a></li>
@@ -639,14 +638,14 @@
 <span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.rhime.co2.prepare_from_merged_data.prepare_co2_from_merged_data" title="Link to this definition">#</a></dt>
 <dd><p>Build coherent CO2 inputs and their affine companion from acquired data.</p>
 <p>All sources share a dimensionless native scaling field. Their summed
-response is the native sensitivity, and the first source weights basis design.
+response is the native sensitivity and its magnitude weights basis generation.
 The same operation handles supplied and freshly acquired merged data.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>merged_data</strong> (<a class="reference internal" href="openghg_inversions.inversion_data.acquisition.html#openghg_inversions.inversion_data.acquisition.MergedData" title="openghg_inversions.inversion_data.acquisition.MergedData"><em>MergedData</em></a>) – Borrowed observations, transport and native flux.</p></li>
 <li><p><strong>config</strong> (<a class="reference internal" href="openghg_inversions.rhime.co2.configuration.html#openghg_inversions.rhime.co2.configuration.Co2NativePreparationConfig" title="openghg_inversions.rhime.co2.configuration.Co2NativePreparationConfig"><em>Co2NativePreparationConfig</em></a>) – Resolved choices for native scientific preparation.</p></li>
-<li><p><strong>flux_sources</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><em>tuple</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>...</em><em>]</em>) – Requested inventories in basis-weighting order.</p></li>
+<li><p><strong>flux_sources</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><em>tuple</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><em>...</em><em>]</em>) – Requested inventories represented in the merged response.</p></li>
 <li><p><strong>resources</strong> (<a class="reference internal" href="#openghg_inversions.rhime.co2.prepare_from_merged_data.Co2PreparationResources" title="openghg_inversions.rhime.co2.prepare_from_merged_data.Co2PreparationResources"><em>Co2PreparationResources</em></a>) – Basis and centering resources resolved for these choices.</p></li>
 <li><p><strong>domain</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Requested transport domain.</p></li>
 <li><p><strong>start_date</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Requested window start.</p></li>
