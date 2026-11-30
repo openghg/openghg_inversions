@@ -776,6 +776,311 @@ Dense batches still fill a preallocated complete quadratic observation
 covariance. Changing the batch size changes execution only, not the scientific
 inputs or requested numerical form.</p>
 </section>
+<section id="calibrating-native-amplitudes">
+<h2>Calibrating native amplitudes<a class="headerlink" href="#calibrating-native-amplitudes" title="Link to this heading">#</a></h2>
+<p><a class="reference internal" href="../reference/openghg_inversions.native_b_calibration.html#openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes" title="openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes"><code class="xref py py-func docutils literal notranslate"><span class="pre">openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes()</span></code></a>
+chooses the native grid-cell standard deviation of each source, and optionally
+of each amplitude class, so that the prior SD of declared total-flux
+functionals matches requested relative or absolute targets. The two examples
+below come from the verification games; the rest of this section refers back to
+them.</p>
+<section id="example-relative-targets-on-domain-and-country-totals">
+<span id="native-b-calibration-example"></span><h3>Example: relative targets on domain and country totals<a class="headerlink" href="#example-relative-targets-on-domain-and-country-totals" title="Link to this heading">#</a></h3>
+<p>An earlier verification-games calibration (the <code class="docutils literal notranslate"><span class="pre">direct-europe-sector</span></code> mode
+of its <code class="docutils literal notranslate"><span class="pre">calibrate_regional_land_b_amplitudes</span></code>) stated its uncertainty as
+targets on the inner-European domain total of each source:</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<colgroup>
+<col style="width: 30.0%" />
+<col style="width: 30.0%" />
+<col style="width: 40.0%" />
+</colgroup>
+<thead>
+<tr class="row-odd"><th class="head"><p>Source</p></th>
+<th class="head"><p>Functional</p></th>
+<th class="head"><p>Target prior SD</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>Fossil fuel (FF)</p></td>
+<td><p>inner-European total</p></td>
+<td><p>10% of the total</p></td>
+</tr>
+<tr class="row-odd"><td><p>Gross primary production (GPP)</p></td>
+<td><p>inner-European total</p></td>
+<td><p>10% of the total</p></td>
+</tr>
+<tr class="row-even"><td><p>Terrestrial ecosystem respiration (TER)</p></td>
+<td><p>inner-European total</p></td>
+<td><p>10% of the total</p></td>
+</tr>
+<tr class="row-odd"><td><p>Ocean</p></td>
+<td><p>inner-European total</p></td>
+<td><p>50% of the total</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Its <code class="docutils literal notranslate"><span class="pre">per-source-country</span></code> rule (<code class="docutils literal notranslate"><span class="pre">calibrate_native_b_amplitudes</span></code> in
+<code class="docutils literal notranslate"><span class="pre">verification-games</span></code>) instead asked for 50% of each of four
+country totals, Great Britain, Germany, France and Italy (<code class="docutils literal notranslate"><span class="pre">GBR</span></code>, <code class="docutils literal notranslate"><span class="pre">DEU</span></code>,
+<code class="docutils literal notranslate"><span class="pre">FRA</span></code>, <code class="docutils literal notranslate"><span class="pre">ITA</span></code>), for every land source, and took the median over the
+countries. Both are written as labelled targets, with <code class="docutils literal notranslate"><span class="pre">flux</span></code> over
+<code class="docutils literal notranslate"><span class="pre">(source,</span> <span class="pre">time,</span> <span class="pre">lat,</span> <span class="pre">lon)</span></code> and <code class="docutils literal notranslate"><span class="pre">weights</span></code> holding each mask times cell area
+over <code class="docutils literal notranslate"><span class="pre">(functional,</span> <span class="pre">lat,</span> <span class="pre">lon)</span></code>:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">xarray</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">xr</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">openghg_inversions.native_b_calibration</span><span class="w"> </span><span class="kn">import</span> <span class="n">calibrate_native_b_amplitudes</span>
+
+<span class="n">europe</span> <span class="o">=</span> <span class="n">xr</span><span class="o">.</span><span class="n">DataArray</span><span class="p">(</span>
+    <span class="p">[[</span><span class="mf">0.10</span><span class="p">,</span> <span class="mf">0.10</span><span class="p">,</span> <span class="mf">0.10</span><span class="p">,</span> <span class="mf">0.50</span><span class="p">]],</span>
+    <span class="n">dims</span><span class="o">=</span><span class="p">(</span><span class="s2">"functional"</span><span class="p">,</span> <span class="s2">"source"</span><span class="p">),</span>
+    <span class="n">coords</span><span class="o">=</span><span class="p">{</span><span class="s2">"functional"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"EUROPE_INNER"</span><span class="p">],</span> <span class="s2">"source"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"FF"</span><span class="p">,</span> <span class="s2">"GPP"</span><span class="p">,</span> <span class="s2">"TER"</span><span class="p">,</span> <span class="s2">"OCEAN"</span><span class="p">]},</span>
+<span class="p">)</span>
+<span class="n">result</span> <span class="o">=</span> <span class="n">calibrate_native_b_amplitudes</span><span class="p">(</span>
+    <span class="n">flux</span><span class="p">,</span>
+    <span class="n">weights</span><span class="p">,</span>
+    <span class="n">covariance</span><span class="o">=</span><span class="n">unit_kernel</span><span class="p">,</span>  <span class="c1"># sigma=1, e.g. SeparableExponentialCovariance</span>
+    <span class="n">target_relative_sd</span><span class="o">=</span><span class="n">europe</span><span class="p">,</span>
+    <span class="n">statistic</span><span class="o">=</span><span class="s2">"geometric-mean"</span><span class="p">,</span>  <span class="c1"># one target per source: every statistic is exact</span>
+    <span class="n">cancellation_floor</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>  <span class="c1"># the plain |sum q| scale of the verification games</span>
+<span class="p">)</span>
+<span class="n">result</span><span class="o">.</span><span class="n">amplitudes</span>  <span class="c1"># native grid-cell SD over (source, time)</span>
+<span class="n">result</span><span class="o">.</span><span class="n">diagnostics</span><span class="o">.</span><span class="n">to_dataframe</span><span class="p">()</span>  <span class="c1"># achieved against requested SD per region</span>
+
+<span class="n">countries</span> <span class="o">=</span> <span class="n">xr</span><span class="o">.</span><span class="n">DataArray</span><span class="p">(</span>
+    <span class="p">[</span><span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.5</span><span class="p">],</span>
+    <span class="n">dims</span><span class="o">=</span><span class="s2">"functional"</span><span class="p">,</span>
+    <span class="n">coords</span><span class="o">=</span><span class="p">{</span><span class="s2">"functional"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"GBR"</span><span class="p">,</span> <span class="s2">"DEU"</span><span class="p">,</span> <span class="s2">"FRA"</span><span class="p">,</span> <span class="s2">"ITA"</span><span class="p">]},</span>
+<span class="p">)</span>
+<span class="n">by_country</span> <span class="o">=</span> <span class="n">calibrate_native_b_amplitudes</span><span class="p">(</span>
+    <span class="n">flux</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">source</span><span class="o">=</span><span class="p">[</span><span class="s2">"FF"</span><span class="p">,</span> <span class="s2">"GPP"</span><span class="p">,</span> <span class="s2">"TER"</span><span class="p">]),</span>
+    <span class="n">weights</span><span class="p">,</span>
+    <span class="n">covariance</span><span class="o">=</span><span class="n">unit_kernel</span><span class="p">,</span>
+    <span class="n">target_relative_sd</span><span class="o">=</span><span class="n">countries</span><span class="p">,</span>  <span class="c1"># functionals without a target are diagnostic</span>
+    <span class="n">statistic</span><span class="o">=</span><span class="s2">"median"</span><span class="p">,</span>
+    <span class="n">cancellation_floor</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p>Functionals in <code class="docutils literal notranslate"><span class="pre">weights</span></code> that have no target, such as other countries, are
+not fitted but still get achieved SDs in the diagnostics. The test suite
+reproduces both rules against amplitudes frozen from the verification-games
+code. The production prior that followed was a fit of this kind to January
+alone, with 6% rather than 10% for GPP and TER, whose GPP and TER amplitudes
+were then multiplied by 1.7 and used for every month; see
+<a class="reference internal" href="#native-b-calibration-slices"><span class="std std-ref">Slices and frozen policies</span></a> for checking such a policy.</p>
+</section>
+<section id="example-matching-reference-prior-sds-across-six-countries">
+<span id="native-b-calibration-anchor-example"></span><h3>Example: matching reference prior SDs across six countries<a class="headerlink" href="#example-matching-reference-prior-sds-across-six-countries" title="Link to this heading">#</a></h3>
+<p>Absolute targets (<code class="docutils literal notranslate"><span class="pre">target_sd</span></code>) hold the prior uncertainty of chosen totals
+fixed while something else changes. A later verification-games experiment
+lengthened the native correlation length from 1.5° to 3° and kept the
+country-level prior uncertainty comparable. Its references were the
+country-total prior SDs of the production covariance (1.5°, with the UOB BASE
+prior) for fossil fuel, GPP and TER in six countries: Great Britain, France,
+Germany, Finland, the Netherlands and Poland (<code class="docutils literal notranslate"><span class="pre">GBR</span></code>, <code class="docutils literal notranslate"><span class="pre">FRA</span></code>, <code class="docutils literal notranslate"><span class="pre">DEU</span></code>,
+<code class="docutils literal notranslate"><span class="pre">FIN</span></code>, <code class="docutils literal notranslate"><span class="pre">NLD</span></code>, <code class="docutils literal notranslate"><span class="pre">POL</span></code>), for January and July 2021. One amplitude per source
+and month at 3° made the geometric mean of the six achieved-to-reference SD
+ratios one, which is what <code class="docutils literal notranslate"><span class="pre">statistic=&quot;geometric-mean&quot;</span></code> computes.</p>
+<p>The reference SDs are themselves the achieved SDs of the reference
+covariance, so <code class="docutils literal notranslate"><span class="pre">evaluate_native_b_amplitudes</span></code> gives them, in the units of the
+weighted flux totals. This reuses <code class="docutils literal notranslate"><span class="pre">flux</span></code> and <code class="docutils literal notranslate"><span class="pre">weights</span></code> from the
+<a class="reference internal" href="#native-b-calibration-example"><span class="std std-ref">first example</span></a>, with <code class="docutils literal notranslate"><span class="pre">weights</span></code> also
+holding the six country masks:</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">openghg_inversions.native_b_calibration</span><span class="w"> </span><span class="kn">import</span> <span class="n">evaluate_native_b_amplitudes</span>
+
+<span class="n">land_sources</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"FF"</span><span class="p">,</span> <span class="s2">"GPP"</span><span class="p">,</span> <span class="s2">"TER"</span><span class="p">]</span>
+<span class="n">focus_countries</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"GBR"</span><span class="p">,</span> <span class="s2">"FRA"</span><span class="p">,</span> <span class="s2">"DEU"</span><span class="p">,</span> <span class="s2">"FIN"</span><span class="p">,</span> <span class="s2">"NLD"</span><span class="p">,</span> <span class="s2">"POL"</span><span class="p">]</span>
+
+<span class="c1"># Production amplitudes, frozen for every month, on the 1.5 degree kernel.</span>
+<span class="n">production</span> <span class="o">=</span> <span class="n">xr</span><span class="o">.</span><span class="n">DataArray</span><span class="p">([</span><span class="mf">0.829</span><span class="p">,</span> <span class="mf">0.994</span><span class="p">,</span> <span class="mf">1.177</span><span class="p">],</span> <span class="n">dims</span><span class="o">=</span><span class="s2">"source"</span><span class="p">,</span> <span class="n">coords</span><span class="o">=</span><span class="p">{</span><span class="s2">"source"</span><span class="p">:</span> <span class="n">land_sources</span><span class="p">})</span>
+<span class="n">reference</span> <span class="o">=</span> <span class="n">evaluate_native_b_amplitudes</span><span class="p">(</span>
+    <span class="n">flux</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">source</span><span class="o">=</span><span class="n">land_sources</span><span class="p">),</span>
+    <span class="n">weights</span><span class="p">,</span>
+    <span class="n">production</span><span class="p">,</span>
+    <span class="n">covariance</span><span class="o">=</span><span class="n">unit_kernel_1p5deg</span><span class="p">,</span>  <span class="c1"># sigma=1</span>
+    <span class="n">cancellation_floor</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
+    <span class="n">allow_broadcast</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>  <span class="c1"># one set of amplitudes for both months</span>
+<span class="p">)</span>
+<span class="n">reference_sd</span> <span class="o">=</span> <span class="n">reference</span><span class="p">[</span><span class="s2">"achieved_sd"</span><span class="p">]</span>  <span class="c1"># (source, functional, time)</span>
+
+<span class="n">anchored</span> <span class="o">=</span> <span class="n">calibrate_native_b_amplitudes</span><span class="p">(</span>
+    <span class="n">flux</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">source</span><span class="o">=</span><span class="n">land_sources</span><span class="p">),</span>
+    <span class="n">weights</span><span class="p">,</span>
+    <span class="n">covariance</span><span class="o">=</span><span class="n">unit_kernel_3deg</span><span class="p">,</span>  <span class="c1"># sigma=1</span>
+    <span class="n">target_sd</span><span class="o">=</span><span class="n">reference_sd</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">functional</span><span class="o">=</span><span class="n">focus_countries</span><span class="p">),</span>
+    <span class="n">statistic</span><span class="o">=</span><span class="s2">"geometric-mean"</span><span class="p">,</span>
+    <span class="n">cancellation_floor</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">anchored</span><span class="o">.</span><span class="n">diagnostics</span><span class="p">[</span><span class="s2">"achieved_to_target_ratio"</span><span class="p">]</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">functional</span><span class="o">=</span><span class="n">focus_countries</span><span class="p">)</span>
+</pre></div>
+</div>
+<p>In the experiment the individual ratios ranged from 0.83 to 1.12 across the
+three sources and two months. The longer kernel spreads each country’s
+uncertainty over fewer independent patches, and by different amounts in
+large and small countries, so one amplitude per source cannot hold all six
+exactly. The anchored amplitudes were almost the same in both months.</p>
+</section>
+<section id="definition">
+<h3>Definition<a class="headerlink" href="#definition" title="Link to this heading">#</a></h3>
+<p>For source <span class="math notranslate nohighlight">\(s\)</span> and functional weights <span class="math notranslate nohighlight">\(w_r\)</span> (for example a country
+mask times cell area) the native weights are <span class="math notranslate nohighlight">\(q_{sr} = F_s w_r\)</span>, and</p>
+<div class="math notranslate nohighlight">
+\[\operatorname{SD}_{sr} = \sqrt{q_{sr}^\mathsf{T} B_s q_{sr}}
+= a_s \sqrt{q_{sr}^\mathsf{T} K_s q_{sr}},\]</div>
+<p>where <span class="math notranslate nohighlight">\(K_s\)</span> is a unit-amplitude covariance action that the caller
+supplies as <code class="docutils literal notranslate"><span class="pre">covariance</span></code>: one action for every source, or a mapping from
+source label to its own action. Any
+<a class="reference internal" href="../reference/openghg_inversions.native_covariance.html#openghg_inversions.native_covariance.NativeCovarianceAction" title="openghg_inversions.native_covariance.NativeCovarianceAction"><code class="xref py py-class docutils literal notranslate"><span class="pre">NativeCovarianceAction</span></code></a> with a
+unit diagonal works, for example a
+<a class="reference internal" href="../reference/openghg_inversions.native_covariance.html#openghg_inversions.native_covariance.SeparableExponentialCovariance" title="openghg_inversions.native_covariance.SeparableExponentialCovariance"><code class="xref py py-class docutils literal notranslate"><span class="pre">SeparableExponentialCovariance</span></code></a>
+built with <code class="docutils literal notranslate"><span class="pre">sigma=1</span></code>, with or without class blocking, or a non-separable
+geodesic kernel. The calibration only applies the action, so the kernel is
+the caller’s choice and the calibrated amplitude is exactly the <code class="docutils literal notranslate"><span class="pre">sigma</span></code> of
+the covariance built with the same kernel. Each functional costs one action
+per source and amplitude class, so dense <span class="math notranslate nohighlight">\(B\)</span> is never formed. In the
+<a class="reference internal" href="#native-b-calibration-example"><span class="std std-ref">example</span></a>, <span class="math notranslate nohighlight">\(q_{sr}\)</span> for FF and
+<code class="docutils literal notranslate"><span class="pre">EUROPE_INNER</span></code> is the fossil flux times the inner-domain mask times cell
+area, and a 10% target asks for
+<span class="math notranslate nohighlight">\(a_\mathrm{FF} \sqrt{q^\mathsf{T} K q} = 0.1\,|\sum q|\)</span>.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">amplitude_classes</span></code> the amplitude varies by class,
+<span class="math notranslate nohighlight">\(B_s = D_s K_s D_s\)</span> with <span class="math notranslate nohighlight">\(D_s\)</span> holding <span class="math notranslate nohighlight">\(a_{sc}\)</span> on the cells
+of class <span class="math notranslate nohighlight">\(c\)</span>. The functionals used in the fit must see no correlation
+between amplitude classes in <span class="math notranslate nohighlight">\(K_s\)</span>, as when it is blocked by the same
+classes; otherwise the calibration refuses. With cross-class correlation the
+squared SD is quadratic in the amplitudes, and the same targets can be met by
+very different amplitudes. Without it the squared SD is linear in the squared
+amplitudes, and targets that separate the classes determine them uniquely.
+Untargeted (diagnostic) functionals may span correlated classes, and
+<code class="docutils literal notranslate"><span class="pre">evaluate_native_b_amplitudes</span></code> accepts per-class amplitudes on any kernel:
+for given amplitudes the SD <span class="math notranslate nohighlight">\(\sqrt{q^T D K D q}\)</span>, cross-class terms
+included, is unique.</p>
+<p>Relative targets refer to the cancellation-stabilized scale
+<span class="math notranslate nohighlight">\(\max(|\sum q|, f \sum |q|)\)</span> with floor fraction <span class="math notranslate nohighlight">\(f\)</span>
+(<code class="docutils literal notranslate"><span class="pre">cancellation_floor</span></code>, required, with no default), so a mixed-sign total that
+nearly cancels is flagged <code class="docutils literal notranslate"><span class="pre">cancellation</span></code> rather than given a near-zero SD
+target. <code class="docutils literal notranslate"><span class="pre">cancellation_floor=0</span></code> uses the plain <span class="math notranslate nohighlight">\(|\sum q|\)</span> scale; the
+choice changes only mixed-sign totals, such as ocean, but there it changes the
+prior, so it is never implied. In the
+<a class="reference internal" href="#native-b-calibration-example"><span class="std std-ref">example</span></a> the FF, GPP and TER totals are
+same-signed, so any floor leaves them unchanged. The ocean total can mix uptake
+and outgassing: with <code class="docutils literal notranslate"><span class="pre">cancellation_floor=0.1</span></code>, an ocean total smaller than
+10% of its absolute total is flagged <code class="docutils literal notranslate"><span class="pre">cancellation</span></code> and its 50% target refers
+to that 10% instead, whereas <code class="docutils literal notranslate"><span class="pre">0</span></code> reproduces the verification games.</p>
+<p>With one target per source every statistic gives the same, exact amplitude.
+With several targets (for example several countries) one amplitude cannot meet
+them all, and <code class="docutils literal notranslate"><span class="pre">statistic</span></code> (required, with no default) decides how the misses
+<span class="math notranslate nohighlight">\(\rho_{sr} = \log(\operatorname{SD}_{sr} / t_{sr})\)</span> are shared:</p>
+<dl class="simple">
+<dt><code class="docutils literal notranslate"><span class="pre">&quot;minimax&quot;</span></code></dt><dd><p>Makes the largest and smallest <span class="math notranslate nohighlight">\(\rho\)</span> equal and opposite, which
+minimises the worst region’s miss. It is the most sensitive to an outlying
+region, so no region is left far from its target, at the cost of the
+typical region.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">&quot;geometric-mean&quot;</span></code></dt><dd><p>Makes the mean <span class="math notranslate nohighlight">\(\rho\)</span> zero, the least-squares fit in log SD. An
+outlying region pulls the amplitude part of the way towards itself.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">&quot;median&quot;</span></code></dt><dd><p>Makes the median ratio one, matching the median rules of
+<code class="docutils literal notranslate"><span class="pre">calibrate_basis_prior_stdev</span></code> and the verification-games prototype. It
+ignores how far outlying regions are, so one region can stay far off.</p>
+</dd>
+</dl>
+<p>The Europe targets of the <a class="reference internal" href="#native-b-calibration-example"><span class="std std-ref">example</span></a> give
+one target per source, so the statistic does not matter. The country rule
+gives four targets per land source, and a single amplitude per source cannot
+put all four countries at 50%: <code class="docutils literal notranslate"><span class="pre">&quot;median&quot;</span></code> reproduces the verification
+games, leaving two countries above 50% and two below, while <code class="docutils literal notranslate"><span class="pre">&quot;minimax&quot;</span></code>
+would instead keep the furthest country as close as possible.</p>
+<p>Check <code class="docutils literal notranslate"><span class="pre">log_sd_residual</span></code> in the diagnostics whichever statistic is used.
+Per-class amplitudes use a bounded least-squares fit and require the targets
+to identify every class. Each target is reported <code class="docutils literal notranslate"><span class="pre">met</span></code> or <code class="docutils literal notranslate"><span class="pre">unmet</span></code> against
+<code class="docutils literal notranslate"><span class="pre">target_rtol</span></code>, or <code class="docutils literal notranslate"><span class="pre">at_bound</span></code> when it depends on a class that the targets
+drove towards zero. Each source fit (<code class="docutils literal notranslate"><span class="pre">fit_status</span></code>) is judged by its worst
+declared target: it is <code class="docutils literal notranslate"><span class="pre">met</span></code> only when every targeted region is within
+<code class="docutils literal notranslate"><span class="pre">target_rtol</span></code>, so a single region far from its target is never hidden by an
+average. <code class="docutils literal notranslate"><span class="pre">fit_max_abs_log_residual</span></code> (over every declared target) and
+<code class="docutils literal notranslate"><span class="pre">fit_rms_log_residual</span></code> (over the fitted targets) are reported beside it.</p>
+<p>Two kinds of target cannot be met by any amplitude. Each is left out of the
+fit, so the source’s other targets are still met (one target broadcast over
+every region still calibrates where there is flux), and each kind raises one
+warning:</p>
+<dl class="simple">
+<dt><code class="docutils literal notranslate"><span class="pre">no_flux</span></code></dt><dd><p>A positive target on a functional where the source has no weighted flux,
+for example an absolute ocean target on a landlocked country. In the
+<a class="reference internal" href="#native-b-calibration-example"><span class="std std-ref">example</span></a>, passing <code class="docutils literal notranslate"><span class="pre">flux</span></code> with the
+ocean source to the country rule would give ocean absolute targets this
+status on any country whose cells carry no ocean flux. More
+precisely, no admissible amplitude gives the functional a positive SD. With
+one amplitude per source that is a zero <code class="docutils literal notranslate"><span class="pre">unit_sd</span></code>. With per-class
+amplitudes it means every class’s own variance is zero: correlated classes
+can cancel at equal amplitudes (<code class="docutils literal notranslate"><span class="pre">unit_sd</span></code> zero) and still give a positive
+SD at unequal ones, and regions are scored on the achieved SD.</p>
+</dd>
+<dt><code class="docutils literal notranslate"><span class="pre">zero_reference</span></code></dt><dd><p>A relative target on a functional with flux whose target scale is zero.
+This needs <code class="docutils literal notranslate"><span class="pre">cancellation_floor=0</span></code> and a signed total of exactly zero: the
+target asks for zero SD, which no positive amplitude gives. Use a positive
+floor or an absolute target.</p>
+</dd>
+</dl>
+<p>A source with such a target has <code class="docutils literal notranslate"><span class="pre">fit_status</span></code> <code class="docutils literal notranslate"><span class="pre">no_flux</span></code> or
+<code class="docutils literal notranslate"><span class="pre">zero_reference</span></code> (<code class="docutils literal notranslate"><span class="pre">unmet</span></code> or <code class="docutils literal notranslate"><span class="pre">at_bound</span></code> take precedence when a fitted
+region also fails), never <code class="docutils literal notranslate"><span class="pre">met</span></code>, and its worst log residual is infinite.
+<code class="docutils literal notranslate"><span class="pre">strict=True</span></code> raises whenever a source fit is not <code class="docutils literal notranslate"><span class="pre">met</span></code>. A relative target
+on a functional without weighted flux asks for zero SD and gets it; it is
+reported <code class="docutils literal notranslate"><span class="pre">zero</span></code>; that is what the relative 50% country targets of the
+example would give the ocean source on such a country.
+With one amplitude, inconsistent regional targets therefore give an <code class="docutils literal notranslate"><span class="pre">unmet</span></code>
+fit whichever statistic is chosen; <code class="docutils literal notranslate"><span class="pre">&quot;minimax&quot;</span></code> makes the worst miss as small
+as it can be. The country rule of the
+<a class="reference internal" href="#native-b-calibration-example"><span class="std std-ref">first example</span></a> is such a case: unless the
+unit relative SDs of the four countries agree to within about 5%, its fit is
+<code class="docutils literal notranslate"><span class="pre">unmet</span></code> at the default <code class="docutils literal notranslate"><span class="pre">target_rtol</span></code>, and <code class="docutils literal notranslate"><span class="pre">strict=True</span></code> would refuse it.
+So is the <a class="reference internal" href="#native-b-calibration-anchor-example"><span class="std std-ref">six-country anchor</span></a>: its
+worst ratio, 0.83, is a log residual of 0.19, so its fits are <code class="docutils literal notranslate"><span class="pre">unmet</span></code> at 5%
+even though they did what the experiment intended. Report such residuals, or
+raise <code class="docutils literal notranslate"><span class="pre">target_rtol</span></code> to the accepted spread, rather than reading <code class="docutils literal notranslate"><span class="pre">unmet</span></code> as
+a failed calibration.</p>
+</section>
+<section id="slices-and-frozen-policies">
+<span id="native-b-calibration-slices"></span><h3>Slices and frozen policies<a class="headerlink" href="#slices-and-frozen-policies" title="Link to this heading">#</a></h3>
+<p>Every combination of the flux’s other dimensions, such as <code class="docutils literal notranslate"><span class="pre">time</span></code>, is
+calibrated independently, so per-month calibration is the default; both
+examples give one amplitude per source and month. The
+amplitudes record the slice they were calibrated for, as a dimension or as a
+scalar coordinate named in <code class="docutils literal notranslate"><span class="pre">slice_coords</span></code> (<code class="docutils literal notranslate"><span class="pre">(&quot;time&quot;,)</span></code> by default; other
+scalar coordinates, such as an inlet height, are ignored), and
+<code class="docutils literal notranslate"><span class="pre">evaluate_native_b_amplitudes</span></code> refuses to apply them to another slice, to
+several slices, or to a flux without the slice label unless
+<code class="docutils literal notranslate"><span class="pre">allow_broadcast=True</span></code>. That opt-in lets you check a frozen policy, such as
+the verification-games production prior: January amplitudes with GPP and TER
+multiplied by 1.7, used for every month.</p>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="n">january</span> <span class="o">=</span> <span class="n">calibrate_native_b_amplitudes</span><span class="p">(</span><span class="n">flux</span><span class="o">.</span><span class="n">sel</span><span class="p">(</span><span class="n">time</span><span class="o">=</span><span class="p">[</span><span class="s2">"2021-01-01"</span><span class="p">]),</span> <span class="n">weights</span><span class="p">,</span> <span class="o">...</span><span class="p">)</span>
+<span class="n">factor</span> <span class="o">=</span> <span class="n">xr</span><span class="o">.</span><span class="n">DataArray</span><span class="p">(</span>
+    <span class="p">[</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">1.7</span><span class="p">,</span> <span class="mf">1.7</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">],</span> <span class="n">dims</span><span class="o">=</span><span class="s2">"source"</span><span class="p">,</span> <span class="n">coords</span><span class="o">=</span><span class="p">{</span><span class="s2">"source"</span><span class="p">:</span> <span class="p">[</span><span class="s2">"FF"</span><span class="p">,</span> <span class="s2">"GPP"</span><span class="p">,</span> <span class="s2">"TER"</span><span class="p">,</span> <span class="s2">"OCEAN"</span><span class="p">]}</span>
+<span class="p">)</span>
+<span class="n">frozen</span> <span class="o">=</span> <span class="n">january</span><span class="o">.</span><span class="n">amplitudes</span><span class="o">.</span><span class="n">isel</span><span class="p">(</span><span class="n">time</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span> <span class="o">*</span> <span class="n">factor</span>
+<span class="n">evaluate_native_b_amplitudes</span><span class="p">(</span>
+    <span class="n">flux</span><span class="p">,</span> <span class="n">weights</span><span class="p">,</span> <span class="n">frozen</span><span class="p">,</span> <span class="n">covariance</span><span class="o">=</span><span class="n">unit_kernel</span><span class="p">,</span> <span class="n">cancellation_floor</span><span class="o">=</span><span class="mf">0.0</span><span class="p">,</span> <span class="n">allow_broadcast</span><span class="o">=</span><span class="kc">True</span>
+<span class="p">)</span>
+</pre></div>
+</div>
+<p>The amplitudes
+depend on the kernel: with a fixed target, a longer correlation raises the unit
+SD of a same-signed total and lowers the amplitude, so build <span class="math notranslate nohighlight">\(B\)</span> from the
+same action that was used to calibrate it, with its <code class="docutils literal notranslate"><span class="pre">sigma</span></code> replaced by the
+amplitude. Inputs are densified and loaded into memory once, so a Dask-backed
+or sparse flux or mask is computed once. Evaluating on a subset of the
+calibrated slices uses each slice’s own amplitudes.</p>
+<p>This is the native counterpart of
+<code class="docutils literal notranslate"><span class="pre">basis.prior_uncertainty.calibrate_basis_prior_stdev</span></code>, which calibrates
+independent retained basis-state widths instead. Native amplitudes fix
+<span class="math notranslate nohighlight">\(B\)</span> before coherent reduction, so the reduced prior they induce is
+already calibrated; do not also apply a retained-prior recalibration to the
+same sources, or their uncertainty is calibrated twice. Sources are
+independent, so a GPP/TER native cross-correlation is not modelled.</p>
+</section>
+</section>
 <section id="correspondence-with-verification-games">
 <h2>Correspondence with <code class="docutils literal notranslate"><span class="pre">verification-games</span></code><a class="headerlink" href="#correspondence-with-verification-games" title="Link to this heading">#</a></h2>
 <p>This API ports only the reusable lower-level prototype calculation.
@@ -822,7 +1127,22 @@ unresolved observation covariance for separable and class-blocked
 covariance. The compatibility-oriented <code class="docutils literal notranslate"><span class="pre">PreserveBucketProlongation</span></code>
 remains available for bucket bases.</p></td>
 </tr>
-<tr class="row-even"><td><p>Cross-source covariance, arbitrary reporting functionals <span class="math notranslate nohighlight">\(Q\)</span>,
+<tr class="row-even"><td><p>Native <code class="docutils literal notranslate"><span class="pre">B</span></code> amplitude calibration to regional targets
+(<code class="docutils literal notranslate"><span class="pre">direct-europe-sector</span></code> mode of
+<code class="docutils literal notranslate"><span class="pre">calibrate_regional_land_b_amplitudes</span></code>)</p></td>
+<td><p>Partial port: single-source targets only</p></td>
+<td><p>With one same-signed target per source (such as the inner-European FF,
+GPP or TER total) <code class="docutils literal notranslate"><span class="pre">calibrate_native_b_amplitudes</span></code> reproduces the
+prototype amplitudes for any <code class="docutils literal notranslate"><span class="pre">cancellation_floor</span></code> (<code class="docutils literal notranslate"><span class="pre">0</span></code> matches the
+prototype’s plain absolute total exactly). The prototype’s cancellation
+floor applies to
+cross-source net-biosphere and net-land totals, which are not ported
+because OGI sources are independent; here <code class="docutils literal notranslate"><span class="pre">cancellation_floor</span></code> applies
+within one source’s total (for example mixed-sign ocean flux) and has no
+prototype counterpart. The robust regularised fit of the
+<code class="docutils literal notranslate"><span class="pre">stabilized-regional</span></code> mode is not ported either.</p></td>
+</tr>
+<tr class="row-odd"><td><p>Cross-source covariance, arbitrary reporting functionals <span class="math notranslate nohighlight">\(Q\)</span>,
 <span class="math notranslate nohighlight">\(B_\perp\)</span> products, coherent likelihood reduction, reconstruction,
 and covariance approximation</p></td>
 <td><p>Not ported</p></td>
@@ -836,7 +1156,8 @@ the presence of covariance product blocks.</p></td>
 <section id="api-reference">
 <h2>API reference<a class="headerlink" href="#api-reference" title="Link to this heading">#</a></h2>
 <p>See <a class="reference internal" href="../reference/openghg_inversions.native_covariance.html#module-openghg_inversions.native_covariance" title="openghg_inversions.native_covariance"><code class="xref py py-mod docutils literal notranslate"><span class="pre">openghg_inversions.native_covariance</span></code></a>,
-<a class="reference internal" href="../reference/openghg_inversions.source_covariance.html#module-openghg_inversions.source_covariance" title="openghg_inversions.source_covariance"><code class="xref py py-mod docutils literal notranslate"><span class="pre">openghg_inversions.source_covariance</span></code></a>, and
+<a class="reference internal" href="../reference/openghg_inversions.source_covariance.html#module-openghg_inversions.source_covariance" title="openghg_inversions.source_covariance"><code class="xref py py-mod docutils literal notranslate"><span class="pre">openghg_inversions.source_covariance</span></code></a>,
+<a class="reference internal" href="../reference/openghg_inversions.native_b_calibration.html#module-openghg_inversions.native_b_calibration" title="openghg_inversions.native_b_calibration"><code class="xref py py-mod docutils literal notranslate"><span class="pre">openghg_inversions.native_b_calibration</span></code></a>, and
 <a class="reference internal" href="../reference/openghg_inversions.basis.covariance_products.html#module-openghg_inversions.basis.covariance_products" title="openghg_inversions.basis.covariance_products"><code class="xref py py-mod docutils literal notranslate"><span class="pre">openghg_inversions.basis.covariance_products</span></code></a> for the public interfaces.</p>
 </section>
 </section>
@@ -894,6 +1215,13 @@ the presence of covariance product blocks.</p></td>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#what-projection-does-not-construct">What projection does not construct</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#units-and-persistence">Units and persistence</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#memory-use-and-lazy-inputs">Memory use and lazy inputs</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#calibrating-native-amplitudes">Calibrating native amplitudes</a><ul class="nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#example-relative-targets-on-domain-and-country-totals">Example: relative targets on domain and country totals</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#example-matching-reference-prior-sds-across-six-countries">Example: matching reference prior SDs across six countries</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#definition">Definition</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#slices-and-frozen-policies">Slices and frozen policies</a></li>
+</ul>
+</li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#correspondence-with-verification-games">Correspondence with <code class="docutils literal notranslate"><span class="pre">verification-games</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#api-reference">API reference</a></li>
 </ul>
