@@ -336,17 +336,18 @@ Calibrating native amplitudes
 :func:`openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes`
 chooses the native grid-cell standard deviation of each source, and optionally
 of each amplitude class, so that the prior SD of declared total-flux
-functionals matches requested relative or absolute targets. The example below
-comes from the verification games; the rest of this section refers back to it.
+functionals matches requested relative or absolute targets. The two examples
+below come from the verification games; the rest of this section refers back to
+them.
 
 .. _native-b-calibration-example:
 
-Example: verification-games targets
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Example: relative targets on domain and country totals
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The verification-games production prior (the ``direct-europe-sector`` mode of
-its ``calibrate_regional_land_b_amplitudes``) states its uncertainty as
-monthly targets on the inner-European domain total of each source:
+An earlier verification-games calibration (the ``direct-europe-sector`` mode
+of its ``calibrate_regional_land_b_amplitudes``) stated its uncertainty as
+targets on the inner-European domain total of each source:
 
 .. list-table::
    :header-rows: 1
@@ -415,7 +416,67 @@ over ``(functional, lat, lon)``:
 Functionals in ``weights`` that have no target, such as other countries, are
 not fitted but still get achieved SDs in the diagnostics. The test suite
 reproduces both rules against amplitudes frozen from the verification-games
-code.
+code. The production prior that followed was a fit of this kind to January
+alone, with 6% rather than 10% for GPP and TER, whose GPP and TER amplitudes
+were then multiplied by 1.7 and used for every month; see
+:ref:`native-b-calibration-slices` for checking such a policy.
+
+.. _native-b-calibration-anchor-example:
+
+Example: matching reference prior SDs across six countries
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Absolute targets (``target_sd``) hold the prior uncertainty of chosen totals
+fixed while something else changes. A later verification-games experiment
+lengthened the native correlation length from 1.5° to 3° and kept the
+country-level prior uncertainty comparable. Its references were the
+country-total prior SDs of the production covariance (1.5°, with the UOB BASE
+prior) for fossil fuel, GPP and TER in six countries: Great Britain, France,
+Germany, Finland, the Netherlands and Poland (``GBR``, ``FRA``, ``DEU``,
+``FIN``, ``NLD``, ``POL``), for January and July 2021. One amplitude per source
+and month at 3° made the geometric mean of the six achieved-to-reference SD
+ratios one, which is what ``statistic="geometric-mean"`` computes.
+
+The reference SDs are themselves the achieved SDs of the reference
+covariance, so ``evaluate_native_b_amplitudes`` gives them, in the units of the
+weighted flux totals. This reuses ``flux`` and ``weights`` from the
+:ref:`first example <native-b-calibration-example>`, with ``weights`` also
+holding the six country masks:
+
+.. code-block:: python
+
+   from openghg_inversions.native_b_calibration import evaluate_native_b_amplitudes
+
+   land_sources = ["FF", "GPP", "TER"]
+   focus_countries = ["GBR", "FRA", "DEU", "FIN", "NLD", "POL"]
+
+   # Production amplitudes, frozen for every month, on the 1.5 degree kernel.
+   production = xr.DataArray([0.829, 0.994, 1.177], dims="source", coords={"source": land_sources})
+   reference = evaluate_native_b_amplitudes(
+       flux.sel(source=land_sources),
+       weights,
+       production,
+       covariance=unit_kernel_1p5deg,  # sigma=1
+       cancellation_floor=0.0,
+       allow_broadcast=True,  # one set of amplitudes for both months
+   )
+   reference_sd = reference["achieved_sd"]  # (source, functional, time)
+
+   anchored = calibrate_native_b_amplitudes(
+       flux.sel(source=land_sources),
+       weights,
+       covariance=unit_kernel_3deg,  # sigma=1
+       target_sd=reference_sd.sel(functional=focus_countries),
+       statistic="geometric-mean",
+       cancellation_floor=0.0,
+   )
+   anchored.diagnostics["achieved_to_target_ratio"].sel(functional=focus_countries)
+
+In the experiment the individual ratios ranged from 0.83 to 1.12 across the
+three sources and two months. The longer kernel spreads each country's
+uncertainty over fewer independent patches, and by different amounts in
+large and small countries, so one amplitude per source cannot hold all six
+exactly. The anchored amplitudes were almost the same in both months.
 
 Definition
 ~~~~~~~~~~
@@ -536,21 +597,46 @@ reported ``zero``; that is what the relative 50% country targets of the
 example would give the ocean source on such a country.
 With one amplitude, inconsistent regional targets therefore give an ``unmet``
 fit whichever statistic is chosen; ``"minimax"`` makes the worst miss as small
-as it can be. The country rule of the example is such a case: unless the unit
-relative SDs of the four countries agree to within about 5%, its fit is
+as it can be. The country rule of the
+:ref:`first example <native-b-calibration-example>` is such a case: unless the
+unit relative SDs of the four countries agree to within about 5%, its fit is
 ``unmet`` at the default ``target_rtol``, and ``strict=True`` would refuse it.
+So is the :ref:`six-country anchor <native-b-calibration-anchor-example>`: its
+worst ratio, 0.83, is a log residual of 0.19, so its fits are ``unmet`` at 5%
+even though they did what the experiment intended. Report such residuals, or
+raise ``target_rtol`` to the accepted spread, rather than reading ``unmet`` as
+a failed calibration.
+
+.. _native-b-calibration-slices:
+
+Slices and frozen policies
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
 
 Every combination of the flux's other dimensions, such as ``time``, is
-calibrated independently, so per-month calibration is the default; the
-:ref:`example <native-b-calibration-example>` gives one amplitude per source
-and month, as the verification games did. The
+calibrated independently, so per-month calibration is the default; both
+examples give one amplitude per source and month. The
 amplitudes record the slice they were calibrated for, as a dimension or as a
 scalar coordinate named in ``slice_coords`` (``("time",)`` by default; other
 scalar coordinates, such as an inlet height, are ignored), and
 ``evaluate_native_b_amplitudes`` refuses to apply them to another slice, to
 several slices, or to a flux without the slice label unless
 ``allow_broadcast=True``. That opt-in lets you check a frozen policy, such as
-one month's amplitudes scaled by a factor for every month. The amplitudes
+the verification-games production prior: January amplitudes with GPP and TER
+multiplied by 1.7, used for every month.
+
+.. code-block:: python
+
+   january = calibrate_native_b_amplitudes(flux.sel(time=["2021-01-01"]), weights, ...)
+   factor = xr.DataArray(
+       [1.0, 1.7, 1.7, 1.0], dims="source", coords={"source": ["FF", "GPP", "TER", "OCEAN"]}
+   )
+   frozen = january.amplitudes.isel(time=0) * factor
+   evaluate_native_b_amplitudes(
+       flux, weights, frozen, covariance=unit_kernel, cancellation_floor=0.0, allow_broadcast=True
+   )
+
+The amplitudes
 depend on the kernel: with a fixed target, a longer correlation raises the unit
 SD of a same-signed total and lowers the amplitude, so build :math:`B` from the
 same action that was used to calibrate it, with its ``sigma`` replaced by the
