@@ -1467,13 +1467,16 @@ class ClassMixedExponentialCovariance:
         the dense BLAS paths and conjugate-gradient work buffer are real.
 
         Raises:
+            TypeError: If ``rhs`` is not an xarray data array.
             ValueError: If alignment fails or values are non-numeric, complex
                 or non-finite.
         """
         # Check the dtype before alignment: float promotion raises
         # DTypePromotionError for datetimes, ``isfinite`` raises TypeError for
         # strings and objects, and complex values would be silently truncated.
-        if isinstance(rhs, xr.DataArray) and rhs.dtype.kind not in "biuf":
+        if not isinstance(rhs, xr.DataArray):
+            raise TypeError(f"rhs must be an xarray.DataArray, not {type(rhs).__name__}")
+        if rhs.dtype.kind not in "biuf":
             raise ValueError("rhs values must be finite real numbers")
         matrix, original_dims, rhs_dims = self._separable._aligned_matrix(rhs)
         if not np.all(np.isfinite(matrix)):

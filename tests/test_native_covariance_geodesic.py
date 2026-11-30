@@ -744,6 +744,13 @@ def test_non_numeric_non_finite_or_complex_rhs_is_rejected(operation, bad_value)
         getattr(covariance, operation)(rhs)
 
 
+@pytest.mark.parametrize("operation", ["apply", "solve"])
+def test_unlabelled_numpy_rhs_is_rejected(operation) -> None:
+    """A bare NumPy array raises the documented TypeError, not AttributeError."""
+    with pytest.raises(TypeError, match="xarray.DataArray"):
+        getattr(_covariance(), operation)(np.ones((len(LATITUDES), len(LONGITUDES))))
+
+
 def test_class_mixed_dataset_without_sigma_or_with_repeated_labels_is_rejected() -> None:
     """Missing sigma and repeated serialized class labels raise ValueError."""
     dataset = _covariance(
