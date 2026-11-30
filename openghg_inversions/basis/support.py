@@ -102,7 +102,7 @@ def load_basis_partition(path: str | Path) -> xr.DataArray:
     """Read an exact selected labelled partition with variable ``basis``.
 
     This scientific representation is separate from retained operator/flux
-    artifacts; historical multi-file discovery belongs to compatibility.
+    artifacts. Files are never discovered; the caller selects each path.
     ``path`` is an exact NetCDF file. The returned array and its coordinates
     are loaded into memory before the file closes, without grid alignment or
     label validation. A missing ``basis`` variable raises KeyError.

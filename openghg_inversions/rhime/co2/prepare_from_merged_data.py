@@ -113,14 +113,15 @@ def prepare_co2_from_merged_data(
 ) -> tuple[Co2PreparedInputs, AffineFluxMapArtifact]:
     """Build coherent CO2 inputs and their affine companion from acquired data.
 
-    A shared prior uses the summed native response. Per-source priors jointly
-    reduce the source-resolved native responses. The first source weights basis design.
+    A shared prior uses the summed native response and its magnitude weights
+    basis generation. Per-source priors jointly reduce the source-resolved
+    responses and use their separate magnitudes to weight basis generation.
     The same operation handles supplied and freshly acquired merged data.
 
     Args:
         merged_data: Borrowed observations, transport and native flux.
         config: Resolved choices for native scientific preparation.
-        flux_sources: Requested inventories in basis-weighting order.
+        flux_sources: Requested inventories represented in the merged response.
         resources: Basis and centering resources resolved for these choices.
         domain: Requested transport domain.
         start_date: Requested window start.
@@ -171,7 +172,6 @@ def prepare_co2_from_merged_data(
         )
     merged_data.validate_scientific_inputs(
         split_by_sectors=False, use_bc=use_bc, flux_sources=flux_sources,
-        require_footprints=basis_inputs.get("basis_path") is None and basis_inputs.get("basis_partition") is None,
     )
     # Hourly operands are selected by the final retained labels after normal filtering.
     site_data = {
@@ -183,12 +183,13 @@ def prepare_co2_from_merged_data(
     filtered, site_options = filter_observations(site_data, merged_data.site_options, filters=config.filters)
     filtered = prepare_observation_errors(filtered, averaging_error=config.averaging_error)
 
-    runtime_flux = resolve_runtime_flux(merged_data.flux_data, explicit_surface=True)
     prior = config.native_prior
+    runtime_flux = resolve_runtime_flux(
+        merged_data.flux_data, split_by_sectors=isinstance(prior, Co2MultiSourceNativePrior), explicit_surface=True,
+    )
     if isinstance(prior, Co2MultiSourceNativePrior):
         basis_functions = _multisource_basis(
-            config, basis_inputs, filtered, merged_data, runtime_flux, flux_sources=flux_sources,
-            domain=domain, start_date=start_date,
+            basis, basis_inputs, filtered, runtime_flux, domain=domain, start_date=start_date,
         )
         sensitivities = build_sensitivities(
             _sectoral_response_only(filtered), basis_functions, flux_sources=flux_sources,
@@ -219,7 +220,6 @@ def prepare_co2_from_merged_data(
         )
     basis_functions = prepare_basis(
         site_data=filtered, runtime_flux=runtime_flux,
-        weighting_flux=merged_data.flux_data[flux_sources[0]]["flux"],
         domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
         nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
         **basis_inputs,
