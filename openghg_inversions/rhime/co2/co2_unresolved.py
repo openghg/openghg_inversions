@@ -22,7 +22,7 @@ which the products must share, and records a structured account of the
 
 from __future__ import annotations
 
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable
 from dataclasses import replace
 import json
 
@@ -35,13 +35,17 @@ import xarray as xr
 from openghg_inversions.coherent_reduction import NativeFunctionalProducts
 from openghg_inversions.models.fixed_ou import prepare_fixed_ou_low_rank
 from openghg_inversions.observation_error import (
-    AggregationError,
+    ObservationCovariance,
     aggregation_error_as_low_rank,
     resolve_aggregation_error,
 )
-from openghg_inversions.postprocessing.co2_flux_outputs import COUNTRY_FUNCTIONAL_DIM, co2_country_functionals
+from openghg_inversions.postprocessing.co2_flux_outputs import (
+    COUNTRY_FUNCTIONAL_DIM,
+    _check_complete_country_scope,
+    co2_country_functionals,
+)
 from openghg_inversions.postprocessing.countries import Countries
-from openghg_inversions.postprocessing.inversion_output import trace_group
+from openghg_inversions.postprocessing.inversion_output import _marginalises_outer_flux, trace_group
 from openghg_inversions.postprocessing.unresolved_functionals import (
     ObservationCovarianceSolve,
     UnresolvedFunctionalConditioning,
@@ -49,7 +53,7 @@ from openghg_inversions.postprocessing.unresolved_functionals import (
 )
 
 from .co2_affine_output import BoundCo2AffineFluxMap
-from .co2_preparation import Co2PreparedInputs
+from .co2_preparation import MARGINALISED_STATES, Co2PreparedInputs, _fit_information_marginalisation
 
 __all__ = ["co2_unresolved_conditioning"]
 
@@ -64,8 +68,7 @@ OU_SITE_DIM = "ou_site"
 _DIAGONAL_LIKELIHOODS = {
     ("openghg_inversions.models.site_sigma", "add_site_sigma_gaussian_likelihood"),
 }
-# Recorded independent variances may round below zero by this fraction of
-# the total marginal variance before the record is treated as inconsistent.
+# Minimum relative tolerance when recovering variance from a recorded scale.
 _VARIANCE_ROUNDOFF = 1e-8
 
 
@@ -94,17 +97,18 @@ def co2_unresolved_conditioning(
     """Return per-draw conditioning for the prepared country functionals.
 
     Supported likelihoods are the default additive-sigma and the site-sigma
-    likelihoods, whose covariance is ``A + diag(v)`` with ``v`` recovered per
-    draw as ``epsilon**2 - diag(A)``, and both fixed-OU likelihoods (fixed or
+    likelihoods, whose covariance is ``C + diag(v)`` with ``v`` recovered per
+    draw as ``epsilon**2 - diag(C)`` with the reported error variance as a
+    lower bound, and both fixed-OU likelihoods (fixed or
     inferred amplitudes, including the cached-sigma recipe), whose
     covariance is rebuilt from the recorded observation error, OU site
     index, time scales and each draw's site amplitudes. Other recorded
     likelihoods raise ``ValueError`` rather than claiming complete outputs.
 
-    Products are restricted to the requested countries. States the
-    preparation marginalised into ``A`` (``state_information_marginalised``)
-    are declared on the result. The solve's ``description`` is a JSON record
-    of the ``A`` (always the exact dense ``A`` here) and noise model used.
+    Products are restricted to the requested countries. The fixed covariance
+    ``C`` combines the exact aggregation covariance and the independent
+    covariance of any states selected by the information threshold. The
+    result records which states were marginalised.
 
     Args:
         trace: Annotated CO2 trace generated from ``prepared``.
@@ -121,11 +125,12 @@ def co2_unresolved_conditioning(
         ValueError: If the artifact has no country functionals or does not
             store the exact ``A``, a requested country or source was not
             prepared, the trace lacks the residual or noise records, or the
-            likelihood is unsupported.
+            likelihood is unsupported or marginalises outer flux.
     """
     products = prepared.country_functionals
     if products is None:
         raise ValueError("Prepared CO2 inputs carry no country functional products.")
+    _check_complete_country_scope(_marginalises_outer_flux(trace))
     if prepared.aggregation_error_mode != "dense":
         raise ValueError(
             "Complete CO2 country outputs require the exact dense A that the products were computed with; "
@@ -146,7 +151,7 @@ def co2_unresolved_conditioning(
     residual = (observations - modelled).transpose(*SAMPLE_DIMS, "nmeasure")
     residual = residual.rename("residual").assign_attrs(units=observations.attrs["units"])
 
-    marginalised = inputs.get("state_information_marginalised")
+    marginalised = inputs.get(MARGINALISED_STATES)
     return UnresolvedFunctionalConditioning(
         products=products,
         residual=residual,
@@ -196,11 +201,13 @@ def _observation_solve(
     roles: dict[str, str],
 ) -> ObservationCovarianceSolve:
     """Select the fit's per-draw ``(A + R)^-1`` from its recorded likelihood."""
-    # The fit's A, with any marginalised states' variance added.
-    aggregation = resolve_aggregation_error(prepared.fitted_inputs, prepared.aggregation_error_mode)
+    _, information_factor = _fit_information_marginalisation(prepared.inv_inputs)
+    covariance = resolve_aggregation_error(
+        prepared.inv_inputs, prepared.aggregation_error_mode,
+    ).with_added_factor(information_factor)
     constant = trace_group(trace, "constant_data") if "constant_data" in trace.children else xr.Dataset()
     if OU_TAU_HOURS in constant:
-        return _fixed_ou_solve(trace, prepared, aggregation, constant)
+        return _fixed_ou_solve(trace, prepared, covariance, constant)
     builder = trace.attrs.get("rhime_likelihood_builder")
     if builder is not None:
         identity = json.loads(builder)
@@ -209,13 +216,13 @@ def _observation_solve(
                 f"Complete CO2 country outputs do not support the recorded likelihood {identity!r}; "
                 "supported likelihoods are additive_sigma, site_sigma and fixed_ou."
             )
-    return _diagonal_solve(trace, prepared, aggregation, roles)
+    return _diagonal_solve(trace, prepared, covariance, roles, constant)
 
 
 def _fixed_ou_solve(
     trace: xr.DataTree,
     prepared: Co2PreparedInputs,
-    aggregation: AggregationError,
+    aggregation: ObservationCovariance,
     constant: xr.Dataset,
 ) -> ObservationCovarianceSolve:
     """Rebuild the fit's fixed-OU covariance and use each draw's site amplitudes."""
@@ -280,10 +287,11 @@ def _hours(tau: xr.DataArray) -> np.ndarray:
 def _diagonal_solve(
     trace: xr.DataTree,
     prepared: Co2PreparedInputs,
-    aggregation: AggregationError,
+    aggregation: ObservationCovariance,
     roles: dict[str, str],
+    constant: xr.Dataset,
 ) -> ObservationCovarianceSolve:
-    """Return ``(A + diag(v))^-1`` with ``v = epsilon**2 - diag(A)`` for each draw."""
+    """Recover each draw's diagonal variance, preserving the reported-error floor."""
     observations = prepared.inv_inputs["mf"]
     posterior = trace_group(trace, "posterior")
     name = roles.get("model_error")
@@ -293,18 +301,25 @@ def _diagonal_solve(
     epsilon = epsilon.transpose(*SAMPLE_DIMS, "nmeasure")
     total = np.square(np.asarray(epsilon.values, dtype=np.float64))
     independent = total - aggregation.marginal_variance[None, None, :]
-    if np.any(independent < -_VARIANCE_ROUNDOFF * total):
+    reported_error = constant.get("error", prepared.inv_inputs["mf_error"])
+    reported_error, _ = xr.align(reported_error, observations, join="exact", copy=False)
+    reported_variance = np.square(np.asarray(reported_error.transpose("nmeasure").values, dtype=np.float64))
+    # Squaring a saved float32 scale can lose a small but positive variance.
+    roundoff = max(_VARIANCE_ROUNDOFF, 4 * np.finfo(epsilon.dtype).eps) * total
+    if np.any(independent < reported_variance - roundoff):
         raise ValueError(
-            "Recorded epsilon is smaller than the prepared aggregation error; the trace was not generated "
-            "from this preparation's A."
+            "Recorded epsilon is smaller than the combined fixed covariance and reported error; "
+            "the trace was not generated from this preparation's covariance."
         )
-    independent = np.clip(independent, 0.0, None)
+    independent = np.maximum(independent, reported_variance)
     chains = {label: position for position, label in enumerate(epsilon["chain"].values.tolist())}
     draws = {label: position for position, label in enumerate(epsilon["draw"].values.tolist())}
     index = observations.indexes["nmeasure"]
     varies = not np.all(independent == independent[:1, :1])
     description = _conditioning_record(
-        prepared, noise="diagonal independent variance epsilon**2 - diag(A)", varies_by_draw=bool(varies)
+        prepared,
+        noise="diagonal independent variance epsilon**2 - diag(C), bounded below by reported error variance",
+        varies_by_draw=bool(varies),
     )
     if not varies:
         factorized = _diagonal_update(aggregation, independent[0, 0])
@@ -323,7 +338,7 @@ def _diagonal_solve(
     return ObservationCovarianceSolve(index, solve, varies_by_draw=True, description=description)
 
 
-def _diagonal_update(aggregation: AggregationError, variance: FloatArray):
+def _diagonal_update(aggregation: ObservationCovariance, variance: FloatArray) -> Callable[[FloatArray], FloatArray]:
     """Factorize ``A + diag(variance)`` once and return its solve.
 
     Dense ``A`` uses a Cholesky factor. Low-rank ``A = F F.T + diag(d)`` uses

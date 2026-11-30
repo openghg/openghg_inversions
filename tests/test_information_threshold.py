@@ -1,4 +1,4 @@
-"""Tests for marginalising low-information retained states into ``A``."""
+"""Tests for marginalising low-information retained states in the observation model."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from openghg_inversions.basis.covariance_products import (
 from openghg_inversions.coherent_reduction import (
     CoherentGaussianReduction,
     marginalise_low_information_states,
-    marginalise_retained_states,
+    marginalisation_terms,
     reduce_native_gaussian,
     retained_state_information,
 )
@@ -148,10 +148,16 @@ def test_marginalised_state_variance_moves_into_unresolved_covariance(correlated
     )
     dropped = selection.marginalised.values
     np.testing.assert_array_equal(dropped, [False, False, True, True])
-    # The selection keeps the full-restriction reduction; the fitted view is derived.
     assert selection.reduction is reduction
-    marginalised = selection.marginalised_reduction
-    assert marginalised.native_identity == reduction.native_identity
+    terms = marginalisation_terms(
+        retained_covariance=reduction.retained_covariance,
+        effective_observation_operator=reduction.effective_observation_operator,
+        marginalised=selection.marginalised,
+    )
+    fitted_operator = terms.effective_observation_operator
+    factor = terms.unresolved_factor.values
+    increase = factor @ factor.T
+    fitted_covariance = reduction.unresolved_observation_covariance.values + increase
 
     # Oracle: the coherent reduction restricted to the kept rows of Pi.
     full = project_native_covariance(
@@ -171,21 +177,20 @@ def test_marginalised_state_variance_moves_into_unresolved_covariance(correlated
         observation_dim="observation",
     )
     np.testing.assert_allclose(
-        marginalised.unresolved_observation_covariance.values,
+        fitted_covariance,
         oracle.unresolved_observation_covariance.values,
         rtol=1e-9,
         atol=1e-12,
     )
     np.testing.assert_allclose(
-        marginalised.effective_observation_operator.values[:, keep],
+        fitted_operator.values[:, keep],
         oracle.effective_observation_operator.values,
         rtol=1e-9,
         atol=1e-12,
     )
-    np.testing.assert_array_equal(marginalised.effective_observation_operator.values[:, dropped], 0.0)
-    np.testing.assert_allclose(
-        marginalised.observation_intercept.values, oracle.observation_intercept.values, rtol=1e-9, atol=1e-12
-    )
+    np.testing.assert_array_equal(fitted_operator.values[:, dropped], 0.0)
+    fitted_intercept = reduction.native_observation_mean - fitted_operator @ reduction.retained_mean
+    np.testing.assert_allclose(fitted_intercept, oracle.observation_intercept, rtol=1e-9, atol=1e-12)
 
     # The added covariance is exactly H_D S H_D.T and is positive semidefinite.
     covariance = reduction.retained_covariance.values
@@ -193,29 +198,24 @@ def test_marginalised_state_variance_moves_into_unresolved_covariance(correlated
     schur = covariance[np.ix_(dropped, dropped)] - covariance[np.ix_(dropped, keep)] @ np.linalg.solve(
         covariance[np.ix_(keep, keep)], covariance[np.ix_(keep, dropped)]
     )
-    increase = (
-        marginalised.unresolved_observation_covariance.values - reduction.unresolved_observation_covariance.values
-    )
     np.testing.assert_allclose(increase, h_d @ schur @ h_d.T, rtol=1e-9, atol=1e-15)
     assert np.linalg.eigvalsh(increase).min() > -1e-15
     np.testing.assert_allclose(selection.unresolved_variance_increase.values, np.diag(increase))
     assert (selection.unresolved_variance_increase.values > 0).all()
 
     # Prior predictive covariance of y is unchanged by exact marginalisation.
-    def predictive(item: CoherentGaussianReduction, columns: np.ndarray) -> np.ndarray:
-        operator = item.effective_observation_operator.values[:, columns]
-        return (
-            operator @ item.retained_covariance.values[np.ix_(columns, columns)] @ operator.T
-            + item.unresolved_observation_covariance.values
-        )
-
+    fitted = fitted_operator.values[:, keep]
+    original = reduction.effective_observation_operator.values
     np.testing.assert_allclose(
-        predictive(marginalised, keep), predictive(reduction, np.ones(4, dtype=bool)), rtol=1e-9, atol=1e-12
+        fitted @ covariance[np.ix_(keep, keep)] @ fitted.T + fitted_covariance,
+        original @ covariance @ original.T + reduction.unresolved_observation_covariance.values,
+        rtol=1e-9,
+        atol=1e-12,
     )
 
     # Model construction sees the marginalised states as zero-sensitivity states.
     prepared = prepare_linear_sensitivity(
-        marginalised.effective_observation_operator.rename(observation="nmeasure")
+        fitted_operator.rename(observation="nmeasure")
     )
     np.testing.assert_array_equal(prepared.removed.values, dropped)
     provenance = selection.provenance
@@ -301,4 +301,19 @@ def test_marginalise_rejects_misaligned_mask() -> None:
     reduction = _problem(correlated=True)["reduction"]
     mask = xr.DataArray([True, False, False, False], dims="state", coords={"state": [9, 2, 3, 4]})
     with pytest.raises(ValueError):
-        marginalise_retained_states(reduction, mask)
+        marginalisation_terms(
+            retained_covariance=reduction.retained_covariance,
+            effective_observation_operator=reduction.effective_observation_operator,
+            marginalised=mask,
+        )
+
+
+def test_information_threshold_rejects_dropping_every_state() -> None:
+    """Keep at least one state for fitting and complete functional replay."""
+    problem = _problem(correlated=True)
+    with pytest.raises(ValueError, match="keep at least one"):
+        marginalise_low_information_states(
+            problem["reduction"],
+            observation_variance=problem["variance"],
+            policy=StateActivity(min_information=1e10),
+        )

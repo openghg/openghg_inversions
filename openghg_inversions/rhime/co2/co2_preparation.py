@@ -19,13 +19,19 @@ from typing import Any, Literal, Self, cast
 import pandas as pd
 import numpy as np
 import xarray as xr
+from scipy.linalg import cho_factor
 from openghg.util import (  # pyright: ignore[reportPrivateImportUsage, reportAttributeAccessIssue]
     cf_ureg,
 )
 
 from openghg_inversions._labelled_matrices import coordinates_on_dims, square_matrix
 from openghg_inversions._serialization_codecs import _copy_json_mapping, _decode_json_mapping
-from openghg_inversions.array_ops import require_unique_index, same_index, validate_covariance_coordinates
+from openghg_inversions.array_ops import (
+    materialize_together,
+    require_unique_index,
+    same_index,
+    validate_covariance_coordinates,
+)
 from openghg_inversions.coherent_reduction import (
     CoherentGaussianReduction,
     InformationSelection,
@@ -33,14 +39,21 @@ from openghg_inversions.coherent_reduction import (
     marginalisation_terms,
     reduction_identity,
 )
+from openghg_inversions.correlated_state import STATE_MARGINALS, _checked_latent_correlation_floor
 from openghg_inversions.inversion_data import PreparedInputs
 from openghg_inversions.inversion_data._units import mole_fraction_unit_scale
+from openghg_inversions.boundary_sensitivity import BoundaryRepresentation
+from openghg_inversions.models.boundary import Choice, boundary_preparation
+from openghg_inversions.models.boundary.contracts import validate_centering_weight_labels
 from openghg_inversions.postprocessing.co2_flux_outputs import COUNTRY_FUNCTIONAL_DIM
+from openghg_inversions.postprocessing.unresolved_functionals import _functional_covariance_scale
 from openghg_inversions.observation_error import (
     AGGREGATION_ERROR_COVARIANCE,
     AGGREGATION_ERROR_SD,
     DIAGONAL_RESIDUAL_VARIANCE,
     LOW_RANK_FACTOR,
+    WhitenedRankRule,
+    _prepare_whitened_low_rank_aggregation_error,
     prepare_low_rank_aggregation_error,
     resolve_aggregation_error,
 )
@@ -52,6 +65,10 @@ from openghg_inversions.serialization import (
 )
 
 from .co2_o2_preparation import Co2O2PreparedInputs
+from .rank_reference import (
+    require_reference_labels,
+    squared_mole_fraction_scale,
+)
 
 
 CO2_PREPARED_INPUTS_SCHEMA = "openghg_inversions.co2_prepared_inputs"
@@ -193,6 +210,30 @@ def _require_equivalent_units(actual: Any, expected: str, *, name: str) -> None:
         raise ValueError(f"{name} units {actual!r} do not have the same numeric scale as {expected!r}.")
 
 
+ALPHA_PRIOR_MARGINAL = "alpha_prior_marginal"
+"""Optional prepared variable naming each retained state's marginal family."""
+
+LATENT_CORRELATION_FLOOR = "latent_correlation_floor"
+"""Optional attribute of ``alpha_prior_marginal``: the opt-in latent-correlation eigenvalue floor."""
+
+
+def retained_prior_options(inputs: Mapping[Any, Any]) -> dict[str, Any]:
+    """Return the :class:`~openghg_inversions.correlated_state.CorrelatedPrior` options a preparation stores.
+
+    Args:
+        inputs: Prepared or materialized model inputs.
+
+    Returns:
+        ``marginal`` (``"lognormal"`` when not stored) and
+        ``latent_correlation_floor`` (``None`` when not stored).
+    """
+    if ALPHA_PRIOR_MARGINAL not in inputs:
+        return {"marginal": "lognormal", "latent_correlation_floor": None}
+    marginal = inputs[ALPHA_PRIOR_MARGINAL]
+    floor = marginal.attrs.get(LATENT_CORRELATION_FLOOR)
+    return {"marginal": marginal, "latent_correlation_floor": None if floor is None else float(floor)}
+
+
 def _validate_co2_dataset(inputs: xr.Dataset) -> None:
     """Validate the scientific layout owned by the CO2 artifact."""
     from openghg_inversions.boundary_sensitivity import validate_boundary_operands
@@ -225,6 +266,19 @@ def _validate_co2_dataset(inputs: xr.Dataset) -> None:
     if mean.dims != (state_dim,):
         raise ValueError("CO2 alpha_prior_mean must use the H retained-state dimension.")
     _require_same_axis(mean, state_dim, state_index, name="CO2 alpha_prior_mean")
+    if MARGINALISED_STATES in inputs:
+        mask = inputs[MARGINALISED_STATES]
+        if mask.dims != (state_dim,) or mask.dtype != np.dtype(bool):
+            raise ValueError(f"CO2 {MARGINALISED_STATES} must be boolean on the H retained-state dimension.")
+    if ALPHA_PRIOR_MARGINAL in inputs:
+        marginal = inputs[ALPHA_PRIOR_MARGINAL]
+        if marginal.dims != (state_dim,):
+            raise ValueError(f"CO2 {ALPHA_PRIOR_MARGINAL} must use the H retained-state dimension.")
+        _require_same_axis(marginal, state_dim, state_index, name=f"CO2 {ALPHA_PRIOR_MARGINAL}")
+        unknown = sorted(set(map(str, np.asarray(marginal.values).ravel())) - set(STATE_MARGINALS))
+        if unknown:
+            raise ValueError(f"CO2 {ALPHA_PRIOR_MARGINAL} has unsupported marginal(s) {unknown!r}.")
+        _checked_latent_correlation_floor(marginal.attrs.get(LATENT_CORRELATION_FLOOR))
     covariance_dim = f"{state_dim}_cov"
     covariance = inputs["alpha_prior_covariance"]
     validate_covariance_coordinates(
@@ -324,9 +378,8 @@ class Co2PreparedInputs:
     Invariant: ``alpha_prior_covariance`` and ``H`` are the full-restriction
     ``C_alpha`` and ``H_alpha`` of the coherent reduction. Marginalising
     country functional products relies on that; an artifact that stores
-    kept-state versions must use other variable names. Information-threshold
-    marginalisation keeps the full arrays and derives the fitted view with
-    :attr:`fitted_inputs`.
+    kept-state versions must use other variable names. Fit and replay derive
+    the information-marginalisation terms from the full arrays and saved mask.
     """
 
     rhime_inputs: PreparedInputs
@@ -416,33 +469,6 @@ class Co2PreparedInputs:
         if self.native_reduction_identity is None:
             raise ValueError("This CO2 artifact records no native_reduction_identity; prepare again.")
         return _artifact_reduction_identity(self.inv_inputs, self.native_reduction_identity)
-
-    @property
-    def fitted_inputs(self) -> xr.Dataset:
-        """Return the dataset the CO2 fit uses, with marginalised states integrated out.
-
-        The artifact stores the full-restriction ``H``, ``C_alpha`` and
-        ``A``. When ``state_information_marginalised`` selects states, this
-        derives the fitted view with
-        :func:`~openghg_inversions.coherent_reduction.marginalisation_terms`:
-        ``H`` becomes ``H'`` (``H_K + H_D G``, zero marginalised columns),
-        ``fixed_prior_contribution`` becomes ``H m - H' Pi m``, and ``A``
-        becomes ``A + F F.T`` with ``F = H_D S^(1/2)``, added densely or as
-        extra low-rank factor columns. Otherwise it is :attr:`inv_inputs`.
-        Runners, concentration reconstruction and the complete-country
-        observation solve read this view; full-restriction consumers, such as
-        the reduction identity and country functional products, read
-        :attr:`inv_inputs`.
-        """
-        return _fitted_dataset(self.inv_inputs, self.aggregation_error_mode)
-
-    @property
-    def fitted_rhime_inputs(self) -> PreparedInputs:
-        """Return :attr:`rhime_inputs` with :attr:`fitted_inputs` as its dataset."""
-        fitted = self.fitted_inputs
-        if fitted is self.inv_inputs:
-            return self.rhime_inputs
-        return replace(self.rhime_inputs, inv_inputs=fitted)
 
     @property
     def basis_functions(self) -> Any:
@@ -662,6 +688,9 @@ def _bound_country_functionals(
         raise ValueError("CO2 country unresolved_covariance must be functional-by-functional.")
     if covariance.shape != (functional_index.size, functional_index.size):
         raise ValueError("CO2 country unresolved_covariance must be square on the functional axis.")
+    validate_covariance_coordinates(
+        covariance, dim=COUNTRY_FUNCTIONAL_DIM, covariance_dim=str(covariance.dims[1])
+    )
     for name, array in (("retained_response", response), ("unresolved_observation_covariance", cross)):
         if not same_index(array.indexes[COUNTRY_FUNCTIONAL_DIM], functional_index):
             raise ValueError(f"CO2 country {name} functional labels differ from functional_mean.")
@@ -681,21 +710,23 @@ def _bound_country_functionals(
             "CO2 country functional products were computed for a different coherent reduction "
             "(native observation operator, covariance or restriction); prepare again."
         )
-    _require_psd(np.asarray(covariance.values, dtype=np.float64))
     _require_functional_units(products, str(inputs["mf"].attrs["units"]))
-    return replace(
+    bound = replace(
         products,
         retained_covariance=inputs["alpha_prior_covariance"],
         effective_observation_operator=inputs["H"],
     )
+    _require_psd(bound)
+    return bound
 
 
-def _require_psd(covariance: np.ndarray) -> None:
+def _require_psd(products: NativeFunctionalProducts) -> None:
     """Require a symmetric positive-semidefinite matrix up to relative roundoff."""
-    scale = float(np.max(np.abs(covariance), initial=0.0))
+    covariance = np.asarray(products.unresolved_covariance.values, dtype=np.float64)
+    scale = _functional_covariance_scale(products, covariance)
     if np.max(np.abs(covariance - covariance.T), initial=0.0) > _SYMMETRY_TOLERANCE * scale:
         raise ValueError("CO2 country unresolved_covariance must be symmetric.")
-    if scale and np.linalg.eigvalsh((covariance + covariance.T) * 0.5).min() < -_PSD_TOLERANCE * scale:
+    if covariance.size and np.linalg.eigvalsh((covariance + covariance.T) * 0.5).min() < -_PSD_TOLERANCE * scale:
         raise ValueError("CO2 country unresolved_covariance must be positive semidefinite.")
 
 
@@ -869,48 +900,43 @@ def requested_co2_facts(
     return facts
 
 
-def _fitted_dataset(inputs: xr.Dataset, mode: Co2AggregationErrorMode) -> xr.Dataset:
-    """Return ``inputs`` with the marginalised states integrated out of ``H``, the intercept and ``A``."""
-    if MARGINALISED_STATES not in inputs or not bool(inputs[MARGINALISED_STATES].any()):
-        return inputs
+def _fit_information_marginalisation(inputs: xr.Dataset) -> tuple[xr.Dataset, xr.DataArray | None]:
+    """Derive the fitted sensitivity and intercept and return the independent covariance factor.
+
+    Args:
+        inputs: CO2 inputs carrying the full-restriction arrays and optional
+            prepared information mask.
+
+    Returns:
+        A shallow dataset view with fitted sensitivity and intercept, and the
+        factor of the extra observation covariance. With no selected states,
+        return the original dataset and no factor.
+    """
+    mask = inputs.get(MARGINALISED_STATES)
+    if mask is None:
+        return inputs, None
+    (mask,) = materialize_together(mask, purpose="CO2 information-threshold mask")
+    if not bool(mask.any()):
+        return inputs, None
     state_dim = str(inputs["alpha_prior_mean"].dims[0])
-    operator = inputs["H"].transpose("nmeasure", state_dim)
+    operator, covariance, prior_mean, intercept = materialize_together(
+        inputs["H"].transpose("nmeasure", state_dim),
+        inputs["alpha_prior_covariance"],
+        inputs["alpha_prior_mean"],
+        inputs["fixed_prior_contribution"],
+        purpose="CO2 information marginalisation",
+    )
     terms = marginalisation_terms(
-        retained_covariance=inputs["alpha_prior_covariance"],
+        retained_covariance=covariance,
         effective_observation_operator=operator,
-        marginalised=inputs[MARGINALISED_STATES].astype(bool),
+        marginalised=mask,
     )
     fitted_operator = terms.effective_observation_operator
-    intercept = inputs["fixed_prior_contribution"] + xr.dot(
-        operator - fitted_operator, inputs["alpha_prior_mean"], dim=state_dim
-    )
-    fitted = inputs.assign(
-        H=fitted_operator.transpose(*inputs["H"].dims).assign_attrs(inputs["H"].attrs),
-        fixed_prior_contribution=intercept.transpose(*inputs["fixed_prior_contribution"].dims).assign_attrs(
-            inputs["fixed_prior_contribution"].attrs
-        ),
-    )
-    factor = np.asarray(terms.unresolved_factor.values, dtype=np.float64)
-    if mode == "dense":
-        covariance = inputs[AGGREGATION_ERROR_COVARIANCE]
-        values = np.asarray(covariance.values, dtype=np.float64) + factor @ factor.T
-        return fitted.assign(
-            {AGGREGATION_ERROR_COVARIANCE: covariance.copy(data=(values + values.T) * 0.5)}
-        )
-    low_rank = inputs[LOW_RANK_FACTOR].transpose("nmeasure", "agg_rank")
-    widened = np.concatenate([np.asarray(low_rank.values, dtype=np.float64), factor], axis=1)
-    on_rank = [name for name in fitted.variables if "agg_rank" in fitted[name].dims and name != "agg_rank"]
-    fitted = fitted.drop_vars([*on_rank, "agg_rank"], errors="ignore")
-    return fitted.assign(
-        {
-            LOW_RANK_FACTOR: xr.DataArray(
-                widened,
-                dims=("nmeasure", "agg_rank"),
-                coords={"agg_rank": np.arange(widened.shape[1])},
-                attrs=dict(low_rank.attrs),
-            )
-        }
-    )
+    fitted_intercept = intercept + xr.dot(operator - fitted_operator, prior_mean, dim=state_dim)
+    return inputs.assign(
+        H=fitted_operator.transpose(*inputs["H"].dims).variable,
+        fixed_prior_contribution=fitted_intercept.assign_attrs(intercept.attrs).variable,
+    ), terms.unresolved_factor
 
 
 def _record_information_selection(
@@ -928,47 +954,104 @@ def _record_information_selection(
     diagnostics = {
         "state_information": selection.information,
         "state_information_threshold": selection.threshold,
-        "state_information_marginalised": selection.marginalised,
+        MARGINALISED_STATES: selection.marginalised,
     }
     for name, array in diagnostics.items():
         mapped[name] = _borrow_without_axis_coordinates(
             _renamed(array, {reduced_state_dim: state_dim}, name=name), state_dim
         )
     increase = selection.unresolved_variance_increase
-    mapped["aggregation_error_variance_increase"] = _borrow_without_axis_coordinates(
-        _renamed(increase, {observation_dim: "nmeasure"}, name="aggregation_error_variance_increase"),
+    mapped["state_information_variance_increase"] = _borrow_without_axis_coordinates(
+        _renamed(increase, {observation_dim: "nmeasure"}, name="state_information_variance_increase"),
         "nmeasure",
     )
-    marginalised = mapped["state_information_marginalised"]
+    marginalised = mapped[MARGINALISED_STATES]
     if not bool(marginalised.any()):
         return
     active = mapped["state_is_active"] if "state_is_active" in mapped else xr.ones_like(marginalised)
     fixed = mapped["state_fixed_value"] if "state_fixed_value" in mapped else xr.full_like(
         mapped["alpha_prior_mean"], 1.0, dtype=float
     )
-    mapped["state_is_active"] = (active.astype(bool) & ~marginalised).rename("state_is_active")
+    mapped["state_is_active"] = (active.astype(bool) & ~marginalised).variable
     mapped["state_fixed_value"] = xr.where(
         marginalised, mapped["alpha_prior_mean"], fixed
-    ).rename("state_fixed_value").assign_attrs(units="1")
+    ).assign_attrs(units="1").variable
+
+_PREPARATION_AGGREGATION_KEYS = ("aggregation_error", "aggregation_error_rank_selection", "temporal_aggregation_error")
+
+
+def _rank_reference(
+    reference_covariance: xr.DataArray,
+    *,
+    unresolved: xr.DataArray,
+    observation_index: Any,
+    observation_dim: str,
+    observation_units: str,
+) -> tuple[xr.DataArray, np.ndarray, dict[str, Any]]:
+    """Resolve the rank reference to dense values through the labelled-covariance contract.
+
+    Check both axes and resolve squared mole-fraction units while the
+    reference is labelled, then materialize it with the unresolved covariance.
+
+    Returns:
+        The materialized unresolved covariance, the reference values in
+        observation units squared, and the JSON-safe reference description.
+    """
+    require_reference_labels(
+        reference_covariance,
+        observation_index=observation_index,
+        row_dims=("nmeasure", observation_dim),
+    )
+    reference_units = reference_covariance.attrs.get("units")
+    unit_scale = squared_mole_fraction_scale(reference_units, observation_units, name="reference_covariance")
+    unresolved, reference = materialize_together(
+        unresolved, reference_covariance, purpose="aggregation-error and reference covariances for the rank rule"
+    )
+    supplied = reference.attrs.get("description")
+    try:
+        supplied_description = json.loads(supplied) if isinstance(supplied, str) else supplied
+    except ValueError:
+        supplied_description = supplied
+    description = {
+        "description": supplied_description,
+        "name": None if reference.name is None else str(reference.name),
+        "units": str(reference_units),
+        "observation_units": observation_units,
+        "unit_scale_to_observation_units_squared": unit_scale,
+        "representation": "dense",
+    }
+    values = np.asarray(reference.values, dtype=float)
+    if unit_scale != 1.0:
+        values = values * unit_scale
+    return unresolved, values, description
 
 
 def prepare_co2_inputs(
     canonical_inputs: PreparedInputs,
     reduction: CoherentGaussianReduction,
     *,
-    aggregation_error_rank: int | None = 512,
+    aggregation_error_rank: int | WhitenedRankRule | None = WhitenedRankRule(),
+    reference_covariance: xr.DataArray | None = None,
     bc_centering_weights: xr.DataArray | None = None,
     provenance: Mapping[str, Any] | None = None,
     information_selection: InformationSelection | None = None,
+    prior_marginal: xr.DataArray | None = None,
+    latent_correlation_floor: float | None = None,
+    temporal_aggregation_covariance: xr.DataArray | None = None,
 ) -> Co2PreparedInputs:
     """Map one coherent Gaussian reduction into the CO2 replay contract.
 
-    The reduction replaces the canonical sensitivity with its effective
-    operator and supplies the linked retained prior, affine intercept, and
-    unresolved covariance. By default, the handoff retains at most 512 LRPD
-    modes. ``None`` stores the unresolved covariance exactly; requested ranks
-    larger than the observation count are capped at that count, and the actual
-    factor width may be smaller when the covariance has lower numerical rank.
+    The reduction supplies the effective sensitivity, retained prior, affine
+    intercept, and unresolved covariance. Its sensitivity replaces any
+    canonical ``H``. By default, the LRPD rank comes from the unresolved
+    covariance's spectrum whitened by a reference mismatch covariance (see
+    :class:`~openghg_inversions.observation_error.WhitenedRankRule`), keeping
+    every mode with whitened eigenvalue above 0.1. The rule needs a
+    ``reference_covariance`` chosen by the caller; there is no universal
+    default. ``None`` stores the
+    unresolved covariance exactly; ranks larger than the observation count are
+    capped at that count, and the actual factor width may be smaller when the
+    covariance has lower numerical rank.
 
     Inputs are borrowed and are not mutated. The returned artifact retains the
     canonical observations, observation error, optional boundary data, state
@@ -978,19 +1061,42 @@ def prepare_co2_inputs(
     values are not converted.
 
     Selecting LRPD storage eagerly materializes the complete unresolved
-    covariance and computes its full dense eigendecomposition. The retained
-    rank reduces the saved payload and downstream structured-likelihood cost,
-    not this preparation cost.
+    covariance and computes its full dense eigendecomposition, plus, for the
+    rank rule, a dense reference covariance, its Cholesky factorization and
+    one dense whitened eigenvalue decomposition. The retained rank
+    reduces the saved payload and downstream structured-likelihood cost, not
+    this preparation cost.
 
     Args:
         canonical_inputs: Canonical RHIME observations and metadata whose
-            observation and retained-state labels match ``reduction``.
+            observation and retained-state labels match ``reduction``. State
+            labels come from the basis when no projected ``H`` is supplied.
         reduction: One coherent Gaussian reduction containing all linked
             retained-prior and observation products.
-        aggregation_error_rank: Positive LRPD rank, defaulting to 512. Values
+        aggregation_error_rank: Whitened-spectrum rank rule (threshold, KL
+            budget and optional explicit rank), defaulting to
+            ``WhitenedRankRule()``. A positive integer is an explicit rank for
+            benchmarking. With a ``reference_covariance`` it is equivalent to
+            ``WhitenedRankRule(rank=...)``: the spectrum is still computed and
+            recorded, with a ``UserWarning`` when the rank is below the rule
+            rank. Without one, the rank is used as given and no rank
+            selection is recorded. Values
             larger than the observation count are capped at that count; the
-            actual factor width is further limited by numerical positive rank.
-            Pass ``None`` to store the exact dense covariance.
+            actual factor width is further limited by numerical positive
+            rank. Pass ``None`` to store the exact dense covariance.
+            Provenance ``aggregation_error_rank`` records the request (the
+            integer, ``"whitened_spectrum"`` or ``None``), and
+            ``aggregation_error_rank_selection`` records the reference
+            description, the count above the threshold, the chosen rank and
+            the dropped-mode KL.
+        reference_covariance: Reference mismatch covariance :math:`R_0` for
+            the rank rule, required with a ``WhitenedRankRule``. Supply a
+            labelled positive-definite covariance in canonical observation
+            order on both axes, with squared mole-fraction units and an
+            optional ``description`` attribute recorded in provenance. For
+            example, evaluate a mismatch covariance at fixed parameters with
+            :func:`~openghg_inversions.models.fixed_ou.fixed_ou_mismatch_covariance`.
+            Only valid with low-rank storage.
         bc_centering_weights: Positive dimensionless averaging weights on
             ``(bc_curtain, bc_period)``, with interval start times as period
             labels. Raw transport stays spatial and reusable; binding stacks
@@ -1004,15 +1110,27 @@ def prepare_co2_inputs(
             whose ``reduction`` is ``reduction``, the full-restriction
             reduction. The artifact keeps storing that reduction's ``H``,
             ``C_alpha`` and ``A``. The per-state information, thresholds,
-            marginalised mask and ``diag A`` increase are saved as
+            marginalised mask and added observation variance are saved as
             ``state_information``, ``state_information_threshold``,
             ``state_information_marginalised`` and
-            ``aggregation_error_variance_increase``, and summarized under
+            ``state_information_variance_increase``, and summarized under
             ``provenance["information_threshold"]``. Marginalised states are
-            made inactive with fixed value equal to their retained prior mean,
-            so they receive no posterior update, and
-            :attr:`Co2PreparedInputs.fitted_inputs` derives the fitted
-            operator, intercept and ``A`` from the stored arrays.
+            made inactive with fixed value equal to their retained prior mean.
+            The likelihood combines their separate covariance term with ``A``.
+        prior_marginal: Optional marginal family name per retained state, on
+            the reduction's retained-state labels. It is stored as
+            ``alpha_prior_marginal`` and selects each state's marginal in the
+            runners' :class:`~openghg_inversions.correlated_state.CorrelatedPrior`.
+            Omit it for the lognormal prior.
+        latent_correlation_floor: Optional opt-in eigenvalue floor in
+            ``(0, 0.1]`` passed to that prior; see
+            :class:`~openghg_inversions.correlated_state.CorrelatedPrior`.
+            Requires ``prior_marginal``, and is stored as its
+            ``latent_correlation_floor`` attribute.
+        temporal_aggregation_covariance: Fixed positive-semidefinite covariance
+            of independent, mass-conserving hourly innovations, on the same axes
+            and numeric units as the unresolved covariance. It is added before
+            compression. The innovations must have zero monthly country totals.
 
     When ``reduction.functional_products`` is present, it is persisted as the
     artifact's :attr:`Co2PreparedInputs.country_functionals` so staged outputs
@@ -1035,21 +1153,28 @@ def prepare_co2_inputs(
         ValueError: If labels, dimensions, units, rank, covariance
             representation, or provenance are invalid.
     """
+    if information_selection is not None and information_selection.reduction is not reduction:
+        raise ValueError("information_selection must describe the supplied coherent reduction.")
     canonical = canonical_inputs.validated()
     inputs = canonical.inv_inputs
-    if "H" not in inputs or "mf" not in inputs:
-        raise ValueError("Canonical CO2 inputs require 'H' and 'mf'.")
+    if "mf" not in inputs:
+        raise ValueError("Canonical CO2 inputs require 'mf'.")
     observations = inputs["mf"]
     if observations.dims != ("nmeasure",):
         raise ValueError("Canonical CO2 observations must have dimensions ('nmeasure',).")
     observation_index = _require_axis(observations, "nmeasure", name="Canonical observations")
 
-    canonical_sensitivity = inputs["H"]
-    state_dims = [str(dim) for dim in canonical_sensitivity.dims if dim != "nmeasure"]
-    if canonical_sensitivity.ndim != 2 or len(state_dims) != 1:
-        raise ValueError("Canonical CO2 H must have one observation and one retained-state dimension.")
-    state_dim = state_dims[0]
-    state_index = _require_axis(canonical_sensitivity, state_dim, name="Canonical sensitivity")
+    if "H" in inputs:
+        canonical_sensitivity = inputs["H"]
+        state_dims = [str(dim) for dim in canonical_sensitivity.dims if dim != "nmeasure"]
+        if canonical_sensitivity.ndim != 2 or len(state_dims) != 1:
+            raise ValueError("Canonical CO2 H must have one observation and one retained-state dimension.")
+        state_dim = state_dims[0]
+        state_index = _require_axis(canonical_sensitivity, state_dim, name="Canonical sensitivity")
+    else:
+        operator = canonical.basis_functions.operator
+        state_dim = operator.meta.state_dim
+        state_index = _require_axis(operator.basis_matrix, state_dim, name="Canonical basis")
 
     reduced_mean = reduction.retained_mean
     if reduced_mean.ndim != 1:
@@ -1116,22 +1241,68 @@ def prepare_co2_inputs(
         f"({observation_units})**2",
         name="Coherent unresolved_observation_covariance",
     )
-    if (
-        aggregation_error_rank is not None
-        and (
-            isinstance(aggregation_error_rank, bool)
-            or not isinstance(aggregation_error_rank, int)
-            or aggregation_error_rank < 1
+    if temporal_aggregation_covariance is not None:
+        temporal = temporal_aggregation_covariance
+        if temporal.dims != unresolved.dims:
+            raise ValueError("Temporal aggregation covariance must use the unresolved covariance dimensions.")
+        for dim in (observation_dim, observation_covariance_dim):
+            _require_same_axis(temporal, dim, unresolved.get_index(dim), name="Temporal aggregation covariance")
+        _require_equivalent_units(
+            temporal.attrs.get("units"), f"({observation_units})**2", name="Temporal aggregation covariance",
         )
+        values = np.asarray(temporal.values)
+        if not np.isfinite(values).all() or not np.allclose(values, values.T, atol=0):
+            raise ValueError("Temporal aggregation covariance must be finite and symmetric.")
+        # A diagonal shift tolerates roundoff in rank-deficient covariance products.
+        scale = np.max(np.abs(np.diag(values)), initial=0.0)
+        if scale == 0:
+            if np.any(values):
+                raise ValueError("Temporal aggregation covariance must be positive semidefinite.")
+        else:
+            regularized = np.array(values, dtype=np.float64, order="F")
+            regularized.flat[::len(regularized) + 1] += _PSD_TOLERANCE * scale
+            try:
+                cho_factor(regularized, overwrite_a=True, check_finite=False)
+            except np.linalg.LinAlgError as exc:
+                raise ValueError("Temporal aggregation covariance must be positive semidefinite.") from exc
+        functionals = reduction.functional_products
+        if functionals is not None and functionals.reduction_identity != reduction.identity:
+            raise ValueError("Country functional products belong to a different coherent reduction.")
+        unresolved = unresolved.copy(data=unresolved.values + values)
+        reduction = replace(reduction, unresolved_observation_covariance=unresolved)
+        if functionals is not None:
+            # Mass-conserving innovations only change the observation block of the joint covariance.
+            reduction = replace(reduction, functional_products=replace(functionals, reduction_identity=reduction.identity))
+    rank_rule: WhitenedRankRule | None
+    if aggregation_error_rank is None or isinstance(aggregation_error_rank, WhitenedRankRule):
+        rank_rule = aggregation_error_rank
+    elif (
+        isinstance(aggregation_error_rank, bool)
+        or not isinstance(aggregation_error_rank, int)
+        or aggregation_error_rank < 1
     ):
-        raise ValueError("aggregation_error_rank must be a positive integer or None.")
+        raise ValueError("aggregation_error_rank must be a positive integer, a WhitenedRankRule or None.")
+    else:
+        rank_rule = WhitenedRankRule(rank=aggregation_error_rank)
+    if reference_covariance is not None:
+        if not isinstance(reference_covariance, xr.DataArray):
+            raise TypeError("reference_covariance must be a labelled DataArray or None.")
+        if rank_rule is None:
+            raise ValueError("reference_covariance applies only to low-rank storage, not aggregation_error_rank=None.")
+    elif isinstance(aggregation_error_rank, WhitenedRankRule):
+        raise ValueError(
+            "The whitened rank rule needs reference_covariance; there is no universal reference mismatch "
+            "covariance. Pass a labelled covariance, for example from fixed_ou_mismatch_covariance "
+            "evaluated at representative amplitudes and time scales. Alternatively pass an "
+            "explicit integer aggregation_error_rank, or None to store the covariance exactly."
+        )
 
     if reduction.functional_products is not None and aggregation_error_rank is not None:
         raise ValueError(
             "Country functional products use the exact unresolved covariance, so complete country outputs "
             "require the exact dense A: prepare with aggregation_error_rank=None."
         )
-    target_representation_dim = "nmeasure_cov" if aggregation_error_rank is None else "agg_rank"
+    target_representation_dim = "nmeasure_cov" if rank_rule is None else "agg_rank"
     mapped = _without_aggregation_payload(
         inputs,
         target_dim=target_representation_dim,
@@ -1163,6 +1334,18 @@ def prepare_co2_inputs(
         {reduced_state_dim: state_dim, reduced_covariance_dim: state_covariance_dim},
         name="alpha_prior_covariance",
     )
+    mapped = mapped.drop_vars(ALPHA_PRIOR_MARGINAL, errors="ignore")
+    floor = _checked_latent_correlation_floor(latent_correlation_floor)
+    if floor is not None and prior_marginal is None:
+        raise ValueError("latent_correlation_floor requires prior_marginal.")
+    if prior_marginal is not None:
+        if prior_marginal.dims != (reduced_state_dim,):
+            raise ValueError("prior_marginal must use the reduction's retained-state dimension.")
+        _require_same_axis(prior_marginal, reduced_state_dim, state_index, name="prior_marginal")
+        marginal = _renamed(prior_marginal, {reduced_state_dim: state_dim}, name=ALPHA_PRIOR_MARGINAL)
+        marginal = marginal.copy(data=np.asarray(marginal.values, dtype=object).astype(str))
+        marginal.attrs = {} if floor is None else {LATENT_CORRELATION_FLOOR: floor}
+        mapped[ALPHA_PRIOR_MARGINAL] = marginal
     mapped["fixed_prior_contribution"] = _borrow_without_axis_coordinates(
         _renamed(
             intercept,
@@ -1182,7 +1365,8 @@ def prepare_co2_inputs(
         mapped = RawCenteredSensitivity.with_centering_weights(cast(RawCenteredSensitivity, mapped), weights)
 
     approximation = None
-    if aggregation_error_rank is None:
+    rank_selection: dict[str, Any] = {}
+    if rank_rule is None:
         mode: Co2AggregationErrorMode = "dense"
         mapped[AGGREGATION_ERROR_COVARIANCE] = _borrow_without_axis_coordinates(
             _renamed(
@@ -1192,13 +1376,32 @@ def prepare_co2_inputs(
             ),
             "nmeasure",
         )
-    else:
+    elif reference_covariance is None:
+        # An explicit integer rank without a reference is a plain LRPD request with nothing to screen against.
+        assert isinstance(aggregation_error_rank, int)
         approximation = prepare_low_rank_aggregation_error(
             unresolved,
             rank=min(aggregation_error_rank, unresolved.sizes[observation_dim]),
             output_dim=observation_dim,
             covariance_dim=observation_covariance_dim,
         )
+    else:
+        unresolved, reference, reference_description = _rank_reference(
+            reference_covariance,
+            unresolved=unresolved,
+            observation_index=observation_index,
+            observation_dim=observation_dim,
+            observation_units=str(observation_units),
+        )
+        approximation, rank_selection = _prepare_whitened_low_rank_aggregation_error(
+            unresolved,
+            reference,
+            rank_rule,
+            reference_description=reference_description,
+            output_dim=observation_dim,
+            covariance_dim=observation_covariance_dim,
+        )
+    if approximation is not None:
         selected = approximation.aggregation_error
         assert selected.factor is not None and selected.diagonal_variance is not None
         factor_dim = str(selected.factor.dims[0])
@@ -1228,8 +1431,6 @@ def prepare_co2_inputs(
 
     metadata = dict(provenance or {})
     if information_selection is not None:
-        if information_selection.reduction is not reduction:
-            raise ValueError("information_selection must describe the supplied coherent reduction.")
         _record_information_selection(
             mapped,
             information_selection,
@@ -1238,13 +1439,22 @@ def prepare_co2_inputs(
             observation_dim=observation_dim,
         )
         metadata["information_threshold"] = information_selection.provenance
+    # These keys describe this preparation's aggregation-error representation; never inherit them.
+    for key in _PREPARATION_AGGREGATION_KEYS:
+        metadata.pop(key, None)
     declared_strategy = metadata.get("projection_strategy")
     if declared_strategy is not None and declared_strategy != reduction.projection_strategy:
         raise ValueError("CO2 provenance projection_strategy conflicts with the coherent reduction.")
     metadata["projection_strategy"] = reduction.projection_strategy
-    metadata["aggregation_error_rank"] = aggregation_error_rank
+    metadata["aggregation_error_rank"] = (
+        "whitened_spectrum" if isinstance(aggregation_error_rank, WhitenedRankRule) else aggregation_error_rank
+    )
+    if temporal_aggregation_covariance is not None:
+        metadata["temporal_aggregation_error"] = "mass_conserving"
     if approximation is not None:
         metadata["aggregation_error"] = dict(approximation.diagnostics)
+        if rank_selection:
+            metadata["aggregation_error_rank_selection"] = rank_selection
     country_functionals = None
     if reduction.functional_products is not None:
         country_functionals = _prepared_country_functionals(
@@ -1277,10 +1487,57 @@ def prepare_co2_inputs(
     )
 
 
+def check_prepared_boundary(
+    inputs: xr.Dataset, boundary: Choice | None, representation: BoundaryRepresentation | None = None,
+) -> None:
+    """Reject prepared inputs whose boundary data cannot serve the configured choice.
+
+    A saved preparation can serve several model configurations, so an omitted
+    ``representation`` accepts any representation the choice can bind; an
+    explicit one must match exactly. Weighted additive choices also check the
+    stored weight labels against the selected observation calendar without
+    materializing numerical payloads.
+
+    Args:
+        inputs: Prepared ``inv_inputs``.
+        boundary: Configured boundary choice, or ``None``.
+        representation: Explicitly requested representation, or ``None``.
+
+    Raises:
+        ValueError: If the boundary data are missing, in another representation,
+            or lack centering weights that match the choice's curtain and period
+            labels.
+    """
+    needs = boundary_preparation(boundary, representation)
+    if inputs.attrs.get("boundary_representation") == "centered-v1":
+        actual: str | None = "centered"
+    else:
+        actual = "ordinary" if "H_bc" in inputs else None
+    if actual is None:
+        if boundary is not None or representation is not None:
+            raise ValueError("The prepared inputs have no boundary sensitivity, but a boundary is configured.")
+        return
+    # Without an explicit request, only a centered-only choice constrains the artifact.
+    required = representation or ("centered" if needs.representation == "centered" else None)
+    if required is not None and required != actual:
+        raise ValueError(
+            f"The prepared inputs have {actual} boundary sensitivity, but {required} is required; "
+            f"prepare again with boundary_representation={required!r}."
+        )
+    if needs.centering_weights and boundary is not None:
+        if "bc_centering_weights" not in inputs:
+            raise ValueError("The weighted additive boundary requires prepared bc_centering_weights.")
+        validate_centering_weight_labels(
+            inputs.bc_centering_weights, inputs.mf, inputs.indexes["bc_region"],
+            frequency=boundary.frequency, anchor_time=boundary.anchor_time,
+        )
+
+
 __all__ = [
     "CO2_PREPARED_INPUTS_SCHEMA",
     "CO2_PREPARED_INPUTS_SCHEMA_VERSION",
     "Co2PreparedInputs",
+    "check_prepared_boundary",
     "prepare_co2_inputs",
     "requested_co2_facts",
 ]

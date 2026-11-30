@@ -20,7 +20,7 @@ from pymc.initial_point import make_initial_point_fn
 from openghg_inversions.inference.cached_sigma import make_cached_sigma_compound_step
 import xarray as xr
 
-from openghg_inversions.correlated_state import CorrelatedLognormalPrior
+from openghg_inversions.correlated_state import CorrelatedPrior
 from openghg_inversions.models.coords import get_coord_registry
 from openghg_inversions.models.state_activity import StateActivity
 from openghg_inversions.observation_error import resolve_aggregation_error
@@ -165,7 +165,7 @@ def _build(
     *, state_activity: StateActivity | None = None, inputs: xr.Dataset | None = None, **kwargs: Any
 ) -> Any:
     inputs = _inputs() if inputs is None else inputs
-    prior = CorrelatedLognormalPrior(
+    prior = CorrelatedPrior(
         inputs["alpha_prior_mean"],
         inputs["alpha_prior_covariance"],
         covariance_dim="region_cov",
@@ -233,7 +233,6 @@ def test_cached_input_names_do_not_auto_select_prepared_boundary() -> None:
     class PreparedInputsStub:
         inv_inputs = inputs
         rhime_inputs = None
-        fitted_rhime_inputs = None
         aggregation_error_mode = "dense"
 
     names = co2_cached_sigma_runner.co2_cached_sigma_input_names(
@@ -281,7 +280,7 @@ def test_named_cached_co2_model_owns_one_observed_likelihood_and_sampler_inputs(
 def test_active_prior_is_prepared_once_for_graph_and_sampler(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    graph_prior: dict[str, CorrelatedLognormalPrior] = {}
+    graph_prior: dict[str, CorrelatedPrior] = {}
     original_add_state = (
         co2_cached_sigma_model._add_prepared_correlated_lognormal_state_with_activity
     )
@@ -406,7 +405,7 @@ def test_lifted_prior_starts_and_caller_transforms_preserve_complete_state_targe
 def test_cached_boundary_and_default_site_offset_match_dense_oracle_at_varied_points() -> None:
     """Cached boundary and offset terms match the dense likelihood and gradients."""
     inputs = _boundary_inputs()
-    prior = CorrelatedLognormalPrior(
+    prior = CorrelatedPrior(
         inputs["alpha_prior_mean"],
         inputs["alpha_prior_covariance"],
         covariance_dim="region_cov",
@@ -608,7 +607,7 @@ def test_cached_offset_modes_match_completed_mean_and_dense_likelihood(
 ) -> None:
     """Each supported offset layout enters the completed cached likelihood once."""
     inputs = _boundary_inputs()
-    prior = CorrelatedLognormalPrior(
+    prior = CorrelatedPrior(
         inputs["alpha_prior_mean"],
         inputs["alpha_prior_covariance"],
         covariance_dim="region_cov",
@@ -676,7 +675,7 @@ def test_cached_all_fixed_flux_uses_other_active_component(
 ) -> None:
     """A boundary or offset can carry the cache when every flux state is fixed."""
     inputs = _boundary_inputs()
-    prior = CorrelatedLognormalPrior(
+    prior = CorrelatedPrior(
         inputs["alpha_prior_mean"],
         inputs["alpha_prior_covariance"],
         covariance_dim="region_cov",
@@ -756,7 +755,7 @@ def test_cached_all_fixed_flux_uses_other_active_component(
 def test_cached_all_fixed_states_infer_amplitudes(centered) -> None:
     """A fixed mean still has an inferred covariance and exact amplitude transition."""
     inputs = _inputs()
-    prior = CorrelatedLognormalPrior(
+    prior = CorrelatedPrior(
         inputs["alpha_prior_mean"],
         inputs["alpha_prior_covariance"],
         covariance_dim="region_cov",
@@ -837,7 +836,7 @@ def test_cached_mapping_validates_dropped_sites(name, invalid):
             inputs["H"],
             **bound_model_arguments(
                 {
-                    "retained_prior": CorrelatedLognormalPrior(
+                    "retained_prior": CorrelatedPrior(
                         inputs["alpha_prior_mean"],
                         inputs["alpha_prior_covariance"],
                         covariance_dim="region_cov",
@@ -867,7 +866,7 @@ def test_cached_state_dimensions_include_boundary_and_offset_coefficients(
 ) -> None:
     """The cached design includes every active boundary and offset coefficient."""
     inputs = _boundary_inputs()
-    prior = CorrelatedLognormalPrior(
+    prior = CorrelatedPrior(
         inputs["alpha_prior_mean"],
         inputs["alpha_prior_covariance"],
         covariance_dim="region_cov",
@@ -1049,7 +1048,6 @@ def test_named_runner_samples_real_graph_and_labels_cached_outputs(
     class PreparedInputsStub:
         inv_inputs = inputs
         rhime_inputs = None
-        fitted_rhime_inputs = None
         aggregation_error_mode = "dense"
 
     selected: list[tuple[str, ...]] = []
@@ -1222,7 +1220,6 @@ def test_cached_runner_rejects_generic_target_accept() -> None:
 
     prepared = PreparedInputsStub()
     prepared.rhime_inputs = cast(Any, prepared)
-    prepared.fitted_rhime_inputs = cast(Any, prepared)
 
     with pytest.raises(
         ValueError,
@@ -1355,7 +1352,6 @@ def test_cached_runner_reuses_raw_boundary_periods(monkeypatch, frequency, expec
     class PreparedInputsStub:
         inv_inputs = inputs
         rhime_inputs = None
-        fitted_rhime_inputs = None
         aggregation_error_mode = "dense"
 
     monkeypatch.setattr(
@@ -1382,7 +1378,6 @@ def test_cached_runner_ignores_disabled_centered_boundary(monkeypatch):
     class PreparedInputsStub:
         inv_inputs = inputs
         rhime_inputs = None
-        fitted_rhime_inputs = None
         aggregation_error_mode = "dense"
 
     monkeypatch.setattr(
@@ -1532,7 +1527,6 @@ def test_centered_stock_and_cached_boundary_match_dense_likelihood(reference, an
     class PreparedStub:
         inv_inputs = stock_inputs
         rhime_inputs = None
-        fitted_rhime_inputs = None
         aggregation_error_mode = "dense"
 
     prepared = cast(Any, PreparedStub())

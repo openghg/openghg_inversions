@@ -10,7 +10,7 @@ from typing import Any, cast
 
 import pytest
 
-from openghg_inversions.models.boundary import AdditiveChoice, MultiplicativeChoice
+from openghg_inversions.models.boundary import AdditiveChoice, AnomalyScalingChoice, MultiplicativeChoice
 from openghg_inversions.models.fixed_ou import add_fixed_ou_gaussian_likelihood
 from openghg_inversions.models.scalar_sigma import add_scalar_sigma_eigen_likelihood
 from openghg_inversions.models.site_sigma import add_site_sigma_gaussian_likelihood
@@ -33,7 +33,7 @@ def _ordinary() -> dict[str, object]:
     return {
         "format_version": 1,
         "recipe": "co2",
-        "prepared_inputs": {"path": "prepared.zarr"},
+        "data": {"path": "prepared.zarr"},
         "likelihood": {
             "kind": "additive_sigma",
             "sigma_prior": {"pdf": "Half-Normal", "sigma": 0.75},
@@ -96,7 +96,7 @@ def test_installed_templates_pass_the_semantic_resolver() -> None:
             resolve_co2_o2_sampler(config, model=Co2O2ModelConfig.from_params(config))
         elif config["recipe"] == "co2":
             validate_co2_config(config)
-            Co2PreparationConfig.from_params(config, require_path=True).preparation_arguments()
+            Co2PreparationConfig.from_params(config, require_source=True).preparation_arguments()
             Co2ModelConfig.from_params(config).model_arguments()
             _resolve_co2_sampling(config, model=Co2ModelConfig.from_params(config).model_arguments()).sampler
 
@@ -107,7 +107,7 @@ def test_ordinary_configuration_matches_explicit_scientific_arguments() -> None:
         "no_model_error": False,
         "sigma_prior": {"pdf": "halfnormal", "sigma": 0.75},
     }
-    assert Co2PreparationConfig.from_params(config, require_path=True).preparation_arguments()["prepared_path"] == Path("prepared.zarr").resolve()
+    assert Co2PreparationConfig.from_params(config, require_source=True).preparation_arguments()["prepared_path"] == Path("prepared.zarr").resolve()
     assert _resolve_co2_sampling(config, model=Co2ModelConfig.from_params(_ordinary()).model_arguments()).sampler == RhimeSampler(
         draws=20, tune=10, chains=2, nuts_sampler="numpyro",
         sample_kwargs={"target_accept": 0.95, "random_seed": 42},
@@ -385,24 +385,26 @@ def test_global_offset_rejects_site_specific_options_during_resolution(
 
 def test_imported_preparation_facts_are_explicit_and_optional() -> None:
     config = _ordinary()
-    config["prepared_inputs"] = {
+    config["data"] = {
         "path": "prepared.zarr", "start_date": "2020-01-01", "end_date": "2020-02-01", "domain": "EUROPE",
         "reconstruction_path": "affine.nc",
     }
     assert Co2PreparationConfig.from_params(config).preparation_arguments() == {
         "prepared_path": Path("prepared.zarr").resolve(), "affine_path": Path("affine.nc").resolve(),
         "start_date": "2020-01-01", "end_date": "2020-02-01", "domain": "EUROPE",
+        "boundary_representation": None, "boundary": None, "native": None,
     }
     assert Co2PreparationConfig.from_params({}).preparation_arguments() == {
         "prepared_path": None, "affine_path": None, "start_date": None, "end_date": None, "domain": None,
+        "boundary_representation": None, "boundary": None, "native": None,
     }
-    with pytest.raises(ValueError, match="prepared_inputs.path"):
-        Co2PreparationConfig.from_params({}, require_path=True).preparation_arguments()
+    with pytest.raises(ValueError, match="data.path"):
+        Co2PreparationConfig.from_params({}, require_source=True).preparation_arguments()
 
 
 def test_model_resolution_consumes_only_owned_choices_without_an_envelope() -> None:
     config = _ordinary()
-    for name in ("format_version", "recipe", "prepared_inputs"):
+    for name in ("format_version", "recipe", "data"):
         del config[name]
     config["outputs"] = object()
     config["sampling"] = object()
@@ -466,6 +468,11 @@ def test_prior_and_posterior_share_random_seed_validation(seed: object) -> None:
             resolve({"sampling": {"random_seed": seed}})
 
 
+def test_ordinary_config_uses_data_as_the_only_input_section() -> None:
+    with pytest.raises(ValueError, match=r"config\.prepared_inputs"):
+        validate_co2_config({"prepared_inputs": {"path": "prepared.nc"}})
+
+
 def test_envelope_validation_does_not_resolve_unowned_sections() -> None:
     config = {"model": object(), "sampling": object(), "outputs": object()}
     assert validate_co2_config(config) == config
@@ -476,8 +483,8 @@ def test_envelope_validation_does_not_resolve_unowned_sections() -> None:
 
 @pytest.mark.parametrize("prepared", [{"path": False}, {"path": ""}, {"reconstruction_path": []}, {"surprise": True}])
 def test_preparation_owner_rejects_invalid_or_unknown_options(prepared: object) -> None:
-    with pytest.raises((TypeError, ValueError), match="prepared_inputs"):
-        Co2PreparationConfig.from_params({"prepared_inputs": prepared}).preparation_arguments()
+    with pytest.raises((TypeError, ValueError), match="data"):
+        Co2PreparationConfig.from_params({"data": prepared}).preparation_arguments()
 
 
 @pytest.mark.parametrize("prior", [
@@ -514,9 +521,32 @@ def test_boundary_mean_shift_hyperprior_configuration(cached: bool, anomaly_scal
 _SHIFT = {"pdf": "normal", "mu": 0.0, "sigma": 0.5}
 
 
+@pytest.mark.parametrize("boundary, expected", [
+    ({"type": "additive", "anomaly_scale": 0.3, "anomalies": "period_contrasts", "frequency": "monthly"},
+     AdditiveChoice(None, 0.3, anomalies="period_contrasts", frequency="monthly")),
+    ({"type": "additive", "anomaly_scale": 0.3, "anomalies": "independent"},
+     AdditiveChoice(None, 0.3, anomalies="independent")),
+    ({"type": "additive", "anomaly_scale": 0.0, "anomalies": "period_contrasts", "mean_by_period": True,
+      "frequency": "monthly", "mean_shift_prior": _SHIFT},
+     AdditiveChoice(_SHIFT, 0.0, anomalies="period_contrasts", mean_by_period=True, frequency="monthly")),
+    ({"type": "anomaly_scaling", "scale_sd": 0.8, "reference": "whole_window_transport_mean"},
+     AnomalyScalingChoice(None, 0.8, reference="whole_window_transport_mean")),
+    ({"type": "anomaly_scaling", "scale_sd": 0.8, "reference": 401.5, "mean_shift_prior": _SHIFT},
+     AnomalyScalingChoice(_SHIFT, 0.8, reference=401.5)),
+])
+def test_boundary_structure_keys_select_choices(boundary, expected) -> None:
+    config = _ordinary()
+    config["model"] = {"boundary": boundary}
+    assert Co2ModelConfig.from_params(config).model_arguments()["boundary"] == expected
+
+
 @pytest.mark.parametrize("boundary, message", [
     ({"mean_shift_prior": _SHIFT}, r"Missing required option model\.boundary\.anomaly_scale"),
-    ({"anomaly_scale": 0.3}, r"Missing required option model\.boundary\.mean_shift_prior"),
+    ({"anomaly_scale": 0.3}, "may omit the mean shift prior"),
+    ({"anomaly_scale": 0.0, "anomalies": "independent"}, "may omit the mean shift prior"),
+    ({"anomaly_scale": 0.3, "anomalies": "curtains"}, "boundary.anomalies must be one of"),
+    ({"anomaly_scale": 0.3, "reference": 400.0}, r"Unknown configuration option\(s\): model\.boundary\.reference"),
+    ({"anomaly_scale": 0.3, "scale_sd": 0.3}, r"Unknown configuration option\(s\): model\.boundary\.scale_sd"),
     ({"anomaly_scale": -0.1, "mean_shift_prior": _SHIFT}, "non-negative"),
     ({"anomaly_scale": float("nan"), "mean_shift_prior": _SHIFT}, "finite"),
     ({"anomaly_scale": float("inf"), "mean_shift_prior": _SHIFT}, "finite"),
@@ -533,8 +563,22 @@ def test_additive_boundary_configuration_rejects_incomplete_or_foreign_options(b
 
 
 @pytest.mark.parametrize("boundary, message", [
+    ({"mean_shift_prior": _SHIFT}, r"Missing required option model\.boundary\.scale_sd"),
+    ({"scale_sd": 0.3, "anomaly_scale": 0.3}, r"Unknown configuration option\(s\): model\.boundary\.anomaly_scale"),
+    ({"scale_sd": 0.3, "mean_by_period": True}, "requires a mean shift prior and a boundary frequency"),
+    ({"scale_sd": 0.3, "reference": "rolling"}, "boundary.reference must be a number or one of"),
+])
+def test_anomaly_scaling_boundary_configuration_rejects_incomplete_or_foreign_options(boundary, message) -> None:
+    config = _ordinary()
+    config["model"] = {"boundary": {"type": "anomaly_scaling", **boundary}}
+    with pytest.raises((ValueError, TypeError), match=message):
+        Co2ModelConfig.from_params(config)
+
+
+@pytest.mark.parametrize("boundary, message", [
     ({"anomaly_scale": 0.3, "mean_shift_prior": _SHIFT}, r"model\.boundary\.anomaly_scale, model\.boundary\.mean_shift_prior"),
-    ({"type": "anomalies"}, r"model\.boundary\.type must be one of \['additive', 'multiplicative'\]"),
+    ({"scale_sd": 0.3}, r"Unknown configuration option\(s\): model\.boundary\.scale_sd"),
+    ({"type": "anomalies"}, r"model\.boundary\.type must be one of \['additive', 'anomaly_scaling', 'multiplicative'\]"),
     ({"type": 1}, "model.boundary.type"),
     ({"enabled": False, "type": "multiplicative"}, "options require model.boundary.enabled=true"),
 ])

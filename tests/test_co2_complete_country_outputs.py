@@ -25,6 +25,7 @@ from openghg_inversions.coherent_reduction import (
     retained_state_information,
 )
 from openghg_inversions.models import StateActivity
+from openghg_inversions.observation_error import resolve_aggregation_error
 from openghg_inversions.inversion_data import PreparedInputs
 from openghg_inversions.postprocessing.co2_flux_outputs import (
     COUNTRY_FUNCTIONAL_DIM,
@@ -33,7 +34,7 @@ from openghg_inversions.postprocessing.co2_flux_outputs import (
 )
 from openghg_inversions.postprocessing.countries import Countries
 from openghg_inversions.postprocessing.unresolved_functionals import dense_solve
-from openghg_inversions.rhime.co2 import handoffs
+from openghg_inversions.rhime.co2 import co2_runner, build_rhime_co2_cached_sigma, handoffs
 from openghg_inversions.rhime.co2.co2_affine_output import (
     BoundCo2AffineFluxMap,
     import_explicit_affine_flux_map,
@@ -42,6 +43,7 @@ from openghg_inversions.rhime.co2.co2_outputs import Co2OutputOptions
 from openghg_inversions.rhime.co2.co2_preparation import (
     CO2_PREPARED_INPUTS_SCHEMA_VERSION,
     Co2PreparedInputs,
+    _fit_information_marginalisation,
     prepare_co2_inputs,
 )
 from openghg_inversions.rhime.co2.co2_unresolved import _observation_solve, co2_unresolved_conditioning
@@ -222,12 +224,12 @@ def _fit_fixture(prepared: Co2PreparedInputs, count: int = COUNT, *, noise: np.n
     The fit's observation covariance is ``A + diag(noise)`` with the
     prepared dense ``A``; ``epsilon`` records its marginal standard deviation.
     """
-    # The fit sees the fitted view: marginalised states integrated out of H,
-    # the intercept and A, and held at their fixed values.
-    inputs = prepared.fitted_inputs
+    inputs, factor = _fit_information_marginalisation(prepared.inv_inputs)
     noise = NOISE_DIAGONAL if noise is None else noise
     h = inputs["H"].values
     a = inputs["aggregation_error_covariance"].values
+    if factor is not None:
+        a = a + factor.values @ factor.values.T
     c = inputs["alpha_prior_covariance"].values
     prior_mean = inputs["alpha_prior_mean"].values
     fixed = inputs["fixed_prior_contribution"].values
@@ -278,9 +280,11 @@ def _fit_fixture(prepared: Co2PreparedInputs, count: int = COUNT, *, noise: np.n
                 ),
             }
         )
-    # Fitted models record which states were sampled; here all of them.
     groups["constant_data"] = xr.Dataset(
-        {"flux_scaling_is_active": xr.DataArray(active, dims="region", coords=state_coords)}
+        {
+            "flux_scaling_is_active": xr.DataArray(active, dims="region", coords=state_coords),
+            "fixed_prior_contribution": inputs["fixed_prior_contribution"],
+        }
     )
     groups["/"] = xr.Dataset(
         attrs={
@@ -291,6 +295,7 @@ def _fit_fixture(prepared: Co2PreparedInputs, count: int = COUNT, *, noise: np.n
                     "flux_scale": "flux_scaling",
                     "model_mean": "modelled_concentration",
                     "pollution_concentration": "co2_flux_contribution",
+                    "coherent_prior_contribution": "fixed_prior_contribution",
                     "model_error": "epsilon",
                 }
             ),
@@ -383,6 +388,37 @@ def test_staged_country_outputs_are_complete_native_from_prepare_to_replay(tmp_p
     assert np.abs(retained_sd - native_sd).max() > 0.1 * native_sd.max()
 
 
+def test_complete_country_outputs_reject_outer_flux_marginalisation(tmp_path, monkeypatch) -> None:
+    """Both configured fitting and staged replay reject an unsupported complete country output."""
+    from openghg_inversions.rhime.co2 import execution
+
+    _, _, prepared, affine = _case()
+    trace = _fit_fixture(prepared, count=2)
+    trace.attrs["rhime_model_metadata"] = json.dumps({"recipe": "co2", "outer_flux_mode": "marginalise"})
+    message = "Complete native country outputs are unavailable with marginalised outer flux"
+    with pytest.raises(ValueError, match=message):
+        _staged(tmp_path, prepared, affine, trace)
+    assert not (tmp_path / "products").exists()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Unsupported reporting must fail before sampling")
+
+    monkeypatch.setattr(execution, "sample_co2_inference", forbidden)
+    params = {
+        "model": {"outer_flux": {"mode": "marginalise", "outer_groups": ["outer"]}},
+        "likelihood": {"kind": "additive_sigma", "no_model_error": True},
+        "sampling": {"sample_prior_predictive": 2},
+        "outputs": {
+            "output_format": "basic",
+            "output_path": str(tmp_path / "products"),
+            "country_file": str(tmp_path / "countries.nc"),
+        },
+    }
+    with pytest.raises(ValueError, match=message):
+        execution.run_co2(params=params, prepared=prepared, affine_artifact=affine)
+    assert not (tmp_path / "products").exists()
+
+
 def test_staged_replay_rejects_a_sector_named_total(tmp_path) -> None:
     """The reserved ``total`` sector is refused before replayed products are built."""
     _, _, prepared, affine = _case()
@@ -392,9 +428,41 @@ def test_staged_replay_rejects_a_sector_named_total(tmp_path) -> None:
     assert not (tmp_path / "products").exists()
 
 
+def test_mass_conserving_temporal_error_updates_only_country_observation_block() -> None:
+    """Country covariance terms persist with the identity of the combined observation covariance."""
+    problem, reduction, original, _ = _case()
+    spatial = reduction.unresolved_observation_covariance
+    temporal = spatial.copy(data=np.eye(spatial.shape[0]) * 0.25)
+    prepared = prepare_co2_inputs(
+        problem["canonical"], reduction, aggregation_error_rank=None, temporal_aggregation_covariance=temporal,
+    )
+    xr.testing.assert_allclose(
+        prepared.inv_inputs.aggregation_error_covariance,
+        original.inv_inputs.aggregation_error_covariance.copy(data=spatial.values + temporal.values),
+    )
+    before, after = original.country_functionals, prepared.country_functionals
+    assert before is not None and after is not None
+    assert before.reduction_identity != after.reduction_identity
+    for name in ("functional_mean", "retained_response", "unresolved_covariance", "unresolved_observation_covariance"):
+        xr.testing.assert_identical(getattr(before, name), getattr(after, name))
+
+
+@pytest.mark.parametrize("rank", [None, 2])
+def test_prepare_rejects_indefinite_temporal_covariance(rank):
+    """An indefinite addend can pass a check of the summed covariance."""
+    problem, reduction, _, _ = _case(functionals=False)
+    spatial = reduction.unresolved_observation_covariance
+    with pytest.raises(ValueError, match="Temporal aggregation covariance must be positive semidefinite"):
+        prepare_co2_inputs(
+            problem["canonical"], reduction, aggregation_error_rank=rank,
+            temporal_aggregation_covariance=spatial.copy(data=-0.25 * spatial.values),
+        )
+
+
 def test_prepared_country_functionals_round_trip(tmp_path) -> None:
-    """Products survive NetCDF with their MultiIndex labels and the artifact's axes."""
-    _, reduction, prepared, _ = _case()
+    """Products survive netCDF4 with their MultiIndex labels and the artifact's axes."""
+    with xr.set_options(keep_attrs=True):
+        _, reduction, prepared, _ = _case()
     assert CO2_PREPARED_INPUTS_SCHEMA_VERSION == 4
     products = prepared.country_functionals
     assert products is not None
@@ -406,7 +474,7 @@ def test_prepared_country_functionals_round_trip(tmp_path) -> None:
     )
 
     path = tmp_path / "prepared.nc"
-    prepared.save(path)
+    prepared.to_datatree().to_netcdf(path, engine="netcdf4")
     loaded = Co2PreparedInputs.load(path).country_functionals
     assert loaded is not None
     for name in (
@@ -470,7 +538,7 @@ def test_additive_sigma_solve_uses_each_draws_independent_variance(rank) -> None
     _, _, prepared, _ = _case(functionals=rank is None, aggregation_error_rank=rank)
     trace = _fit_fixture(_case()[2], count=3)
     a = _stored_a(prepared)
-    variance = np.array([[0.1, 0.4, 0.9]])[..., None] * NOISE_DIAGONAL
+    variance = np.array([[1.1, 1.4, 1.9]])[..., None] * NOISE_DIAGONAL
     trace["posterior"]["epsilon"] = trace["posterior"]["epsilon"].copy(data=np.sqrt(np.diag(a) + variance))
     solve = _observation_solve(trace, prepared, json.loads(trace.attrs["rhime_variable_roles"]))
     assert solve.varies_by_draw
@@ -482,6 +550,34 @@ def test_additive_sigma_solve_uses_each_draws_independent_variance(rank) -> None
 
     constant = _fit_fixture(_case()[2], count=2)
     assert not _observation_solve(constant, prepared, json.loads(constant.attrs["rhime_variable_roles"])).varies_by_draw
+
+
+def test_float32_epsilon_roundoff_preserves_reported_error() -> None:
+    """Replay preserves positive reported variance when float32 epsilon loses it."""
+    from dataclasses import replace
+
+    _, _, prepared, _ = _case(functionals=False)
+    trace = _fit_fixture(prepared, count=2)
+    inputs = prepared.inv_inputs
+    a = np.ones((N_OBSERVATION, N_OBSERVATION))
+    a[-1, :] = a[:, -1] = 0.0
+    a[-1, -1] = 2.0
+    error = np.full(N_OBSERVATION, np.sqrt(1e-7), dtype=np.float32)
+    variance = error.astype(np.float64) ** 2
+    inputs = inputs.assign(
+        mf_error=inputs["mf_error"].copy(data=error),
+        aggregation_error_covariance=inputs["aggregation_error_covariance"].copy(data=a),
+    )
+    prepared = replace(prepared, rhime_inputs=replace(prepared.rhime_inputs, inv_inputs=inputs))
+    trace["constant_data"]["error"] = inputs["mf_error"]
+    epsilon = np.sqrt(np.diag(a).astype(np.float32) + error**2)
+    trace["posterior"]["epsilon"] = trace["posterior"]["epsilon"].copy(
+        data=np.broadcast_to(epsilon, (1, 2, N_OBSERVATION))
+    )
+
+    solve = _observation_solve(trace, prepared, _roles(trace))
+    rhs = np.arange(N_OBSERVATION, dtype=np.float64)
+    np.testing.assert_allclose(solve.solve(rhs, 0, 0), np.linalg.solve(a + np.diag(variance), rhs), rtol=1e-8)
 
 
 def _stored_a(prepared: Co2PreparedInputs) -> np.ndarray:
@@ -534,14 +630,18 @@ def _roles(trace: xr.DataTree) -> dict[str, str]:
     return json.loads(trace.attrs["rhime_variable_roles"])
 
 
-@pytest.mark.parametrize("inferred", [True, False])
-def test_fixed_ou_solve_rebuilds_the_fits_covariance(inferred: bool) -> None:
-    """Fixed-OU fits condition on A + error**2 + OU at each draw's (or the fixed) amplitudes."""
-    _, _, prepared, _ = _case()
+@pytest.mark.parametrize(("inferred", "marginalise"), [(True, 0), (False, 0), (True, 2)])
+def test_fixed_ou_solve_rebuilds_the_fits_covariance(inferred: bool, marginalise: int) -> None:
+    """Fixed-OU replay includes aggregation, state marginalisation and reported error."""
+    _, _, prepared, _ = _case(marginalise=marginalise)
     trace = _fixed_ou_trace(prepared, inferred=inferred)
     solve = _observation_solve(trace, prepared, _roles(trace))
     rhs = np.random.default_rng(5).normal(size=(N_OBSERVATION, 3))
     a = _stored_a(prepared)
+    if marginalise:
+        _, factor = _fit_information_marginalisation(prepared.inv_inputs)
+        assert factor is not None
+        a = a + factor.values @ factor.values.T
     for draw in range(2):
         amplitude = OU_AMPLITUDES[0, draw] if inferred else OU_AMPLITUDES[0, 0]
         expected = np.linalg.solve(a + np.diag(OU_ERROR**2) + _ou(amplitude), rhs)
@@ -688,6 +788,34 @@ def test_products_require_a_positive_semidefinite_unresolved_covariance() -> Non
         replace(prepared, country_functionals=indefinite)
 
 
+def test_prepared_products_allow_roundoff_when_retained_states_resolve_the_functionals(tmp_path) -> None:
+    """Persist near-zero unresolved covariance at the scale of the full functional covariance."""
+    from dataclasses import replace
+
+    _, _, prepared, _ = _case()
+    products = prepared.country_functionals
+    response = products.retained_response.to_numpy()
+    resolved = response @ products.retained_covariance.to_numpy() @ response.T
+    unresolved = products.unresolved_covariance.copy(data=-np.finfo(np.float64).eps * resolved)
+    exact_up_to_roundoff = replace(prepared, country_functionals=replace(products, unresolved_covariance=unresolved))
+    path = tmp_path / "roundoff.nc"
+    exact_up_to_roundoff.save(path)
+    loaded = Co2PreparedInputs.load(path)
+    xr.testing.assert_identical(loaded.country_functionals.unresolved_covariance, unresolved)
+
+
+def test_prepared_products_require_matching_functional_covariance_columns() -> None:
+    """Reject covariance columns whose functional labels differ from the row order."""
+    from dataclasses import replace
+
+    _, _, prepared, _ = _case()
+    products = prepared.country_functionals
+    covariance = products.unresolved_covariance
+    reversed_columns = covariance.isel({covariance.dims[1]: slice(None, None, -1)})
+    with pytest.raises(ValueError, match="same values in the same order"):
+        replace(prepared, country_functionals=replace(products, unresolved_covariance=reversed_columns))
+
+
 def test_conditioning_with_another_a_is_not_reported_as_complete() -> None:
     """A solve whose A is not the products' A fails the library's clipping guard."""
     from dataclasses import replace
@@ -740,17 +868,48 @@ def test_traces_without_the_activity_mask_are_rejected(tmp_path) -> None:
 
 
 @pytest.mark.parametrize("rank", [None, 4])
-def test_marginalised_states_keep_complete_country_totals_native(tmp_path, rank) -> None:
+def test_co2_builders_include_information_marginalisation_as_fixed_covariance(rank: int | None) -> None:
+    """Feed the same independent marginalisation term to ordinary and cached likelihoods."""
+    _, _, prepared, _ = _case(marginalise=2, functionals=False, aggregation_error_rank=rank)
+    inputs, priors, boundary = co2_runner.materialize_co2_inputs(
+        prepared_inputs=prepared, no_model_error=True,
+    )
+    built = co2_runner.build_co2_from_materialized(
+        inputs, prepared_inputs=prepared, priors=priors, boundary=boundary, no_model_error=True,
+    )
+    _, added = _fit_information_marginalisation(inputs)
+    assert added is not None
+    base = resolve_aggregation_error(inputs, prepared.aggregation_error_mode)
+    expected = base.marginal_variance + np.square(added.values).sum(axis=1)
+    model = built.model
+    assert "aggregation_error_marginal_variance" not in model
+    np.testing.assert_allclose(model["fixed_observation_marginal_variance"].get_value(), expected)
+
+    cached = build_rhime_co2_cached_sigma(
+        prepared_inputs=prepared, tau_hours=TAU, fixed_site_amplitudes=0.2,
+    )
+    observation_covariance = cached.target.prepared
+    np.testing.assert_allclose(
+        np.square(observation_covariance.factor).sum(axis=1) + observation_covariance.diagonal_variance,
+        expected + np.square(inputs["mf_error"].values),
+    )
+
+    eigenbasis = co2_runner.prepare_co2_scalar_sigma_eigenbasis(prepared)
+    np.testing.assert_allclose(
+        np.square(eigenbasis.eigenvectors.values) @ eigenbasis.eigenvalues.values,
+        expected + np.square(inputs["mf_error"].values),
+    )
+
+
+def test_marginalised_states_keep_complete_country_totals_native(tmp_path) -> None:
     """An information threshold integrates states out exactly, so complete totals stay the native posterior."""
-    problem, reduction, prepared, affine = _case(marginalise=2, functionals=rank is None, aggregation_error_rank=rank)
+    problem, reduction, prepared, affine = _case(marginalise=2, aggregation_error_rank=None)
     inputs = prepared.inv_inputs
     # The artifact keeps the full-restriction reduction; the fit uses the derived view.
     np.testing.assert_array_equal(inputs["H"].values, reduction.effective_observation_operator.values)
     marginalised = inputs["state_information_marginalised"].values
-    assert np.all(prepared.fitted_inputs["H"].values[:, marginalised] == 0.0)
-    if rank is not None:
-        assert prepared.fitted_inputs.sizes["agg_rank"] == inputs.sizes["agg_rank"] + 2
-        return
+    fitted, _ = _fit_information_marginalisation(inputs)
+    assert np.all(fitted["H"].values[:, marginalised] == 0.0)
     assert prepared.reduction_identity == reduction.identity
     trace = _fit_fixture(prepared)
     result = _staged(tmp_path, prepared, affine, trace)

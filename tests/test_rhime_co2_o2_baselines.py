@@ -113,7 +113,7 @@ def test_boundary_fixed_and_active_state_reconstructs_exact_joint_sum(channels):
 
 
 @pytest.mark.parametrize("per_site,frequency", [(False, None), (True, None), (True, "1D")])
-def test_independent_offsets_and_boundary_reconstruct_from_draws(per_site, frequency, tmp_path):
+def test_independent_offsets_and_boundary_reconstruct_from_draws(double_precision, per_site, frequency, tmp_path):
     prepared = _prepared(("co2", "o2"))
     model = _model(
         prepared,
@@ -189,7 +189,7 @@ def test_configuration_and_runner_forward_same_channel_options(monkeypatch):
             )
         return restore_inferencedata_coords(trace, get_coord_registry(built.model))
 
-    monkeypatch.setattr(co2_o2_runner, "sample_rhime_model", prior_sample)
+    monkeypatch.setattr(co2_o2_runner, "_sample_linked_rhime_model", prior_sample)
     trace = run_rhime_co2_o2_from_prepared_inputs(**configured)
     roles = json.loads(trace.attrs["rhime_variable_roles"])
     assert roles["co2_boundary_concentration"] == "co2_mu_bc"

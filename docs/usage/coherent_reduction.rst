@@ -97,14 +97,28 @@ and site metadata. Load the canonical inputs from a checkpoint produced by
 the :doc:`rhime` workflow::
 
    from openghg_inversions.inversion_data import PreparedInputs
+   from openghg_inversions.models.fixed_ou import fixed_ou_mismatch_covariance
    from openghg_inversions.rhime.co2 import prepare_co2_inputs
 
    canonical_inputs = PreparedInputs.load("base-prepared-inputs.zarr")
-   co2_inputs = prepare_co2_inputs(canonical_inputs, reduction)
+   observations = canonical_inputs.inv_inputs
+   reference = fixed_ou_mismatch_covariance(
+       observations["mf"], observations["mf_error"], fixed_site_amplitudes=2.0, amplitude_units="ppm",
+   )
+   co2_inputs = prepare_co2_inputs(
+       canonical_inputs,
+       reduction,
+       reference_covariance=reference,
+   )
 
 The returned
-:class:`~openghg_inversions.rhime.co2.Co2PreparedInputs` artifact uses at most
-512 low-rank modes by default, capped at the observation count. Pass
+:class:`~openghg_inversions.rhime.co2.Co2PreparedInputs` artifact uses a
+low-rank-plus-diagonal representation by default, with the rank chosen from the
+unresolved covariance's whitened spectrum
+(:class:`~openghg_inversions.observation_error.WhitenedRankRule`; see
+:doc:`co2_models`) and capped at the observation count. The rule needs a
+reference mismatch covariance chosen by the caller, here an independent 2 ppm
+amplitude on top of the reported observation error. Pass
 ``aggregation_error_rank=None`` to keep
 ``reduction.unresolved_observation_covariance`` as an exact dense aggregation
 covariance. The artifact records one representation, and the CO2 runners use
@@ -112,8 +126,9 @@ it without a separate mode argument.
 This handoff does not alter the prepared-input contracts of the standard,
 or multisector paths.
 
-For larger cases, request an explicit low-rank-plus-diagonal (LRPD) rank at the
-handoff::
+For benchmarking, request an explicit low-rank-plus-diagonal (LRPD) rank at the
+handoff. With a ``reference_covariance``, preparation warns when it is below
+the whitened-spectrum rule rank::
 
    co2_inputs = prepare_co2_inputs(
        canonical_inputs,
@@ -124,17 +139,24 @@ handoff::
 This factorization is downstream of coherent reduction: it does not make the
 reduction approximate or change the retained prior and effective operator.
 Let :math:`n` be the observation count and :math:`r` the retained rank. The
-current preparation path first materializes the complete dense
-:math:`n \times n` covariance and computes a full dense eigendecomposition,
-requiring :math:`O(n^2)` peak storage and :math:`O(n^3)` decomposition work.
+current preparation path materializes the complete dense :math:`n \times n`
+covariance and computes a full dense eigendecomposition. When a
+``reference_covariance`` is also supplied, it first materializes the dense
+reference, factorizes it and computes the dense whitened eigenvalues; this runs
+for an integer rank too, so the override is checked against the rule and
+recorded. A bare integer rank, as in the example above, skips the reference,
+the whitened eigenvalues and the rank-selection record. These steps are
+:math:`O(n^3)` and need :math:`O(n^2)` peak storage.
 The saved factor and diagonal use :math:`O(nr+n)` storage. For an ordinary
 diagonal-plus-factor likelihood, Woodbury evaluation uses
 :math:`O(nr^2+r^3)` work. Reducing :math:`r` therefore shrinks the artifact and
 downstream structured-likelihood work; it does not make preparation
 matrix-free or avoid the dense eigendecomposition.
 
-The default 512-mode cap is not an adequacy claim; selecting or overriding the
-LRPD rank remains a caller-owned numerical and scientific decision. LRPD
+The default rank rule is a screening heuristic, not an adequacy claim. The
+rank it selects depends on the reference covariance, and choosing the
+reference or overriding the rank remains a caller-owned numerical and
+scientific decision. LRPD
 preparation preserves the dense covariance diagonal up to accepted roundoff
 and diagonal-tail clipping, reported by ``diagonal_preservation_error``. It
 does not automatically certify that a rank is adequate for a particular
@@ -149,6 +171,9 @@ Inspect the recorded retained-spectrum and reconstruction metrics directly::
 
 These diagnostics describe the covariance approximation; they do not certify
 that the chosen rank is adequate for a particular likelihood.
+
+See :ref:`migrate-diagonal-aggregation-error` for older inputs that contain
+only aggregation-error standard deviations.
 
 Complete native functionals
 ---------------------------
@@ -230,10 +255,14 @@ one observation sees either of two cells that :math:`B` and :math:`\Pi`
 treat alike, swapping the cells leaves :math:`C_\alpha`, :math:`H_\alpha`
 and :math:`A` unchanged but reverses the sign of :math:`Q B_\perp H^T`. The
 reduction therefore records a
-:func:`~openghg_inversions.coherent_reduction.native_reduction_identity`,
-a hash of the native :math:`H`, :math:`\Pi`, :math:`m`, the prolongation
-:math:`U_*` and, when the covariance action provides ``to_dataset()``, its
-description of :math:`B`. The reduction identity combines it with a hash of
+:func:`~openghg_inversions.coherent_reduction.native_reduction_identity`.
+For built-in separable covariances and independent combinations of them, it
+hashes the covariance configuration, the native :math:`H`, :math:`\Pi`,
+:math:`m`, and the prolongation :math:`U_*`. Each reduction with a custom
+covariance action receives a fresh identity. For those actions, prepare the
+fit and products from the same call to ``reduce_native_gaussian`` and keep
+the issued identity with the fit. The reduction identity combines the native
+identity with a hash of
 :math:`C_\alpha`, :math:`H_\alpha` and the exact :math:`A`, so anyone who
 stores the native identity and the reduced arrays, such as a prepared
 artifact, can recompute it and detect a changed :math:`A`. The conditioning
@@ -264,7 +293,7 @@ output. A
 full-width factor of the exact :math:`A` gives the exact update with sampled
 OU amplitudes.
 
-When retained states are marginalised into :math:`A`,
+When the likelihood includes covariance from marginalised retained states,
 :func:`openghg_inversions.coherent_reduction.marginalise_functional_states`
 moves their functional contribution into :math:`Q x_\perp`, matching a
 reduction with the kept rows of :math:`\Pi`. For CO2 country outputs, pass
@@ -278,8 +307,9 @@ without it is rejected.
 Staged CO2 outputs
 ~~~~~~~~~~~~~~~~~~
 
-The staged CO2 pipeline reports complete country totals when the prepared
-artifact carries the country products:
+Complete country totals require a supported fit and a prepared artifact with
+country products. See :doc:`atmospheric_baseline` for the
+retained-state-conditional totals available with outer-flux marginalisation.
 
 1. Build :math:`Q` from the signed reference flux the affine reconstruction
    will carry with
@@ -317,7 +347,8 @@ products and the observations is consistent only with the exact :math:`A`.
 An artifact with products must therefore store dense :math:`A`, and the fit
 samples the same :math:`A` it is conditioned on. The solve follows the
 recorded likelihood. Additive-sigma and site-sigma fits use the stored
-:math:`A` plus ``epsilon**2 - diag(A)`` for each draw. Fixed-OU fits, with
+:math:`A` plus ``epsilon**2 - diag(A)`` for each draw, with the reported
+error variance as a lower bound. Fixed-OU fits, with
 fixed or inferred amplitudes, rebuild the fit's
 :class:`~openghg_inversions.models.fixed_ou.FixedOuLowRank` from the recorded
 observation error, OU site index and time scales (numeric hours, or a
@@ -351,7 +382,7 @@ It uses only the prior and the operator, never observed values. States with
 :math:`I_j < I_{\min}` are marginalised. Split the retained states into kept
 :math:`K` and marginalised :math:`D`, with
 :math:`G = C_{DK} C_{KK}^{-1}` and Schur complement
-:math:`S = C_{DD} - G C_{KD}`. The exact model given :math:`\alpha_K` is
+:math:`S = C_{DD} - G C_{KD}`. The conditional model for Gaussian retained states is
 
 .. math::
 
@@ -363,32 +394,27 @@ It uses only the prior and the operator, never observed values. States with
 
 This is the coherent reduction with restriction :math:`\Pi_K`; when the
 marginalised states are prior-uncorrelated with the kept ones it equals
-reducing again with the smaller bucket basis. The prior predictive covariance
-of :math:`y` is unchanged.
+reducing again with the smaller bucket basis. This preserves the prior
+predictive covariance of :math:`y`. With LogNormal or mixed retained
+marginals, the Gaussian conditional is a moment-based approximation.
 
-The selection keeps the full-restriction reduction, and the prepared artifact
-stores that reduction's :math:`C_\alpha`, :math:`H_\alpha` and :math:`A`
-together with the marginalised mask. Only :math:`C_\alpha`,
-:math:`H_\alpha` and the mask are needed to integrate the states out, so
+The prepared artifact stores the full-restriction :math:`C_\alpha`,
+:math:`H_\alpha` and :math:`A`, along with the marginalised mask.
 :func:`~openghg_inversions.coherent_reduction.marginalisation_terms` derives
-the fitted :math:`H'` (with zero marginalised columns, which model
-construction removes like zero-sensitivity states) and the factor
-:math:`F = H_D S^{1/2}` of the increase :math:`A' - A = F F^\mathsf{T}`
-after loading.
-:attr:`~openghg_inversions.rhime.co2.co2_preparation.Co2PreparedInputs.fitted_inputs`
-applies them: it replaces ``H``, ``fixed_prior_contribution`` and the
-aggregation error, adding :math:`F F^\mathsf{T}` to a dense :math:`A` or
-:math:`F` as extra columns of a low-rank factor. The CO2 runners, the
-concentration reconstruction and the complete-country observation solve read
-that view. Keeping the full arrays under their usual names preserves the
-invariant that ``alpha_prior_covariance`` and ``H`` are the full-restriction
-:math:`C_\alpha` and :math:`H_\alpha`, and keeps the artifact's
-``reduction_identity`` equal to the country products'.
-:attr:`~openghg_inversions.coherent_reduction.InformationSelection.marginalised_reduction`
-gives the same fitted view of a reduction in memory::
+the fitted sensitivity :math:`H'` with zero marginalised columns and the
+independent factor :math:`F = H_D S^{1/2}`. The CO2 runners adjust the affine
+intercept to :math:`H m - H' \Pi m` and use
+:class:`~openghg_inversions.observation_error.ObservationCovariance` to combine
+:math:`F F^\mathsf{T}` with :math:`A` for the likelihood. With low-rank
+storage, the factor is added as exact columns at fit time. The
+full-restriction arrays preserve the prepared reduction's identity for
+country functionals.
+
+Pass the selection alongside its reduction at preparation::
 
    from openghg_inversions.coherent_reduction import marginalise_low_information_states
    from openghg_inversions.models import StateActivity
+   from openghg_inversions.rhime.co2 import prepare_co2_inputs
 
    selection = marginalise_low_information_states(
        reduction,
@@ -397,42 +423,37 @@ gives the same fitted view of a reduction in memory::
    )
    co2_inputs = prepare_co2_inputs(
        canonical_inputs,
-       reduction,  # the full-restriction reduction, which is selection.reduction
+       selection.reduction,
        information_selection=selection,
    )
-   fit_view = co2_inputs.fitted_inputs  # H', H m - H' Pi m and A + F F.T
 
-``min_information`` is either one number, applied to every state, or a
-mapping from labels of ``group_coord`` to thresholds. A mapping applies the
-threshold only to those groups. For example, it can screen only ocean states,
-with separate CO2-ocean and O2-ocean groups in linked CO2/O2 models. The
-default ``None`` keeps every state. :func:`~openghg_inversions.models.resolve_state_activity` rejects
-a policy that still carries a threshold, because fixing a state at model time
-would discard its variance instead of moving it into :math:`A`.
+A scalar ``min_information`` applies to every state. A mapping applies
+thresholds to the named groups of ``group_coord``, such as an ocean source.
+The default ``None`` keeps every state. The threshold must leave at least one
+state. The CO2-only ordinary and cached fixed-OU runners support this
+preparation option. A selection that marginalises states cannot be combined
+with outer-flux marginalisation. If using a scalar-sigma eigenbasis, build it from
+the same prepared inputs so it includes the added covariance.
 
 ``selection.information``, ``selection.threshold``,
 ``selection.marginalised`` and ``selection.unresolved_variance_increase``
-(the change in :math:`\operatorname{diag} A`) are returned with the
+(the diagonal of :math:`F F^\mathsf{T}`) are returned with the
 reduction. ``selection.to_dataset()`` collects them for saving, and
 ``selection.provenance`` summarizes them as JSON. With
 ``information_selection``, the CO2 handoff saves them as
 ``state_information``, ``state_information_threshold``,
 ``state_information_marginalised`` and
-``aggregation_error_variance_increase``. It also records the summary under
+``state_information_variance_increase``. It also records the summary under
 ``provenance["information_threshold"]`` and marks marginalised states
-inactive, with fixed value equal to their retained prior mean. Linked CO2/O2
-preparation receives covariance blocks rather than a reduction, so pass
-``selection.provenance`` in its ``provenance`` argument.
+inactive, with fixed value equal to their retained prior mean.
 
-Marginalised regions receive no posterior update. Retained-state flux and
-country reconstructions hold them at the prior mean. When they are
-prior-correlated with kept states, the exact conditional mean would also
-regress them on the kept states, and the reconstruction leaves that term out.
-Country uncertainty computed only from retained states omits the
-marginalised states' variance, because that variance is now in :math:`A`.
-Complete country outputs (see `Staged CO2 outputs`_) include it exactly: the
-full-restriction country products are marginalised with the same mask, and
-the observation solve uses the fitted :math:`A'`. Calibrate :math:`I_{\min}` on synthetic observations: an information of
+Retained-state flux reconstructions hold marginalised states at their prior
+means and omit their conditional response and uncertainty. Complete country
+outputs (see `Staged CO2 outputs`_) integrate those states into the country
+functionals and use the combined fixed covariance in the observation solve.
+For Gaussian retained states and exact :math:`A`, the complete outputs recover
+their conditional contribution exactly.
+Calibrate :math:`I_{\min}` on synthetic observations: an information of
 ``0.1`` means one prior standard deviation of the state changes the
 observations by about a third of one noise standard deviation in total.
 

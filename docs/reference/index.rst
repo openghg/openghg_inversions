@@ -150,6 +150,7 @@ operands and supported model routes.
    openghg_inversions.inversion_data.prepare_rhime_inputs_from_xarray
    openghg_inversions.inversion_data.prepare_surface_site
    openghg_inversions.inversion_data.acquire_surface_data
+   openghg_inversions.inversion_data.select_boundary_representation
    openghg_inversions.inversion_data.MergedData.from_options
    openghg_inversions.inversion_data.MergedData.validate_for_preparation
    openghg_inversions.inversion_data.MergedData.with_site_data
@@ -190,6 +191,7 @@ operands and supported model routes.
    openghg_inversions.rhime.co2.co2_o2_handoffs.prior_predictive
    openghg_inversions.rhime.co2.co2_o2_handoffs.postprocess
    openghg_inversions.rhime.co2.prepare_co2_inputs
+   openghg_inversions.models.fixed_ou.fixed_ou_mismatch_covariance
    openghg_inversions.rhime.co2.handoffs.prepare
    openghg_inversions.rhime.co2.handoffs.save_preparation
    openghg_inversions.rhime.co2.handoffs.load_preparation
@@ -265,6 +267,9 @@ mathematical contracts and eager-computation boundaries.
    openghg_inversions.native_covariance.InvertibleNativeCovarianceAction
    openghg_inversions.native_covariance.SeparableExponentialCovariance
    openghg_inversions.source_covariance.IndependentSourceCovariance
+   openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes
+   openghg_inversions.native_b_calibration.evaluate_native_b_amplitudes
+   openghg_inversions.native_b_calibration.NativeBAmplitudeCalibration
    openghg_inversions.basis.NativeCovarianceProducts
    openghg_inversions.basis.RetainedProjection
    openghg_inversions.basis.RetainedProjectionStrategy
@@ -277,9 +282,12 @@ mathematical contracts and eager-computation boundaries.
    openghg_inversions.coherent_reduction.NativeFunctionalProducts
    openghg_inversions.coherent_reduction.project_native_functionals
    openghg_inversions.coherent_reduction.marginalise_functional_states
-   openghg_inversions.observation_error.AggregationError
+   openghg_inversions.observation_error.ObservationCovariance
    openghg_inversions.observation_error.prepare_low_rank_aggregation_error
    openghg_inversions.observation_error.resolve_aggregation_error
+   openghg_inversions.observation_error.WhitenedRankRule
+   openghg_inversions.observation_error.select_whitened_rank
+   openghg_inversions.observation_error.whitened_eigenvalue_kl
 
 Compose a RHIME model
 ---------------------
@@ -295,7 +303,7 @@ component boundary and when to copy a complete recipe instead.
    openghg_inversions.models.StateActivity
    openghg_inversions.models.PreparedLinearSensitivity
    openghg_inversions.models.prepare_linear_sensitivity
-   openghg_inversions.models.CorrelatedLognormalPrior
+   openghg_inversions.models.CorrelatedPrior
    openghg_inversions.models.parse_prior
    openghg_inversions.models.add_model_data
    openghg_inversions.models.add_linear_component
@@ -327,8 +335,11 @@ component boundary and when to copy a complete recipe instead.
    openghg_inversions.models.boundary.bind_prepared
    openghg_inversions.models.boundary.Outputs
    openghg_inversions.array_ops.to_dense_tree
+   openghg_inversions.models.outer_flux.OuterFluxChoice
+   openghg_inversions.models.outer_flux.OuterStates
    openghg_inversions.models.add_linked_linear_component
    openghg_inversions.models.add_correlated_lognormal_state
+   openghg_inversions.models.add_correlated_state_with_activity
    openghg_inversions.models.add_offset_component
    openghg_inversions.models.add_sigma_component
    openghg_inversions.models.add_site_sigma_gaussian_likelihood

@@ -22,8 +22,13 @@ from openghg_inversions.coherent_reduction import (
 )
 from openghg_inversions.models import StateActivity
 from openghg_inversions.inversion_data import PreparedInputs
+from openghg_inversions.models.fixed_ou import fixed_ou_mismatch_covariance
 from openghg_inversions.rhime.co2 import Co2PreparedInputs, prepare_co2_inputs
-from openghg_inversions.rhime.co2.co2_preparation import CO2_PREPARED_INPUTS_SCHEMA_VERSION
+from openghg_inversions.observation_error import resolve_aggregation_error
+from openghg_inversions.rhime.co2.co2_preparation import (
+    CO2_PREPARED_INPUTS_SCHEMA_VERSION,
+    _fit_information_marginalisation,
+)
 from openghg_inversions.rhime.co2 import (
     co2_cached_sigma_runner,
     co2_runner,
@@ -205,12 +210,18 @@ def test_prepare_co2_inputs_constructs_truncated_low_rank_representation() -> No
     assert prepared.provenance["aggregation_error"]["requested_rank"] == 1
 
 
-def test_prepare_co2_inputs_caps_default_low_rank_at_observation_count() -> None:
-    """The default LRPD rank is capped at the available observation count."""
+def test_prepare_co2_inputs_default_rank_comes_from_whitened_spectrum() -> None:
+    """The default LRPD rank is the whitened-spectrum count, capped at the observation count."""
     canonical = _canonical_inputs()
 
-    prepared = prepare_co2_inputs(canonical, _reduction(canonical))
+    reference = fixed_ou_mismatch_covariance(
+        canonical.inv_inputs["mf"], canonical.inv_inputs["mf_error"], fixed_site_amplitudes=1.0
+    )
+    prepared = prepare_co2_inputs(canonical, _reduction(canonical), reference_covariance=reference)
 
+    selection = prepared.provenance["aggregation_error_rank_selection"]
+    assert prepared.provenance["aggregation_error_rank"] == "whitened_spectrum"
+    assert selection["count_mu_above_threshold"] == 3
     assert prepared.inv_inputs["low_rank_factor"].shape == (3, 3)
     assert prepared.provenance["aggregation_error"]["requested_rank"] == 3
 
@@ -392,37 +403,32 @@ def test_prepare_co2_inputs_records_information_threshold(tmp_path: Path) -> Non
     np.testing.assert_array_equal(
         inputs["aggregation_error_covariance"].values, reduction.unresolved_observation_covariance.values
     )
-    # ... and the fit's view integrates the marginalised state out of H, the intercept and A.
-    fitted = prepared.fitted_inputs
-    view = selection.marginalised_reduction
+    fitted, factor = _fit_information_marginalisation(inputs)
+    assert factor is not None
     np.testing.assert_array_equal(fitted["H"].values[:, 1], 0.0)
-    np.testing.assert_allclose(fitted["H"].values, view.effective_observation_operator.values, rtol=1e-12)
     np.testing.assert_allclose(
-        fitted["fixed_prior_contribution"].values, view.observation_intercept.values, rtol=1e-12
-    )
-    np.testing.assert_allclose(
-        fitted["aggregation_error_covariance"].values,
-        view.unresolved_observation_covariance.values,
+        fitted["fixed_prior_contribution"] + fitted["H"] @ fitted["alpha_prior_mean"],
+        inputs["fixed_prior_contribution"] + inputs["H"] @ inputs["alpha_prior_mean"],
         rtol=1e-12,
     )
+    xr.testing.assert_identical(fitted["aggregation_error_covariance"], inputs["aggregation_error_covariance"])
+    covariance = resolve_aggregation_error(fitted, "dense").with_added_factor(factor)
+    assert covariance.includes_added_factor
     np.testing.assert_allclose(
-        np.diag(fitted["aggregation_error_covariance"].values)
-        - np.diag(reduction.unresolved_observation_covariance.values),
-        inputs["aggregation_error_variance_increase"].values,
+        covariance.marginal_variance - np.diag(inputs["aggregation_error_covariance"].values),
+        inputs["state_information_variance_increase"].values,
     )
-    # A low-rank artifact gains the marginalisation term as exact extra factor columns.
     low_rank = prepare_co2_inputs(canonical, reduction, aggregation_error_rank=2, information_selection=selection)
     stored = low_rank.inv_inputs
-    widened = low_rank.fitted_inputs
-    assert widened.sizes["agg_rank"] == stored.sizes["agg_rank"] + 1
-    def low_rank_a(dataset):
-        factor = dataset["low_rank_factor"].transpose("nmeasure", "agg_rank").values
-        return factor @ factor.T + np.diag(dataset["diagonal_residual_variance"].values)
+    low_rank_fitted, low_rank_factor = _fit_information_marginalisation(stored)
+    xr.testing.assert_identical(low_rank_fitted["low_rank_factor"], stored["low_rank_factor"])
+    base_covariance = resolve_aggregation_error(low_rank_fitted, "low_rank")
+    combined = base_covariance.with_added_factor(low_rank_factor)
+    assert combined.factor is not None
+    assert combined.factor.sizes["agg_rank"] == stored.sizes["agg_rank"] + 1
     np.testing.assert_allclose(
-        low_rank_a(widened) - low_rank_a(stored),
-        view.unresolved_observation_covariance.values - reduction.unresolved_observation_covariance.values,
-        rtol=1e-10,
-        atol=1e-15,
+        combined.marginal_variance - base_covariance.marginal_variance,
+        inputs["state_information_variance_increase"].values,
     )
     record = prepared.provenance["information_threshold"]
     assert record["n_marginalised"] == 1
@@ -435,7 +441,7 @@ def test_prepare_co2_inputs_records_information_threshold(tmp_path: Path) -> Non
     xr.testing.assert_identical(restored.inv_inputs, prepared.inv_inputs)
 
     with pytest.raises(ValueError, match="supplied coherent reduction"):
-        prepare_co2_inputs(canonical, selection.marginalised_reduction, information_selection=selection)
+        prepare_co2_inputs(canonical, replace(reduction), information_selection=selection)
 
 
 def test_prepare_co2_inputs_rejects_conflicting_projection_strategy() -> None:
@@ -447,6 +453,7 @@ def test_prepare_co2_inputs_rejects_conflicting_projection_strategy() -> None:
         prepare_co2_inputs(
             canonical,
             reduction,
+            aggregation_error_rank=None,
             provenance={"projection_strategy": "different-strategy"},
         )
 
@@ -580,7 +587,7 @@ def test_reloaded_truncated_low_rank_artifact_drives_cached_runner_selection(
             site_amplitude_prior={"pdf": "halfnormal", "sigma": 0.75},
         )
 
-    selected = received["aggregation_error"]
+    selected = received["observation_covariance"]
     assert selected.mode == "low_rank"
     assert selected.factor is not None
     assert selected.factor.shape == (3, 1)
@@ -610,7 +617,7 @@ def test_standard_runner_uses_real_co2_prepared_inputs(monkeypatch: pytest.Monke
             fixed_model_mismatch=0.0, no_model_error=True,
         )
 
-    assert received["aggregation_error"].mode == "low_rank"
+    assert received["observation_covariance"].mode == "low_rank"
 
 
 def test_scalar_sigma_preparation_uses_artifact_aggregation_mode() -> None:

@@ -21,12 +21,11 @@ products needed to condition ``Q x_perp`` on the data as well as on
 :func:`marginalise_low_information_states` optionally applies a
 ``StateActivity.min_information`` threshold to one reduction. Retained states
 whose prior-predicted information falls below the threshold are integrated out
-exactly at fit time: their effective-operator columns become zero, so model
-construction treats them as zero-sensitivity states, and their unresolved
-variance is added to ``A``. :func:`marginalisation_terms` computes those
-changes from ``C_alpha``, ``H_alpha`` and the mask alone, so a prepared
-artifact can store the full-restriction reduction and derive the fitted
-operator and ``A`` after loading.
+with a Gaussian conditional. Their effective-operator columns become zero,
+so model construction treats them as zero-sensitivity states. The likelihood adds
+their independent observation covariance to the full-restriction ``A``.
+:func:`marginalisation_terms` computes the fitted operator and the extra
+covariance factor from ``C_alpha``, ``H_alpha`` and the mask.
 """
 
 from __future__ import annotations
@@ -35,6 +34,7 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from dask.base import compute
 import numpy as np
@@ -54,13 +54,15 @@ from openghg_inversions.array_ops import (
     same_index,
     sparse_xr_dot,
     to_dense,
+    validate_covariance_coordinates,
 )
 from openghg_inversions.basis.covariance_products import (
     NativeCovarianceProducts,
     RetainedProjectionStrategy,
     project_native_covariance,
 )
-from openghg_inversions.native_covariance import InvertibleNativeCovarianceAction
+from openghg_inversions.native_covariance import InvertibleNativeCovarianceAction, SeparableExponentialCovariance
+from openghg_inversions.source_covariance import IndependentSourceCovariance
 
 if TYPE_CHECKING:
     from openghg_inversions.models.state_activity import StateActivity
@@ -91,7 +93,7 @@ class NativeFunctionalProducts:
         functional_mean: ``Q m`` on the functional axis, in the functional's
             units.
         retained_response: ``D = Q U_*`` on ``(functional_dim, state_dim)``.
-            A state marginalised into ``A`` has a zero column.
+            A marginalised state has a zero column.
         unresolved_observation_covariance: ``Q B_perp H.T`` on
             ``(functional_dim, observation_dim)``.
         unresolved_covariance: Positive-semidefinite ``Q B_perp Q.T`` on
@@ -238,13 +240,14 @@ def native_reduction_identity(
 ) -> str:
     """Return the identity of the native inputs of one coherent reduction.
 
-    It hashes the native sensitivity ``H``, the restriction ``Pi``, the
-    native mean ``m`` and the prolongation ``U_* = B Pi.T C_alpha^-1``, each
-    with its index labels. ``B`` enters through ``U_*`` and, when the
-    covariance action can describe itself with ``to_dataset()`` (as
-    :class:`~openghg_inversions.native_covariance.SeparableExponentialCovariance`
-    does), through that description. Sparse payloads are hashed by their
-    coordinates and values without densifying.
+    For the built-in separable covariance and independent combinations of
+    those covariances, this hashes the complete covariance description,
+    native sensitivity ``H``, restriction ``Pi``, native mean ``m``, and
+    prolongation ``U_*`` with their index labels. Sparse payloads stay sparse.
+    Other covariance actions receive a fresh identity on each call because
+    their unobserved covariance blocks cannot be inferred from the reduced
+    arrays. Keep the identity issued when the fit and its products are
+    reduced together.
 
     Args:
         covariance: The native covariance action ``B``.
@@ -255,15 +258,20 @@ def native_reduction_identity(
     Returns:
         ``"sha256:<hex digest>"``.
     """
-    native_dims = tuple(covariance.native_dims)
+    if type(covariance) is SeparableExponentialCovariance or (
+        type(covariance) is IndependentSourceCovariance
+        and all(type(block) is SeparableExponentialCovariance for block in covariance.source_covariances.values())
+    ):
+        description = covariance.to_dataset()
+    else:
+        return f"sha256:{sha256(uuid4().bytes).hexdigest()}"
+
     digest = sha256()
     digest.update(f"{type(covariance).__module__}.{type(covariance).__qualname__}".encode())
-    describe = getattr(covariance, "to_dataset", None)
-    if callable(describe):
-        description = describe()
-        digest.update(json.dumps(description.attrs, sort_keys=True, default=str).encode())
-        for name in sorted(map(str, description.variables)):
-            _update_digest(digest, f"B.{name}", description[name])
+    digest.update(json.dumps(description.attrs, sort_keys=True, default=str).encode())
+    for name in sorted(map(str, description.variables)):
+        _update_digest(digest, f"B.{name}", description[name])
+    native_dims = tuple(covariance.native_dims)
     observation_dim = next(str(dim) for dim in native_sensitivity.dims if dim not in native_dims)
     for name, array in (
         ("H", native_sensitivity.transpose(observation_dim, *native_dims)),
@@ -590,10 +598,9 @@ def marginalise_functional_states(
     ``Q B'_perp H.T = Q B_perp H.T + D_M S H_M.T`` and
     ``Q B'_perp Q.T = Q B_perp Q.T + D_M S D_M.T``, where ``H_M`` are the
     marginalised columns of ``H_alpha``. Marginalised states' functional
-    contribution then goes through the unresolved path, consistently with an
-    ``A`` that absorbed ``H_M S H_M.T``. A reduction that marginalises states
-    into ``A`` must apply this to its functional products as well. Inputs are
-    borrowed.
+    contribution then goes through the unresolved path. The observation
+    solve must include the corresponding ``H_M S H_M.T`` covariance term.
+    Inputs are borrowed.
 
     Args:
         products: Full-restriction functional products, carrying that
@@ -680,11 +687,9 @@ def _reduce_native_covariance_products(
     effective_operator = products.effective_observation_operator
     native_observation_covariance = products.native_observation_covariance
 
-    retained_mean = xr.dot(restriction, native_mean, dim=list(native_dims)).transpose(state_dim)
-    retained_mean = retained_mean.rename("retained_mean").assign_attrs(
-        mathematical_name="Pi m",
-        units="1",
-    )
+    retained_mean = xr.dot(restriction, native_mean, dim=list(native_dims)).transpose(state_dim).rename("retained_mean")
+    # Restriction diagnostics describe Pi, not the derived retained mean.
+    retained_mean.attrs = {"mathematical_name": "Pi m", "units": "1"}
     native_observation_mean = xr.dot(
         native_sensitivity,
         native_mean,
@@ -732,14 +737,13 @@ class InformationSelection:
 
     Attributes:
         reduction: The full-restriction reduction the threshold was applied
-            to, unchanged. Store this one; derive the fitted view with
-            :attr:`marginalised_reduction` or :func:`marginalisation_terms`.
+            to, unchanged. Derive fitted terms with :func:`marginalisation_terms`.
         information: Prior-predicted information
             ``I_j = sum_o (H_alpha[o, j] s_j)**2 / sigma_o**2`` on the retained
             state axis, where ``s_j`` is the retained prior standard deviation.
         threshold: Threshold applied to each state; NaN where none applies.
-        marginalised: Boolean mask of states moved into ``A``.
-        unresolved_variance_increase: Change in ``diag A`` on the observation
+        marginalised: Boolean mask of states integrated out of the fit.
+        unresolved_variance_increase: Added observation variance on the observation
             axis, in squared observation units.
     """
 
@@ -748,11 +752,6 @@ class InformationSelection:
     threshold: xr.DataArray
     marginalised: xr.DataArray
     unresolved_variance_increase: xr.DataArray
-
-    @property
-    def marginalised_reduction(self) -> CoherentGaussianReduction:
-        """Return the fitted view of :attr:`reduction` with the marginalised states integrated out."""
-        return marginalise_retained_states(self.reduction, self.marginalised)
 
     def to_dataset(self) -> xr.Dataset:
         """Return the per-state and per-observation diagnostics for saving."""
@@ -837,12 +836,16 @@ def retained_state_information(
             f"observation_variance must have dimensions ({observation_dim!r},); "
             f"found {observation_variance.dims!r}."
         )
-    variance, _ = xr.align(observation_variance, operator, join="exact", copy=False)
-    variance_values = np.asarray(to_dense(variance).values, dtype=np.float64)
+    if not same_index(observation_variance.get_index(observation_dim), operator.get_index(observation_dim)):
+        raise ValueError("observation_variance must use the reduction's observation labels.")
+    variance, operator, covariance = materialize_together(
+        observation_variance, operator, reduction.retained_covariance, purpose="retained-state information",
+    )
+    variance_values = np.asarray(variance.values, dtype=np.float64)
     if not np.isfinite(variance_values).all() or (variance_values <= 0).any():
         raise ValueError("observation_variance must be finite and positive.")
     operator_values = np.asarray(operator.values, dtype=np.float64)
-    prior_variance = np.diag(np.asarray(reduction.retained_covariance.values, dtype=np.float64))
+    prior_variance = np.diag(np.asarray(covariance.values, dtype=np.float64))
     information = prior_variance * np.sum(operator_values**2 / variance_values[:, None], axis=0)
     return reduction.retained_mean.copy(data=information).rename("state_information").assign_attrs(
         units="1",
@@ -853,16 +856,15 @@ def retained_state_information(
 
 @dataclass(frozen=True, slots=True, eq=False)
 class MarginalisationTerms:
-    """Fit-time changes from integrating marginalised retained states into ``A``.
+    """Observation model terms from integrating out selected retained states.
 
     Attributes:
         effective_observation_operator: ``H'`` with ``H'_K = H_K + H_D G`` and
             zero marginalised columns, labelled like ``H_alpha``.
         unresolved_factor: ``F = H_D L`` on ``(observation_dim,
             marginalised_dim)``, where ``S = L L.T`` is the Schur complement
-            ``C_DD - G C_KD``. The fitted unresolved covariance is
-            ``A + F F.T``, so a low-rank ``A`` gains ``F`` as extra factor
-            columns exactly.
+            ``C_DD - G C_KD``. The likelihood adds the independent
+            covariance ``F F.T`` alongside basis aggregation error.
     """
 
     effective_observation_operator: xr.DataArray
@@ -876,7 +878,7 @@ def marginalisation_terms(
     marginalised: xr.DataArray,
     marginalised_dim: str = "marginalised_state",
 ) -> MarginalisationTerms:
-    """Return the exact fit-time operator and ``A`` increment of marginalising retained states.
+    """Return the fitted operator and covariance factor of marginalised Gaussian states.
 
     Split the retained states into kept ``K`` and marginalised ``D``. With
     ``G = C_DK C_KK^-1`` and ``S = C_DD - G C_KD``, the exact conditional
@@ -896,124 +898,71 @@ def marginalisation_terms(
             ``(observation_dim, state_dim)``.
         marginalised: Boolean mask on ``state_dim`` with exactly the
             operator's state labels.
-        marginalised_dim: Column dimension of ``unresolved_factor``, labelled
-            by the marginalised states.
+        marginalised_dim: Column dimension of the independent covariance
+            modes in ``unresolved_factor``.
 
     Returns:
-        The fitted operator and the factor ``F`` of ``A' - A``. With no state
+        The fitted operator and the independent covariance factor ``F``. With no state
         marginalised the operator is returned unchanged and ``F`` has no
         columns.
 
     Raises:
         ValueError: If the mask is not a boolean state-aligned array, or the
-            arrays have the wrong dimensions.
+            covariance axes differ from the operator's state labels.
     """
     if effective_observation_operator.ndim != 2:
         raise ValueError("effective_observation_operator must be observation-by-state.")
     observation_dim, state_dim = (str(dim) for dim in effective_observation_operator.dims)
-    if marginalised.dims != (state_dim,):
-        raise ValueError(f"marginalised must have dimensions ({state_dim!r},).")
-    mask, _ = xr.align(marginalised, effective_observation_operator[state_dim], join="exact", copy=False)
-    drop = np.asarray(mask.values)
+    if marginalised.dims != (state_dim,) or not same_index(
+        marginalised.get_index(state_dim), effective_observation_operator.get_index(state_dim),
+    ):
+        raise ValueError("marginalised must use the operator's state dimension and labels.")
+    drop = np.asarray(marginalised.values)
     if drop.dtype != np.dtype(bool):
         raise ValueError("marginalised must contain only boolean values.")
-    count = effective_observation_operator.sizes[state_dim]
-    if retained_covariance.shape != (count, count):
+    if retained_covariance.ndim != 2:
         raise ValueError("retained_covariance must be square on the operator's states.")
-    keep = ~drop
-    operator = np.asarray(effective_observation_operator.values, dtype=np.float64)
-    covariance = np.asarray(retained_covariance.values, dtype=np.float64)
-    operator_d = operator[:, drop]
-    c_dd = covariance[np.ix_(drop, drop)]
-    if keep.any() and drop.any():
-        c_kd = covariance[np.ix_(keep, drop)]
-        gain = cho_solve(cho_factor(covariance[np.ix_(keep, keep)]), c_kd).T
-        schur = c_dd - gain @ c_kd
-    else:
-        gain = np.zeros((int(drop.sum()), int(keep.sum())))
-        schur = c_dd
-    schur = (schur + schur.T) * 0.5
-    # S is a Schur complement of a positive-definite C_alpha, so it is PSD
-    # up to roundoff; an eigen square root tolerates rank deficiency.
-    eigenvalues, vectors = np.linalg.eigh(schur) if drop.any() else (np.zeros(0), np.zeros((0, 0)))
-    root = vectors * np.sqrt(np.clip(eigenvalues, 0.0, None))
+    validate_covariance_coordinates(
+        retained_covariance, dim=state_dim, covariance_dim=str(retained_covariance.dims[1]),
+    )
+    if not same_index(retained_covariance.get_index(state_dim), effective_observation_operator.get_index(state_dim)):
+        raise ValueError("retained_covariance must use the operator's state labels.")
+    fitted_operator = effective_observation_operator
+    n_marginalised = int(drop.sum())
+    factor_values = np.empty((effective_observation_operator.sizes[observation_dim], 0))
+    if n_marginalised:
+        operator, covariance = materialize_together(
+            effective_observation_operator, retained_covariance, purpose="Gaussian state marginalisation",
+        )
+        h = np.asarray(operator.values, dtype=np.float64)
+        c = np.asarray(covariance.values, dtype=np.float64)
+        keep = ~drop
+        schur = c[np.ix_(drop, drop)]
+        updated = np.zeros_like(h)
+        if keep.any():
+            c_kd = c[np.ix_(keep, drop)]
+            gain = cho_solve(cho_factor(c[np.ix_(keep, keep)]), c_kd).T
+            schur = schur - gain @ c_kd
+            updated[:, keep] = h[:, keep] + h[:, drop] @ gain
+        # The Schur complement of a positive-definite covariance is PSD up to roundoff.
+        eigenvalues, vectors = np.linalg.eigh((schur + schur.T) * 0.5)
+        factor_values = h[:, drop] @ (vectors * np.sqrt(np.clip(eigenvalues, 0.0, None)))
+        fitted_operator = operator.copy(data=updated)
 
-    updated = np.zeros_like(operator)
-    updated[:, keep] = operator[:, keep] + operator_d @ gain
-    labels = effective_observation_operator[state_dim].values[drop]
     units = effective_observation_operator.attrs.get("units")
     factor = xr.DataArray(
-        operator_d @ root,
+        factor_values,
         dims=(observation_dim, marginalised_dim),
         coords={
             **coordinates_on_dims(effective_observation_operator, {observation_dim}),
-            marginalised_dim: np.arange(int(drop.sum())),
-            f"{marginalised_dim}_label": (marginalised_dim, [str(label) for label in labels]),
+            marginalised_dim: np.arange(n_marginalised),
         },
         name="marginalisation_unresolved_factor",
         attrs={"units": units, "mathematical_name": "H_D S^(1/2)"} if units is not None else {
             "mathematical_name": "H_D S^(1/2)"
         },
     )
-    return MarginalisationTerms(
-        effective_observation_operator=effective_observation_operator.copy(data=updated),
-        unresolved_factor=factor,
-    )
-
-
-def marginalise_retained_states(
-    reduction: CoherentGaussianReduction,
-    marginalised: xr.DataArray,
-) -> CoherentGaussianReduction:
-    """Return the fitted view of a reduction with selected retained states integrated out.
-
-    Applies :func:`marginalisation_terms`: ``H'_K = H_K + H_D G`` with zero
-    marginalised columns, ``A' = A + H_D S H_D.T`` and the recomputed
-    intercept. The full retained-state axis, prior moments, native identity
-    and any full-restriction functional products are kept. The result is a
-    fit-time view: store the full-restriction reduction and the mask, not
-    this, because its ``A`` and ``H_alpha`` no longer reproduce the products'
-    :func:`reduction_identity`.
-
-    Args:
-        reduction: Full-restriction coherent reduction.
-        marginalised: Boolean mask on the retained-state axis with exactly the
-            reduction's state labels.
-
-    Returns:
-        ``reduction`` itself when no state is selected, otherwise its fitted
-        view.
-
-    Raises:
-        ValueError: If the mask is not a boolean state-aligned array.
-    """
-    terms = marginalisation_terms(
-        retained_covariance=reduction.retained_covariance,
-        effective_observation_operator=reduction.effective_observation_operator,
-        marginalised=marginalised,
-    )
-    if not terms.unresolved_factor.sizes[str(terms.unresolved_factor.dims[1])]:
-        return reduction
-    state_dim = str(reduction.retained_mean.dims[0])
-    factor = np.asarray(terms.unresolved_factor.values, dtype=np.float64)
-    unresolved = np.asarray(reduction.unresolved_observation_covariance.values, dtype=np.float64)
-    unresolved = unresolved + factor @ factor.T
-    unresolved = (unresolved + unresolved.T) * 0.5
-    effective = terms.effective_observation_operator
-    # H m - H' Pi m, written as a change of the stored intercept so that a
-    # prepared artifact, which keeps the intercept but not H m, derives the
-    # same value.
-    intercept = (
-        reduction.observation_intercept
-        + xr.dot(reduction.effective_observation_operator - effective, reduction.retained_mean, dim=state_dim)
-    ).rename("observation_intercept")
-    intercept = intercept.assign_attrs(reduction.observation_intercept.attrs)
-    return replace(
-        reduction,
-        effective_observation_operator=effective,
-        observation_intercept=intercept,
-        unresolved_observation_covariance=reduction.unresolved_observation_covariance.copy(data=unresolved),
-    )
+    return MarginalisationTerms(fitted_operator, factor)
 
 
 def marginalise_low_information_states(
@@ -1026,8 +975,8 @@ def marginalise_low_information_states(
 
     States with :func:`retained_state_information` below their threshold are
     selected for marginalisation. The selection keeps the full-restriction
-    reduction unchanged; :attr:`InformationSelection.marginalised_reduction`
-    or :func:`marginalisation_terms` give the fitted view. Thresholds may
+    reduction unchanged. :func:`marginalisation_terms` gives the fitted
+    operator and covariance factor. Thresholds may
     apply to every state or only to labelled groups, see
     :class:`~openghg_inversions.models.StateActivity`. Only
     ``min_information`` and ``group_coord`` are read from the policy; its
@@ -1051,7 +1000,8 @@ def marginalise_low_information_states(
         diagnostics.
 
     Raises:
-        ValueError: If the variance or grouped thresholds are invalid.
+        ValueError: If the variance or grouped thresholds are invalid, or the
+            threshold selects every retained state.
     """
     from openghg_inversions.models.state_activity import information_thresholds
 
@@ -1062,6 +1012,8 @@ def marginalise_low_information_states(
         threshold = information_thresholds(reduction.retained_mean, policy)
     threshold = threshold.assign_attrs(units="1")
     marginalised = (information < threshold).rename("information_marginalised")
+    if bool(marginalised.all()):
+        raise ValueError("The information threshold must keep at least one retained state.")
     terms = marginalisation_terms(
         retained_covariance=reduction.retained_covariance,
         effective_observation_operator=reduction.effective_observation_operator,

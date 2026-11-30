@@ -21,10 +21,11 @@ from dask.base import unpack_collections
 from openghg_inversions._serialization_codecs import _json_value
 from openghg_inversions._timing import log_timing, timer_seconds, timer_start
 from openghg_inversions.array_ops import to_dense_tree
-from openghg_inversions.correlated_state import CorrelatedLognormalPrior
+from openghg_inversions.correlated_state import CorrelatedPrior
 from openghg_inversions.inversion_data import PreparedInputs
 from openghg_inversions.models.boundary import Bound, Choice, RawCenteredSensitivity, bind_prepared
 from openghg_inversions.models.fixed_ou import add_fixed_ou_gaussian_likelihood
+from openghg_inversions.models.outer_flux import OuterFluxChoice
 from openghg_inversions.models.priors import PriorArgs, prior_records
 from openghg_inversions.models.scalar_sigma import (
     ScalarSigmaEigenbasis,
@@ -35,7 +36,7 @@ from openghg_inversions.models.scalar_sigma import (
 from openghg_inversions.models.site_sigma import add_site_sigma_gaussian_likelihood
 from openghg_inversions.models.state_activity import StateActivity
 from openghg_inversions.observation_error import (
-    AggregationError,
+    ObservationCovariance,
     aggregation_error_input_names,
     resolve_aggregation_error,
 )
@@ -52,8 +53,14 @@ from openghg_inversions.rhime.outputs import annotate_likelihood_trace
 from openghg_inversions.sigma import SigmaAlignment
 
 from openghg_inversions.postprocessing.boundary_outputs import BOUNDARY_FORMAT_VERSION, restore_absolute_predictives
-from .co2_model import _build_co2_model, _normalise_offset_args
-from .co2_preparation import Co2PreparedInputs
+from .co2_model import _build_co2_model, _check_outer_flux_likelihood, _normalise_offset_args
+from .co2_preparation import (
+    ALPHA_PRIOR_MARGINAL,
+    MARGINALISED_STATES,
+    Co2PreparedInputs,
+    _fit_information_marginalisation,
+    retained_prior_options,
+)
 
 _CO2_SCIENTIFIC_INPUT_NAMES = (
     "H",
@@ -204,6 +211,10 @@ def co2_model_input_names(
         names.append("state_is_active")
         if "state_fixed_value" in inputs:
             names.append("state_fixed_value")
+    if MARGINALISED_STATES in inputs:
+        names.append(MARGINALISED_STATES)
+    if ALPHA_PRIOR_MARGINAL in inputs:
+        names.append(ALPHA_PRIOR_MARGINAL)
     if preserve_prepared_fixed_mismatch and "fixed_model_mismatch" in inputs:
         names.append("fixed_model_mismatch")
     missing = [name for name in names if name not in inputs]
@@ -241,15 +252,20 @@ def prepare_co2_scalar_sigma_eigenbasis(
             prepared.aggregation_error_mode,
         ),
     )
-    model_inputs = materialize_pymc_inputs(prepared.fitted_rhime_inputs, variable_names=names)
-    aggregation_error = resolve_aggregation_error(
-        model_inputs,
-        prepared.aggregation_error_mode,
-    )
+    if MARGINALISED_STATES in prepared.inv_inputs:
+        names = (
+            *names, MARGINALISED_STATES, "H", "alpha_prior_mean",
+            "alpha_prior_covariance", "fixed_prior_contribution",
+        )
+    model_inputs = materialize_pymc_inputs(prepared.rhime_inputs, variable_names=names)
+    _, information_factor = _fit_information_marginalisation(model_inputs)
+    fixed_covariance = resolve_aggregation_error(
+        model_inputs, prepared.aggregation_error_mode,
+    ).with_added_factor(information_factor)
     return prepare_scalar_sigma_eigenbasis(
         observations=model_inputs["mf"],
         observation_error=model_inputs["mf_error"],
-        aggregation_error=aggregation_error,
+        aggregation_error=fixed_covariance,
     )
 
 
@@ -259,7 +275,7 @@ def _resolve_co2_likelihood_kwargs(
     *,
     observations: xr.DataArray,
     observation_error: xr.DataArray,
-    aggregation_error: AggregationError,
+    aggregation_error: ObservationCovariance,
 ) -> Mapping[str, Any] | None:
     """Resolve file-backed scalar-sigma options before model construction."""
     if likelihood_builder is not add_scalar_sigma_eigen_likelihood:
@@ -434,8 +450,7 @@ def materialize_co2_inputs(
         prepared,
         preserve_prepared_fixed_mismatch=(likelihood_builder is None and fixed_model_mismatch is None),
     )
-    # The fit uses the operator, intercept and A with marginalised states integrated out.
-    backend_inputs = prepared.fitted_rhime_inputs
+    backend_inputs = prepared.rhime_inputs
     if isinstance(fixed_model_mismatch, xr.DataArray):
         fixed_model_mismatch, _ = xr.align(fixed_model_mismatch, prepared.inv_inputs["mf"], join="exact")
         backend_inputs = replace(backend_inputs, inv_inputs=backend_inputs.inv_inputs.assign(
@@ -466,6 +481,7 @@ def build_co2_from_materialized(
     prepared_inputs: Co2PreparedInputs,
     priors: Mapping[str, PriorArgs],
     boundary: Bound | None = None,
+    outer_flux: OuterFluxChoice | None = None,
     sigma_alignment: SigmaAlignment | None = None,
     sigma_prior: PriorArgs | None = None,
     fixed_model_mismatch: float | xr.DataArray | None = None,
@@ -494,6 +510,8 @@ def build_co2_from_materialized(
         prepared_inputs: Preparation supplying aggregation mode and provenance.
         priors: Materialized prior parameters under their concrete graph names.
         boundary: Jointly materialized bound boundary, or None when disabled.
+        outer_flux: Optional outer-flux choice, which the model builder
+            resolves on the retained flux prior.
 
     Returns:
         Constructed PyMC model with component-declared scientific roles, units
@@ -520,10 +538,13 @@ def build_co2_from_materialized(
         raise ValueError("CO2 model inputs and enabled priors must be materialized before building.")
     if likelihood_builder is None and not no_model_error and sigma_alignment is None:
         sigma_alignment = SigmaAlignment.from_observations(model_inputs["mf"])
-    aggregation_error = resolve_aggregation_error(
-        model_inputs,
-        prepared.aggregation_error_mode,
-    )
+    _check_outer_flux_likelihood(outer_flux, likelihood_builder)
+    model_inputs, information_factor = _fit_information_marginalisation(model_inputs)
+    if information_factor is not None and outer_flux is not None and outer_flux.mode == "marginalise":
+        raise ValueError("Information-threshold and outer-flux marginalisation cannot be combined.")
+    fixed_covariance = resolve_aggregation_error(
+        model_inputs, prepared.aggregation_error_mode,
+    ).with_added_factor(information_factor)
     options = dict(likelihood_kwargs or {})
     if likelihood_builder is add_scalar_sigma_eigen_likelihood and "sigma_prior" in options:
         options["sigma_prior"] = priors["sigma_global"]
@@ -536,12 +557,13 @@ def build_co2_from_materialized(
         options if likelihood_kwargs is not None else None,
         observations=model_inputs["mf"],
         observation_error=model_inputs["mf_error"],
-        aggregation_error=aggregation_error,
+        aggregation_error=fixed_covariance,
     )
     prior_covariance = model_inputs["alpha_prior_covariance"]
-    retained_prior = CorrelatedLognormalPrior(
+    retained_prior = CorrelatedPrior(
         model_inputs["alpha_prior_mean"],
         prior_covariance,
+        **retained_prior_options(model_inputs),
         covariance_dim=str(prior_covariance.dims[-1]),
     )
     model = _build_co2_model(
@@ -550,7 +572,7 @@ def build_co2_from_materialized(
         fixed_prior_contribution=model_inputs["fixed_prior_contribution"],
         observations=model_inputs["mf"],
         observation_error=model_inputs["mf_error"],
-        aggregation_error=aggregation_error,
+        observation_covariance=fixed_covariance,
         likelihood_builder=likelihood_builder,
         likelihood_kwargs=model_likelihood_kwargs,
         sigma_alignment=sigma_alignment,
@@ -558,6 +580,7 @@ def build_co2_from_materialized(
         fixed_model_mismatch=prepared_mismatch,
         state_activity=_state_activity_from_inputs(model_inputs),
         boundary=boundary,
+        outer_flux=outer_flux,
         offset_prior=priors["offset_latent"] if offset_prior is not None else None,
         offset_args=offset_args,
     )
@@ -576,6 +599,9 @@ def build_co2_from_materialized(
     boundary_outputs = boundary.outputs() if boundary is not None else None
     if boundary_outputs is not None:
         variable_roles.update(boundary_outputs.roles)
+    outer_outputs = outer_flux.outputs() if outer_flux is not None else None
+    if outer_outputs is not None:
+        variable_roles.update(outer_outputs.roles)
     if offset_prior is not None:
         variable_roles["offset_concentration"] = "offset"
     for role, name in {
@@ -595,11 +621,12 @@ def build_co2_from_materialized(
             metadata={
                 "recipe": "co2",
                 "kind": "builtin",
-                "prior": "correlated arithmetic-moment lognormal",
+                **retained_prior.metadata(),
                 "no_model_error": no_model_error,
                 "use_bc": boundary is not None,
                 **(boundary_outputs.metadata if boundary_outputs is not None else {"boundary_formulation": None}),
                 "boundary_units": boundary_outputs.units if boundary_outputs is not None else {},
+                **(outer_outputs.metadata if outer_outputs is not None else {}),
                 "add_offset": offset_prior is not None,
                 "offset_args": resolved_offset_args,
                 "likelihood": (

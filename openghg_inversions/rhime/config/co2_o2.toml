@@ -1,4 +1,5 @@
 # Linked CO2/O2 execution from a public prepared-input artifact.
+# Linked preparation imports a saved artifact; configured acquisition is CO2-only for now.
 # The current configuration requires one shared concentration-unit label.
 format_version = 1
 recipe = "co2_o2"
@@ -50,3 +51,18 @@ output_format = "basic"
 # type = "additive"
 # anomaly_scale = 1.0
 # mean_shift_prior = {pdf = "normal", mu = 0.0, sigma = 2.0}
+
+# Each channel boundary accepts the same type and structure keys as [model.boundary]
+# (anomalies, mean_by_period; type = "anomaly_scaling" with scale_sd, reference);
+# channels share one calendar.
+
+# Select outer states from the joint retained prior, outside channels.
+# "fixed" holds them at their prior means with zero uncertainty.
+# "marginalise" adds their uncertainty to the joint error covariance.
+# For "marginalise", set output_format = "none" and use the saved predictions.
+# Preparation preserves the supplied basis_group labels (issue #1094).
+# See docs/usage/atmospheric_baseline.rst.
+# [outer_flux]
+# mode = "marginalise"
+# outer_groups = ["outer"]
+# fixed_sources = ["ocean"]   # optional: select only these outer sources
