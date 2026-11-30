@@ -588,6 +588,30 @@ def test_flux_before_the_window_does_not_change_the_prior(
     np.testing.assert_allclose(covariances[1], covariances[0], rtol=1e-12, atol=0)
 
 
+def test_partial_inventory_intervals_are_weighted_by_overlap(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    """A four-hour window uses three hours of one slice and one hour of the next."""
+    pattern = xr.DataArray(np.arange(1.0, 13.0).reshape(3, 4) ** 2, dims=("lat", "lon"))
+    fluxes = {source: data.isel(time=slice(0, 2)) for source, data in merged.flux_data.items()}
+    gpp = fluxes["gpp"].flux
+    first = gpp.isel(time=0, drop=True)
+    second = gpp.isel(time=1, drop=True) * pattern
+    changing = xr.concat([first, second], dim=gpp.time).assign_attrs(gpp.attrs)
+    weighted = ((3 * first + second) / 4).expand_dims(time=gpp.time).assign_attrs(gpp.attrs)
+    site_data = {"TOY": merged.site_data["TOY"].isel(time=slice(0, 2))}
+    config = _request(files, _native_prior(files, "absolute_flux_weighted_mean"))
+    config["data"]["end_date"] = "2020-01-16T04:00:00"
+    covariances = []
+    for name, flux in (("changing", changing), ("weighted", weighted)):
+        candidate = dataclasses.replace(
+            merged, site_data=site_data, flux_data={**fluxes, "gpp": flux.to_dataset(name="flux")},
+        )
+        manifest = _prepare(tmp_path, config, candidate, name)
+        covariances.append(handoffs.load_preparation(manifest).prepared.inv_inputs.alpha_prior_covariance.values)
+    np.testing.assert_allclose(covariances[0], covariances[1], rtol=1e-12, atol=0)
+
+
 @pytest.mark.parametrize("geodesic", [False, True])
 def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
     tmp_path: Path, merged: MergedData, files: dict[str, Path], geodesic: bool,
@@ -697,7 +721,7 @@ def test_single_field_route_is_bit_identical_to_the_direct_reduction(tmp_path: P
     filtered = prepare_observation_errors(filtered, averaging_error=True)
     basis = prepare_basis(
         site_data=filtered, runtime_flux=resolve_runtime_flux(pilot.flux_data, explicit_surface=True),
-        weighting_flux=pilot.flux_data["biosphere"]["flux"], domain="TOY", start_date=WINDOW["start_date"],
+        domain="TOY", start_date=WINDOW["start_date"],
         basis_algorithm=native.basis.basis_algorithm, nbasis=native.basis.nbasis,
         fix_outer_regions=False, **resolve_basis_inputs(native.basis),
     )
@@ -816,12 +840,30 @@ def test_shared_partition_is_repeated_per_source(
     np.testing.assert_allclose(inputs.aggregation_error_covariance.values, expected["A"], rtol=1e-7, atol=1e-10)
 
 
-def test_generated_basis_is_repeated_per_source(tmp_path: Path, merged: MergedData, files: dict[str, Path]) -> None:
+def test_generated_basis_is_repeated_per_source(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One partition fitted to the sector magnitudes supplies each source's states."""
+    from openghg_inversions.basis import _wrapper
     from openghg_inversions.basis.basis_functions import BASIS_ARTIFACT_SOURCE_ATTR
 
+    basis_from_weights = _wrapper.basis_from_weights
+    fitted_weights = []
+
+    def record_weights(weights, *args, **kwargs):
+        """Record the actual weights without replacing the fitting algorithm."""
+        fitted_weights.append(weights)
+        return basis_from_weights(weights, *args, **kwargs)
+
+    monkeypatch.setattr(_wrapper, "basis_from_weights", record_weights)
+    site = merged.site_data["TOY"].drop_vars("fp")
+    response_only = dataclasses.replace(merged, site_data={"TOY": site})
     config = _request(files, _native_prior(files))
     config["data"]["preparation"]["basis"] = {"algorithm": "quadtree", "nbasis": 4}
-    prepared = handoffs.load_preparation(_prepare(tmp_path, config, merged, "generated")).prepared
+    prepared = handoffs.load_preparation(_prepare(tmp_path, config, response_only, "generated")).prepared
+    expected_weights = abs(site.fp_x_flux_sectoral).sum("source").mean("time").transpose("lat", "lon")
+    assert len(fitted_weights) == 1
+    xr.testing.assert_allclose(fitted_weights[0], expected_weights)
     operator = prepared.basis_functions.operator
     assert operator.source_labels == SOURCES
     layers = [operator.basis_flat[s].values for s in SOURCES]

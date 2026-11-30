@@ -769,7 +769,8 @@ value you choose, such as a typical background. ``bc_reference`` stores that
 physical reference converted to the observation concentration units (see
 :doc:`surface_preparation`). These options are checked when the configuration
 is read, before any retrieval. All sources share one dimensionless native
-scaling field. The first entry in ``data.flux_sources`` weights basis design.
+scaling field. Generated bases use the mean magnitude of the total response
+across retained observations.
 The requested window and domain also belong to ``[data]``.
 
 Under ``[data.preparation]``, ``filters`` selects observations and
@@ -831,7 +832,9 @@ The sources must match the configured ``data.flux_sources`` (here
 ``["co2_BASE_GPP", "co2_BASE_TER", "co2_BASE_FF"]``). A basis partition
 with a ``source`` dimension gives each source its own regions; a shared
 partition or generated basis is repeated per source (``basis.path`` is not
-supported). Each source accepts ``mean``, ``sigma``, ``correlation_length``,
+supported). Basis generation fits one partition to the sum of each source's
+mean response magnitude over retained observations.
+Each source accepts ``mean``, ``sigma``, ``correlation_length``,
 ``latitude_correlation_length``, ``longitude_correlation_length`` (degrees) and
 ``geodesic_correlation_length_km``: a number makes every class a dense
 great-circle kernel, a table ``{class = km}`` only those classes (a dense class
@@ -866,11 +869,15 @@ tolerance; the provenance records the worst and the RMS log residual.
 
 ``restriction = "bucket"`` keeps the basis buckets as the conditional-mean lift
 and the bucket affine companion. ``"absolute_flux_weighted_mean"`` uses
-regional means weighted by ``|flux| * cell area`` and saves the exact
+regional means weighted by ``|window-mean flux| * cell area`` and saves the exact
 covariance-natural lift ``U_* = B Pi.T C_alpha^-1`` as the affine companion; it
 alone accepts ``retained_regions_path`` (a JSON mapping from source to
 partition labels), and other regions are marginalized into the aggregation
-error. Every retained region needs nonzero window-mean prior flux of its own
+error. For both restriction and calibration, the window mean weights each
+inventory slice by its overlap duration with the inversion window. If no
+cadence is declared or inferable, each timestamp marks a change in flux and
+the final value holds through the window end. Every retained region needs
+nonzero window-mean prior flux of its own
 source; a shared or generated partition repeated per source usually has regions
 without it (biosphere over sea, ocean over land), which preparation reports by
 source and label. Leave them out with ``retained_regions_path`` or use a

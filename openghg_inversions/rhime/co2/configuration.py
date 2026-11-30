@@ -658,7 +658,8 @@ class Co2NativePreparationConfig:
         use_bc: Whether to prepare boundary sensitivities.
         native_prior: Shared or per-source native fields used for coherent reduction and the affine map.
         aggregation_error_rank: Maximum stored rank, or None for exact covariance.
-        temporal_aggregation_stdev: Fractional hourly error scale relative to monthly RMS flux.
+        temporal_aggregation_stdev: Fractional hourly error scale relative to
+            monthly RMS flux, with each prior source's own kernel shape.
         bc_centering_weights_path: Optional netCDF weights for weighted boundaries.
     """
 
