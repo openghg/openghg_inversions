@@ -155,8 +155,15 @@ def test_compact_recording_restores_all_deterministics_at_identical_states(
         assert reopened[name].dtype == original[name].dtype
 
 
-@pytest.mark.parametrize("route", ["plain", "cached_inferred", "cached_fixed"])
-@pytest.mark.parametrize("scales", [(0.04, 0.04), (0.0, 0.04), (0.04, 0.0), (0.0, 0.0)])
+_BOUNDARY_SCALES = [(0.04, 0.04), (0.0, 0.04), (0.04, 0.0), (0.0, 0.0)]
+
+
+@pytest.mark.parametrize(
+    ("route", "scales"),
+    [(route, scales) for route in ("plain", "cached_inferred") for scales in _BOUNDARY_SCALES]
+    # Fixed amplitudes change only the likelihood-saving route, not boundary handling.
+    + [("cached_fixed", (0.04, 0.04))],
+)
 def test_compact_sampler_preserves_normalized_likelihood_and_absolute_products(tmp_path, route, scales):
     """Exercise recording, return, prediction, and serialization on actual small chains."""
     from scipy.stats import multivariate_normal

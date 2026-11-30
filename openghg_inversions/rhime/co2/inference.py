@@ -10,7 +10,7 @@ from openghg_inversions.inference.sampling import describe_recorded_sampler
 from openghg_inversions.models.fixed_ou import add_fixed_ou_gaussian_likelihood
 from openghg_inversions.rhime.builders import RhimeModelBuildResult, callable_metadata
 from openghg_inversions.rhime.outputs import annotate_likelihood_trace
-from openghg_inversions.rhime.sampling import RhimeSampler, _sample_rhime_model, sample_rhime_model
+from openghg_inversions.rhime.sampling import RhimeSampler, sample_rhime_model
 
 from .co2_cached_sigma_model import Co2CachedSigmaModel
 from .co2_cached_sigma_runner import (
@@ -175,12 +175,8 @@ def sample_co2_inference(
             actual["target_accept"] = sample_kwargs["target_accept"]
         else:
             actual["target_accept_source"] = "pm.sample_default"
-    if cached is not None and cached.fixed_amplitudes:
-        trace = _sample_rhime_model(
-            built, active, defer_deterministics=False, fixed_ou_logp=cached.cached_state_logp,
-        )
-    else:
-        trace = sample_rhime_model(built, active)
+    fixed_ou_logp = cached.cached_state_logp if cached is not None and cached.fixed_amplitudes else None
+    trace = sample_rhime_model(built, active, fixed_ou_logp=fixed_ou_logp)
     trace = annotate_co2_inference(trace, built, prepared, model, cached)
     trace.attrs["rhime_actual_inference"] = json.dumps(actual)
     return trace, actual

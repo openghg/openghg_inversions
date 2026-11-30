@@ -20,17 +20,24 @@ from openghg_inversions.rhime.builders import RhimeModelBuildResult
 def sample_rhime_model(
     model_build_result: RhimeModelBuildResult,
     sampler: RhimeSampler,
+    *,
+    fixed_ou_logp: TensorVariable | None = None,
 ) -> xr.DataTree:
     """Sample a built RHIME graph at the named sampler boundary.
 
     Args:
         model_build_result: Concrete graph and semantic variable roles.
         sampler: Configured sampler used for posterior and predictive draws.
+        fixed_ou_logp: Normalized observed log likelihood of a cached fixed
+            covariance. When given, the retained draws' saved likelihood
+            evaluates this expression instead of the observed variable's graph.
 
     Returns:
         Sampled posterior and predictive groups.
     """
-    return _sample_rhime_model(model_build_result, sampler, defer_deterministics=False)
+    return _sample_rhime_model(
+        model_build_result, sampler, defer_deterministics=False, fixed_ou_logp=fixed_ou_logp,
+    )
 
 
 def _sample_linked_rhime_model(
