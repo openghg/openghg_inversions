@@ -252,8 +252,9 @@ capability. Basis artifacts are independent of the final inversion product's
 ``output_format``.
 
 Historical ``fp_basis_case`` / ``basis_directory`` discovery, directory-style
-basis outputs, ``emissions_name`` and legacy artifact
-adaptation belong to the compatibility boundary. Deprecated public
+basis outputs and legacy artifact adaptation belong to the compatibility
+boundary. The adapter no longer accepts ``flux_sources`` or ``emissions_name``;
+see :ref:`generated-basis-weights`. Deprecated public
 ``make_basis_functions`` and ``load_basis_functions`` adapters live in
 ``basis.compatibility`` and invoke canonical modern operations. Their independent
 dispositions remain with #951; HBMCMC retirement does not authorize their removal. Migrate a

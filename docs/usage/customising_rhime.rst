@@ -119,6 +119,7 @@ labelled arrays:
    basis = prepare_basis(
        site_data=filtered,
        runtime_flux=runtime_flux,
+       multisector=merged.split_by_sectors,
        domain=config.data.domain,
        start_date=config.data.start_date,
        nbasis=config.data.nbasis,
