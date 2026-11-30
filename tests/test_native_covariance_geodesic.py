@@ -726,13 +726,19 @@ def test_reserved_axis_or_class_label_coordinate_is_rejected(owner) -> None:
 
 @pytest.mark.parametrize(
     ("operation", "bad_value"),
-    [("apply", np.nan), ("solve", np.inf), ("solve", 1.0 + 2.0j), ("apply", "x")],
-    ids=["apply-nan", "solve-inf", "solve-complex", "apply-string"],
+    [
+        ("apply", np.nan),
+        ("solve", np.inf),
+        ("solve", 1.0 + 2.0j),
+        ("apply", "x"),
+        ("solve", np.datetime64("2021-01-01", "ns")),
+    ],
+    ids=["apply-nan", "solve-inf", "solve-complex", "apply-string", "solve-datetime"],
 )
 def test_non_numeric_non_finite_or_complex_rhs_is_rejected(operation, bad_value) -> None:
     """Masks would spread a bad dense-class value into separable classes, so it is rejected."""
     covariance = _covariance()
-    rhs = xr.ones_like(covariance.class_labels, dtype=float).astype(np.asarray([1.0, bad_value]).dtype)
+    rhs = xr.ones_like(covariance.class_labels, dtype=float).astype(np.asarray(bad_value).dtype)
     rhs[2, 2] = bad_value
     with pytest.raises(ValueError, match="finite real"):
         getattr(covariance, operation)(rhs)

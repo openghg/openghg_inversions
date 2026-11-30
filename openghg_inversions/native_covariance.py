@@ -1470,10 +1470,13 @@ class ClassMixedExponentialCovariance:
             ValueError: If alignment fails or values are non-numeric, complex
                 or non-finite.
         """
+        # Check the dtype before alignment: float promotion raises
+        # DTypePromotionError for datetimes, ``isfinite`` raises TypeError for
+        # strings and objects, and complex values would be silently truncated.
+        if isinstance(rhs, xr.DataArray) and rhs.dtype.kind not in "biuf":
+            raise ValueError("rhs values must be finite real numbers")
         matrix, original_dims, rhs_dims = self._separable._aligned_matrix(rhs)
-        # Check the dtype first: ``isfinite`` raises TypeError for strings and
-        # objects, and complex values would be silently truncated.
-        if matrix.dtype.kind not in "biuf" or not np.all(np.isfinite(matrix)):
+        if not np.all(np.isfinite(matrix)):
             raise ValueError("rhs values must be finite real numbers")
         return matrix, original_dims, rhs_dims
 
