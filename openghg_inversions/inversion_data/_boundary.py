@@ -157,8 +157,10 @@ def _mean_age_concentration(
     The result has ``weight``'s dimensions and coordinates and the source
     dtype; zero-weight cells are zero. One scalar reduction of ages and
     weights bounds the BC rows read; the gather itself stays lazy for Dask inputs.
+    Sparse weights or ages are densified chunkwise for the NumPy lag kernels.
     """
-    age = age.transpose(*weight.dims)
+    weight = to_dense(weight)
+    age = to_dense(age.transpose(*weight.dims))
     interval_indices = xr.apply_ufunc(
         _lagged_rows, age, weight, weight.time,
         kwargs={"starts": starts, "ends": ends}, dask="parallelized", output_dtypes=[np.int64],
@@ -240,6 +242,24 @@ def _aligned_curtain(bc: xr.Dataset, fp: xr.Dataset, direction: str) -> tuple[xr
     return concentration, weight
 
 
+def _dimensionless_scale(units: str | None) -> float:
+    """Return the factor converting particle weights to dimensionless fractions.
+
+    Missing units are read as fractions, as in OpenGHG's release-time operator.
+
+    Raises:
+        ValueError: If the units are not dimensionless.
+    """
+    from openghg.util._units import cf_ureg
+
+    if not units:
+        return 1.0
+    try:
+        return float(cf_ureg.Quantity(1, units).to("dimensionless").magnitude)
+    except (PintError, TypeError, ValueError) as exc:
+        raise ValueError(f"Particle weights must have dimensionless units, not {units!r}.") from exc
+
+
 def mean_age_history_start(fp: xr.Dataset) -> pd.Timestamp:
     """Return the earliest lagged time ``t_i - a_iq`` over positive-weight curtain cells.
 
@@ -301,6 +321,7 @@ def mean_age_boundary_sensitivities(bc: xr.Dataset, fp: xr.Dataset) -> xr.Datase
             concentration, weight, _age_hours(fp, direction), starts=starts, ends=ends,
         )
         scale = mole_fraction_unit_scale(concentration.attrs["units"], context="boundary")
+        scale *= _dimensionless_scale(weight.attrs.get("units"))
         operands[f"bc_{direction}"] = (weight * lagged * scale).assign_attrs(units="mol/mol")
     return xr.Dataset(operands)
 

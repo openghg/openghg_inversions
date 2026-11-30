@@ -906,9 +906,10 @@ def prepare_co2_o2_inputs(
 ) -> Co2O2PreparedInputs:
     """Validate coherent-reduction channel products and form one joint likelihood.
 
-    Declared boundary timings (``bc_time_method`` attributes on boundary
-    inputs, or in ``provenance``) must agree and are retained in preparation
-    provenance. Inputs without the attribute make no timing claim.
+    Boundary inputs either all declare one ``bc_time_method`` attribute, as
+    surface products and their projections do, or none do. A declared timing
+    must agree with ``provenance`` and is retained there; provenance alone
+    cannot label undeclared inputs.
 
     The concrete recipe treats the O2 sensitivity as already containing fixed,
     signed O2-per-CO2 ratios for shared states. Supply their labelled values
@@ -1012,13 +1013,18 @@ def prepare_co2_o2_inputs(
         prepared_provenance[O2_OBSERVABLE_PROVENANCE_KEY] = {"kind": MOLE_FRACTION}
 
     boundary_sensitivity = dict(boundary_sensitivity or {})
-    # Assembled H_bc arrays often drop dataset attributes, so only declared timings are compared.
-    boundary_timing = {
-        values.attrs["bc_time_method"]
+    # Surface products and their projections carry bc_time_method; every input
+    # must declare it, or none may, and provenance cannot label undeclared inputs.
+    declared = [
+        values.attrs.get("bc_time_method")
         for values in (*boundary_sensitivity.values(), *(boundary_operands or {}).values())
-        if "bc_time_method" in values.attrs
-    }
+    ]
+    boundary_timing = set(declared) - {None}
+    if boundary_timing and None in declared:
+        raise ValueError("Every linked boundary input must declare bc_time_method when any does.")
     if "bc_time_method" in prepared_provenance:
+        if declared and not boundary_timing:
+            raise ValueError("Declare bc_time_method on the linked boundary inputs, not only in provenance.")
         boundary_timing.add(prepared_provenance["bc_time_method"])
     if len(boundary_timing) > 1:
         raise ValueError(f"Linked channels require one boundary timing (bc_time_method); got {sorted(boundary_timing)}.")

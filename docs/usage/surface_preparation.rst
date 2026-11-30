@@ -214,11 +214,12 @@ curtains must cover all positive-weight lagged times. Fresh acquisition
 extends boundary retrieval to cover the earliest such time. The
 ``ModelScenario`` route supports release-time timing only.
 
-Linked CO₂/O₂ preparation requires every declared boundary timing to agree,
-whether declared by a ``bc_time_method`` attribute on a channel's boundary
-inputs or in the supplied provenance, and records it. Preserve the attribute
-when assembling channel sensitivities or operands from surface products;
-inputs without it make no timing claim. Configured CO₂ preparation requires
+Surface products record ``bc_time_method`` and boundary projection copies it
+onto ``H_bc``, ``H_bc_anomaly`` and ``H_bc_mass``. Linked CO₂/O₂ preparation
+requires all channels' boundary inputs to declare the same timing, or none to
+declare it; supplied provenance must agree and cannot label undeclared inputs.
+Ordinary mean-age operands convert scaled particle weights, such as percent,
+to fractions, and accept sparse weights. Configured CO₂ preparation requires
 merged site data to record ``bc_time_method``; prepare older merged data again.
 
 For legacy footprints that lack height units, surface preparation assumes

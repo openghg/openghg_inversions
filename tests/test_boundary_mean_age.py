@@ -10,6 +10,9 @@ import pandas as pd
 import pytest
 import xarray as xr
 
+from openghg_inversions.array_ops import to_dense
+
+from openghg_inversions.basis._helpers import bc_sensitivity
 from openghg_inversions.inversion_data import MergedData, SiteOptions, check_surface_request, prepare_surface_site
 from openghg_inversions.inversion_data._boundary import (
     baseline_reference_sensitivities,
@@ -208,6 +211,26 @@ def test_ordinary_lagged_baseline_validates_curtains_like_centered():
         mean_age_boundary_sensitivities(km, fp)
 
 
+def test_sparse_and_percent_weights_match_release_time():
+    sparse = pytest.importorskip("sparse")
+    bc, fp = lagged_inputs()
+    for d in "nesw":
+        fp[f"mean_age_particles_{d}"] = xr.zeros_like(fp[f"mean_age_particles_{d}"]).fillna(0).assign_attrs(units="h")
+    expected = mean_age_boundary_sensitivities(bc, fp)
+    percent = fp.assign({
+        f"particle_locations_{d}": (fp[f"particle_locations_{d}"] * 100).assign_attrs(units="percent") for d in "nesw"
+    })
+    xr.testing.assert_allclose(mean_age_boundary_sensitivities(bc, percent), expected, rtol=1e-6)
+    sparse_fp = fp.assign({
+        name: fp[name].copy(data=sparse.COO.from_numpy(fp[name].values))
+        for name in (f"particle_locations_{d}" for d in "nesw")
+    })
+    for method in ("mean_age", "release_time"):
+        actual = to_dense(absolute(calculate(bc, sparse_fp, method)).compute())
+        xr.testing.assert_allclose(actual, absolute(calculate(bc, fp, method)))
+    xr.testing.assert_allclose(mean_age_boundary_sensitivities(bc, sparse_fp).map(to_dense), expected)
+
+
 def test_history_start_rejects_invalid_active_ages_before_retrieval():
     _, fp = lagged_inputs()
     ages = fp.mean_age_particles_n.copy()
@@ -256,6 +279,11 @@ def test_surface_preparation_records_timing_and_requires_ages_by_schema(inputs, 
     assert lagged.attrs["bc_time_policy"] == "interval_start"
     assert release.attrs["bc_time_method"] == "release_time"
     xr.testing.assert_allclose(lagged.bc_mod, release.bc_mod)
+    # Projection keeps the timing, so linked channels assembled from these products stay labelled.
+    for product, method in ((lagged, "mean_age"), (release, "release_time")):
+        projected = bc_sensitivity({"site": product})["site"]
+        names = ["H_bc"] if representation == "ordinary" else ["H_bc_anomaly", "H_bc_mass"]
+        assert {projected[name].attrs["bc_time_method"] for name in names} == {method}
 
 
 def test_request_and_configuration_checks():
