@@ -5,6 +5,7 @@ import pytest
 import xarray as xr
 from helpers import basis_function
 
+from openghg_inversions.basis.basis_functions import FluxWeightedBasis
 from openghg_inversions.basis.operators import (
     BasisOperator,
     BucketBasisOperator,
@@ -53,6 +54,94 @@ def test_multisource_basis_operator_roundtrip_datatree(basis_func, basis_func2):
 
     for k in op.basis_flat:
         xr.testing.assert_identical(op2.basis_flat[k], op.basis_flat[k])
+
+
+
+@pytest.mark.parametrize("corner_label", [1, np.nan], ids=["fully_mapped", "unassigned_cell"])
+def test_multisource_state_labels_survive_the_datatree(corner_label: float) -> None:
+    """Per-source state labels follow each source's regions onto the gathered state axis."""
+    coords = {"lat": [50.0, 51.0], "lon": [-2.0, -1.0]}
+    shared = xr.DataArray([[corner_label, 1], [2, 3]], dims=("lat", "lon"), coords=coords)
+    metadata = xr.Dataset(
+        {
+            "basis_group": ("basis_label", ["outer", "inner", "inner"]),
+            "basis_partition": ("basis_label", ["fixed_outer", "inner", "inner"]),
+            "region_in_partition": ("basis_label", [1, 1, 2]),
+        },
+        coords={"basis_label": [1, 2, 3]},
+    )
+    bio_metadata = metadata.isel(basis_label=[0, 1]).assign(
+        region_in_partition=("basis_label", [7, 8])
+    )
+    op = MultiSourceBucketBasisOperator(
+        {"ff": shared, "bio": shared.where(shared != 3, 2)},
+        state_dim="region",
+        state_metadata={"ff": metadata, "bio": bio_metadata},
+    )
+
+    assert op.basis_matrix.source.values.tolist() == ["ff", "ff", "ff", "bio", "bio"]
+    assert op.basis_matrix.basis_group.values.tolist() == ["outer", "inner", "inner", "outer", "inner"]
+    restored = BasisOperator.decode_datatree(op.to_datatree())
+    xr.testing.assert_identical(restored.basis_matrix, op.basis_matrix)
+    for source in op.source_labels:
+        xr.testing.assert_identical(restored.basis_flat[source], op.basis_flat[source])
+
+    basis = FluxWeightedBasis(operator=restored, flux=xr.ones_like(shared).expand_dims(source=["ff", "bio"]))
+    reordered = basis.select_sources(["bio", "ff"]).operator.basis_matrix
+    assert reordered.source.values.tolist() == ["bio", "bio", "ff", "ff", "ff"]
+    assert reordered.basis_group.values.tolist() == ["outer", "inner", "outer", "inner", "inner"]
+    assert reordered.region_in_partition.values.tolist() == [7, 8, 1, 1, 2]
+    subset = basis.select_sources(["bio"]).operator.basis_matrix
+    assert subset.region_in_partition.values.tolist() == [7, 8]
+    single = basis.for_source("bio", state_dim="selected_region").operator.basis_matrix
+    assert single.basis_group.dims == ("selected_region",)
+    assert single.basis_group.values.tolist() == ["outer", "inner"]
+    assert single.basis_partition.values.tolist() == ["fixed_outer", "inner"]
+    assert single.region_in_partition.values.tolist() == [7, 8]
+
+
+def test_multisource_state_labels_reject_extra_stored_rows() -> None:
+    """Reload rejects stored state labels that no longer have one row per state."""
+    coords = {"lat": [50.0, 51.0], "lon": [-2.0, -1.0]}
+    shared = xr.DataArray([[1, 1], [2, 2]], dims=("lat", "lon"), coords=coords)
+    metadata = xr.Dataset(
+        {
+            "basis_group": ("basis_label", ["outer", "inner"]),
+            "basis_partition": ("basis_label", ["fixed_outer", "inner"]),
+            "region_in_partition": ("basis_label", [1, 1]),
+        },
+        coords={"basis_label": [1, 2]},
+    )
+    tree = MultiSourceBucketBasisOperator(
+        {"ff": shared, "bio": shared}, state_dim="region", state_metadata={"ff": metadata, "bio": metadata},
+    ).to_datatree()
+    stored = tree["state_metadata"].to_dataset(inherit=False)
+    tree["state_metadata"] = xr.DataTree(xr.concat([stored.isel(region=[0]), stored], dim="region"))
+
+    with pytest.raises(ValueError, match="5 'region' rows, but the source partitions define 4 states"):
+        BasisOperator.decode_datatree(tree)
+
+def test_flat_basis_names_sources_missing_state_labels() -> None:
+    """Source-keyed state labels must cover every selected source partition."""
+    from openghg_inversions.basis import basis_functions_from_flat_basis
+
+    coords = {"lat": [50.0, 51.0], "lon": [-2.0, -1.0]}
+    shared = xr.DataArray([[1, 1], [2, 2]], dims=("lat", "lon"), coords=coords)
+    metadata = xr.Dataset(
+        {
+            "basis_group": ("basis_label", ["outer", "inner"]),
+            "basis_partition": ("basis_label", ["fixed_outer", "inner"]),
+            "region_in_partition": ("basis_label", [1, 1]),
+        },
+        coords={"basis_label": [1, 2]},
+    )
+
+    with pytest.raises(ValueError, match=r"State metadata is missing sources: \['bio'\]"):
+        basis_functions_from_flat_basis(
+            flux=xr.ones_like(shared, dtype=float).expand_dims(source=["ff", "bio"]),
+            basis_flat={"ff": shared, "bio": shared},
+            state_metadata={"ff": metadata},
+        )
 
 
 def test_multisource_basis_operator_decodes_legacy_per_source_children(basis_func, basis_func2):
