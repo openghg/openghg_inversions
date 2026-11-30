@@ -933,3 +933,16 @@ def test_centered_surface_boundary_records_assumed_height_units(inputs):
         )
 
     assert result.attrs["boundary_footprint_height_units_assumed"] == "m"
+
+
+
+def test_temporal_footprints_follow_observation_gaps(inputs, compatible_provider):
+    """Retention selects only exact hourly releases after missing observation bins."""
+    obs, fp, flux = resolved_inputs(inputs)
+    obs = obs.isel(time=[0, 2])
+    result = prepare_surface_site(
+        obs, fp, {"a": flux}, species="co2", transport={"a": "time_resolved"},
+        retain_temporal_footprints=True,
+    )
+    assert result.fp_temporal_aggregation.indexes["time"].equals(obs.indexes["time"])
+    assert result.temporal_lag_count.item() == 2

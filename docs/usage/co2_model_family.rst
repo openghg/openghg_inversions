@@ -514,7 +514,9 @@ sources:
   (`#1148 <https://github.com/openghg/openghg_inversions/issues/1148>`_), the
   option will no longer be needed. Tracer-scoped sources, such as the two
   ocean sources, are weighted by their own tracer's flux and do not accept
-  ``flux_tracer``.
+  ``flux_tracer``. For configured native priors, the inventory averaging window
+  starts with the interval covering the inversion start. Earlier inventory
+  intervals can still supply transport.
 - Each channel's boundary representation follows its
   ``[channels.<channel>.boundary]`` choice, or
   ``data.preparation.boundary_representation``.
@@ -522,6 +524,26 @@ sources:
   a prepared artifact for a declared per-meg δ(O₂/N₂) channel.
 - The joint aggregation error is stored dense, so ``aggregation_error_rank`` is
   not accepted.
+
+Linked temporal aggregation error
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``data.preparation.temporal_aggregation_stdev`` to a positive fractional
+standard deviation to add unresolved hourly flux error to the joint spatial
+aggregation covariance. For each shared source, add a negative
+``temporal_o2_loading`` to its existing
+``data.preparation.source_states.<source>`` table. The loading is a fixed
+molar ratio for the hourly innovations. The ordinary forward responses still
+use the supplied signed inventories.
+
+The shared innovation scale comes from the CO₂ source's hourly inventory RMS
+for each grid cell and emission month. The O₂ channel sees the same centred
+innovation multiplied by its declared loading. Each ocean source uses its own
+inventory and contributes only to its own tracer. The resolved transport uses
+up to 24 hourly footprint ages and requires one native release per retained bin
+and complete hourly inventory coverage for every contributing emission month.
+The resulting temporal covariance is combined with the spatial covariance
+before the prepared artifact is saved.
 
 The packaged ``co2_o2.toml`` template configures these saved phases. It has no
 ``variant`` selector. A minimal request using the saved independent-error vector

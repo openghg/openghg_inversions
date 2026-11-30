@@ -533,12 +533,19 @@ def _surface_site_responses(
                 resolved_fp = aligned_fp[["fp_time_resolved", "fp_residual"]]
             response = resolved(resolved_fp, flux)
             if retain_temporal_footprints and id(aligned_fp) not in footprint_positions:
-                if not aligned_fp.indexes["time"].equals(obs_times):
-                    raise ValueError("Temporal aggregation error requires one native footprint per observation bin.")
+                release_times = aligned_fp.indexes["time"]
+                if not release_times.equals(obs_times):
+                    # Native release coverage can span gaps between retained observation bins.
+                    period = pd.Timedelta(seconds=float(
+                        aligned_obs.attrs.get("averaged_period", aligned_obs.attrs["sampling_period"])
+                    ))
+                    count = release_times.searchsorted(obs_times + period) - release_times.searchsorted(obs_times)
+                    if not obs_times.isin(release_times).all() or not np.all(count == 1):
+                        raise ValueError("Temporal aggregation error requires one native footprint per observation bin.")
                 # Legacy transport puts the integrated tail in the last age slot.
                 hourly = (resolved_fp.isel(H_back=slice(None, -1)) if isinstance(resolved_fp, xr.DataArray)
                           else resolved_fp.fp_time_resolved)
-                hourly = hourly.isel(H_back=slice(0, 24))
+                hourly = hourly.sel(time=obs_times).isel(H_back=slice(0, 24))
                 if not np.array_equal(hourly.H_back.values, np.arange(hourly.sizes["H_back"])):
                     raise ValueError("Temporal aggregation error requires hourly footprint lags starting at zero.")
                 same_grid = all(hourly.indexes[dim].equals(site.indexes[dim]) for dim in ("lat", "lon"))

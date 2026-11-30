@@ -1,6 +1,7 @@
-"""Mass-conserving hourly flux uncertainty for monthly CO2 inversions."""
+"""Mass-conserving hourly flux uncertainty for monthly surface inversions."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
@@ -12,6 +13,36 @@ from openghg_inversions._timing import log_timing, timed, timer_seconds, timer_s
 from openghg_inversions.array_ops import to_dense
 from openghg_inversions.native_covariance import SeparableExponentialCovariance
 from openghg_inversions.source_covariance import SourceSpatialCovariance
+
+
+@dataclass(frozen=True)
+class TemporalChannel:
+    """One channel's retained rows and borrowed hourly transport.
+
+    Attributes:
+        observations: Rows with a unique (site, time) index, in joint row order.
+        site_data: Site datasets containing retained hourly footprints.
+        units: Numerical mole-fraction unit for these rows.
+    """
+
+    observations: xr.DataArray
+    site_data: Mapping[str, xr.Dataset]
+    units: str
+
+
+@dataclass(frozen=True)
+class TemporalSource:
+    """Hourly reference inventory and its signed loadings into channels.
+
+    Attributes:
+        flux: Reference flux on the native grid for complete emission months.
+        channels: Channel name to (local footprint source, signed flux loading).
+            The loading is constant in time and space, in tracer flux units
+            per reference flux unit. Omitted channels have zero response.
+    """
+
+    flux: xr.DataArray
+    channels: Mapping[str, tuple[str, float]]
 
 
 def _monthly_rms(flux: xr.DataArray, start: pd.Timestamp, end: pd.Timestamp) -> np.ndarray:
@@ -42,6 +73,7 @@ def _add_gram(
     response: np.ndarray,
     spatial: SourceSpatialCovariance,
     scale: np.ndarray,
+    loadings: np.ndarray,
     weight: float = 1.0,
 ) -> None:
     """Accumulate the spatial Gram with source scales applied in blocks.
@@ -56,7 +88,10 @@ def _add_gram(
         rhs = xr.DataArray(response[block] * scale, dims=("row", "lat", "lon"), coords={"lat": lat, "lon": lon})
         applied = spatial.apply(rhs).values
         applied *= scale
-        target[np.ix_(rows, rows[block])] += weight * (flat @ applied.reshape(len(rows[block]), -1).T)
+        gram = flat @ applied.reshape(len(rows[block]), -1).T
+        gram *= loadings[:, None]
+        gram *= loadings[None, block]
+        target[np.ix_(rows, rows[block])] += weight * gram
 
 
 def _unblocked_spatial_correlations(
@@ -162,13 +197,37 @@ def temporal_aggregation_covariance(
             or do not cover the observations, source months or native grid,
             or a contributing source has no spatial covariance.
     """
-    index = template.get_index(template.dims[0])
-    if not isinstance(index, pd.MultiIndex) or set(index.names) != {"site", "time"}:
-        raise ValueError("Temporal aggregation requires labelled (site, time) observations.")
-    sites = index.get_level_values("site")
-    times = pd.DatetimeIndex(index.get_level_values("time"))
-    if not times.equals(times.floor("h")):
-        raise ValueError("Temporal aggregation requires releases on UTC hour boundaries.")
+    channels = {"co2": TemporalChannel(template, site_data, observation_units)}
+    sources = {name: TemporalSource(data.flux, {"co2": (name, 1.0)}) for name, data in flux_data.items()}
+    return project_temporal_covariance(template=template, channels=channels, sources=sources, spatial=spatial)
+
+
+def project_temporal_covariance(
+    *,
+    template: xr.DataArray,
+    channels: Mapping[str, TemporalChannel],
+    sources: Mapping[str, TemporalSource],
+    spatial: Mapping[str, SourceSpatialCovariance],
+) -> xr.DataArray:
+    """Project shared or tracer-specific hourly innovations into joint rows.
+
+    The same source innovation drives each of its declared channels. Signed
+    constant loadings commute with monthly mean removal, conserving tracer
+    mass in each grid cell. Distinct sources have independent innovations.
+
+    Args:
+        template: Square output covariance in the supplied channel order.
+        channels: Channel inputs in joint row order, each on its own site/time index.
+        sources: Reference inventories and channel loadings, keyed by innovation source.
+        spatial: Spatial covariance of each fractional source innovation.
+
+    Returns:
+        Dense covariance with the template's labels and units.
+
+    Raises:
+        ValueError: If labels, source maps, footprint or inventory coverage,
+            or spatial kernels are incompatible.
+    """
     if not spatial:
         raise ValueError("Temporal aggregation requires a spatial covariance for each source.")
     grid = next(iter(spatial.values()))
@@ -177,21 +236,38 @@ def temporal_aggregation_covariance(
     correlations = {source: _unblocked_spatial_correlations(kernel) for source, kernel in spatial.items()}
 
     footprints = []
-    for site in sites.unique():
-        dataset = site_data[site]
-        if "fp_temporal_aggregation" not in dataset:
-            raise ValueError(f"Site {site!r} has no hourly operands. Acquire with retain_temporal_footprints=True.")
-        rows = np.flatnonzero(sites == site)
-        field = dataset.fp_temporal_aggregation.sel(time=times[rows])
-        xr.align(field, latitude, longitude, join="exact", copy=False)
-        hours = times[rows].to_numpy(dtype="datetime64[h]")[:, None]
-        emission = hours - field.temporal_lag.values.astype("timedelta64[h]")
-        footprints.append((rows, field, emission, dataset.temporal_source_footprint.to_series().to_dict()))
+    channel_rows = {}
+    offset = 0
+    for name, channel in channels.items():
+        index = channel.observations.get_index(channel.observations.dims[0])
+        if not isinstance(index, pd.MultiIndex) or set(index.names) != {"site", "time"} or not index.is_unique:
+            raise ValueError("Temporal aggregation requires unique labelled (site, time) observations per channel.")
+        sites = index.get_level_values("site")
+        times = pd.DatetimeIndex(index.get_level_values("time"))
+        if not times.equals(times.floor("h")):
+            raise ValueError("Temporal aggregation requires releases on UTC hour boundaries.")
+        local_sources = {source.channels[name][0]: key for key, source in sources.items() if name in source.channels}
+        channel_rows[name] = slice(offset, offset + len(index))
+        for site in sites.unique():
+            dataset = channel.site_data[site]
+            if "fp_temporal_aggregation" not in dataset:
+                raise ValueError(f"{name} site {site!r} has no hourly operands. Acquire with retain_temporal_footprints=True.")
+            rows = np.flatnonzero(sites == site)
+            field = dataset.fp_temporal_aggregation.sel(time=times[rows])
+            xr.align(field, latitude, longitude, join="exact", copy=False)
+            hours = times[rows].to_numpy(dtype="datetime64[h]")[:, None]
+            emission = hours - field.temporal_lag.values.astype("timedelta64[h]")
+            positions = dataset.temporal_source_footprint.to_series()
+            if missing := set(positions.index) - local_sources.keys():
+                raise ValueError(f"{name} has unmapped hourly footprint sources {sorted(missing)!r}.")
+            footprints.append((rows + offset, field, emission, {local_sources[key]: pos for key, pos in positions.items()}))
+        offset += len(index)
+    if template.shape != (offset, offset):
+        raise ValueError("Temporal aggregation covariance shape must match the supplied channel rows.")
 
     # Sources with the same footprint at every site can share the release blocks.
     source_groups: dict[tuple[int | None, ...], list[str]] = {}
-    sources = sorted({source for _, _, _, positions in footprints for source in positions})
-    for source in sources:
+    for source in sorted({source for _, _, _, positions in footprints for source in positions}):
         signature = tuple(positions.get(source) for _, _, _, positions in footprints)
         source_groups.setdefault(signature, []).append(source)
 
@@ -207,20 +283,26 @@ def temporal_aggregation_covariance(
         for source in group:
             if source not in spatial:
                 raise ValueError(f"Temporal aggregation has no spatial covariance for source {source!r}.")
-            flux = flux_data[source].flux
+            configured = sources[source]
+            flux = configured.flux
             xr.align(flux, spatial[source].latitude, spatial[source].longitude, latitude, longitude,
                      join="exact", copy=False)
             units = cf_ureg.Quantity(1, flux.attrs["units"]) * cf_ureg.Quantity(1, "s m2 / mol")
-            source_flux[source] = (flux, units.to(observation_units).magnitude)
+            loadings = np.zeros(offset)
+            for name, (_, loading) in configured.channels.items():
+                if not np.isfinite(loading) or loading == 0:
+                    raise ValueError(f"Temporal loading for {source!r}, {name!r} must be finite and nonzero.")
+                loadings[channel_rows[name]] = loading * units.to(channels[name].units).magnitude
+            source_flux[source] = (flux, loadings)
 
         months = np.unique(np.concatenate([hours.ravel().astype("datetime64[M]") for _, _, hours in site_fields]))
         for month in months:
             start = pd.Timestamp(month)
             end = start + pd.offsets.MonthBegin()
             monthly_scales = {}
-            for source, (flux, conversion) in source_flux.items():
+            for source, (flux, _) in source_flux.items():
                 with timed("co2.temporal.monthly_flux_rms", source=source, month=str(month)):
-                    monthly_scales[source] = conversion * _monthly_rms(flux, start, end)
+                    monthly_scales[source] = _monthly_rms(flux, start, end)
 
             selected = [
                 (rows, field, hours, hours.astype("datetime64[M]") == month)
@@ -258,12 +340,12 @@ def temporal_aggregation_covariance(
                         raise ValueError("Temporal footprint response must be finite.")
                     for source, scale in monthly_scales.items():
                         factors = correlations[source]
+                        loadings = source_flux[source][1][hourly_rows]
                         if factors is None:
-                            _add_gram(output, hourly_rows, response, spatial[source], scale)
+                            _add_gram(output, hourly_rows, response, spatial[source], scale, loadings)
                         else:
-                            output[np.ix_(hourly_rows, hourly_rows)] += _hourly_gram(
-                                response * scale, spatial[source], factors,
-                            )
+                            gram = _hourly_gram(response * scale, spatial[source], factors)
+                            output[np.ix_(hourly_rows, hourly_rows)] += gram * loadings[:, None] * loadings[None, :]
                     monthly_response[np.searchsorted(month_rows, hourly_rows)] += response
                 hourly_seconds += timer_seconds(hourly_start)
 
@@ -272,5 +354,8 @@ def temporal_aggregation_covariance(
             weight = -1 / ((end - start) / pd.Timedelta("1h"))
             for source, scale in monthly_scales.items():
                 with timed("co2.temporal.monthly_covariance", source=source, month=str(month)):
-                    _add_gram(output, month_rows, monthly_response, spatial[source], scale, weight)
+                    _add_gram(
+                        output, month_rows, monthly_response, spatial[source], scale,
+                        source_flux[source][1][month_rows], weight,
+                    )
     return template.copy(data=(output + output.T) * 0.5)

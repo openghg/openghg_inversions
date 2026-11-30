@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, cast
@@ -147,24 +147,7 @@ def prepare_co2_from_merged_data(
         species="co2", domain=domain, start_date=start_date, end_date=end_date, split_by_sectors=False,
     )
     if use_bc:
-        recorded = {site: data.attrs.get("bc_time_method") for site, data in merged_data.site_data.items()}
-        undeclared = sorted(site for site, method in recorded.items() if method is None)
-        if undeclared:
-            raise ValueError(
-                f"Merged data for sites {undeclared} do not record bc_time_method; "
-                "acquire or prepare them again with this version."
-            )
-        if bc_time_method is None:
-            methods = set(recorded.values())
-            if len(methods) > 1:
-                raise ValueError(f"Merged data require one bc_time_method across sites; got {recorded}.")
-            bc_time_method = next(iter(methods))
-        conflicting = sorted(site for site, method in recorded.items() if method != bc_time_method)
-        if conflicting:
-            raise ValueError(
-                f"Merged data for sites {conflicting} use a different bc_time_method from the "
-                f"configured {bc_time_method!r}; acquire them with the configured boundary timing."
-            )
+        bc_time_method = _merged_boundary_timing(merged_data.site_data, bc_time_method)
     if set(merged_data.flux_data) != set(flux_sources):
         raise ValueError(
             "Acquired CO2 flux sources must match the configured source set: "
@@ -175,10 +158,7 @@ def prepare_co2_from_merged_data(
         require_footprints=basis_inputs.get("basis_path") is None and basis_inputs.get("basis_partition") is None,
     )
     # Hourly operands are selected by the final retained labels after normal filtering.
-    site_data = {
-        site: dataset.drop_dims(("temporal_footprint", "temporal_source", "temporal_lag"), errors="ignore")
-        for site, dataset in merged_data.site_data.items()
-    }
+    site_data = _without_hourly_footprints(merged_data.site_data)
     if use_bc:
         site_data = select_boundary_representation(site_data, representation)
     filtered, site_options = filter_observations(site_data, merged_data.site_options, filters=config.filters)
@@ -208,6 +188,7 @@ def prepare_co2_from_merged_data(
         temporal_stdev = config.temporal_aggregation_stdev
         return prepare_multisource_native_co2_inputs(
             canonical, prior, native_sensitivity=sensitivity, resources=resources.multisource,
+            flux_window=(start_date, end_date),
             aggregation_error_rank=config.aggregation_error_rank,
             bc_centering_weights=resources.bc_centering_weights,
             temporal_aggregation_stdev=temporal_stdev,
@@ -218,6 +199,7 @@ def prepare_co2_from_merged_data(
                 "native_preparation": {
                     "boundary_representation": representation, "flux_sources": list(flux_sources),
                     "basis_algorithm": basis.basis_algorithm,
+                    "bc_time_method": bc_time_method if use_bc else None,
                     **_temporal_provenance(temporal_stdev, merged_data, site_options.sites),
                 },
             },
@@ -302,6 +284,38 @@ def prepare_co2_from_merged_data(
     )
     affine = produce_bucket_affine_flux_map(prepared, native_mean, prepared_inputs_id="unsaved")
     return prepared, affine
+
+
+def _merged_boundary_timing(site_data: Mapping[str, xr.Dataset], expected: str | None) -> str:
+    """Validate common timing and reject conflicting supplied surface transport."""
+    recorded = {site: data.attrs.get("bc_time_method") for site, data in site_data.items()}
+    undeclared = sorted(site for site, method in recorded.items() if method is None)
+    if undeclared:
+        raise ValueError(
+            f"Merged data for sites {undeclared} do not record bc_time_method; "
+            "acquire or prepare them again with this version."
+        )
+    if expected is None:
+        methods = set(recorded.values())
+        if len(methods) > 1:
+            raise ValueError(f"Merged data require one bc_time_method across sites; got {recorded}.")
+        expected = next(iter(methods))
+    conflicting = sorted(site for site, method in recorded.items() if method != expected)
+    if conflicting:
+        raise ValueError(
+            f"Merged data for sites {conflicting} use a different bc_time_method from the "
+            f"configured {expected!r}; acquire them with the configured boundary timing."
+        )
+    assert expected is not None
+    return expected
+
+
+def _without_hourly_footprints(site_data: Mapping[str, xr.Dataset]) -> dict[str, xr.Dataset]:
+    """Keep the hourly transport out of ordinary filtering and assembly."""
+    return {
+        site: dataset.drop_dims(("temporal_footprint", "temporal_source", "temporal_lag"), errors="ignore")
+        for site, dataset in site_data.items()
+    }
 
 
 def _temporal_flux_data(merged_data: MergedData) -> dict[str, xr.Dataset]:
