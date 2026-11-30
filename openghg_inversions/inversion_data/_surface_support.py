@@ -9,6 +9,8 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from openghg_inversions._inventory_cadence import declared_period, resolve_cadence
+
 
 TransportMode = Literal["integrated", "time_resolved"]
 
@@ -63,41 +65,6 @@ def required_flux_support(
     )
 
 
-def _flux_interval_offset(
-    times: pd.DatetimeIndex, period: str | None, *, name: str,
-) -> pd.offsets.BaseOffset | pd.Timedelta | None:
-    """Resolve a declared inventory cadence or infer it from its time labels.
-
-    Missing-value sentinels (``None``, ``NaN``, ``"nan"``, empty) count as no
-    declaration, as they do for the flux getters.
-    """
-    from openghg_inversions.utils import _flux_period_is_missing
-
-    if _flux_period_is_missing(period):
-        period = None
-    offsets: dict[str, pd.offsets.BaseOffset | pd.Timedelta] = {
-        "yearly": pd.DateOffset(years=1),
-        "monthly": pd.DateOffset(months=1),
-        "daily": pd.Timedelta(days=1),
-        "hourly": pd.Timedelta(hours=1),
-    }
-    offset = offsets.get(str(period).lower())
-    if offset is None and period is not None:
-        from openghg.util import relative_time_offset
-
-        try:
-            offset = relative_time_offset(period=str(period))
-        except (ValueError, TypeError) as exc:
-            raise ValueError(f"{name} has an invalid time_period {period!r}.") from exc
-    if offset is None and len(times) > 1:
-        frequency = pd.infer_freq(times) if len(times) >= 3 else None
-        if frequency:
-            offset = pd.tseries.frequencies.to_offset(frequency)
-        elif len(times) == 2:
-            offset = times[1] - times[0]
-    return offset
-
-
 def validate_flux_coverage(
     flux: xr.Dataset, footprint: xr.Dataset, *, source: str, mode: TransportMode
 ) -> None:
@@ -105,8 +72,8 @@ def validate_flux_coverage(
     name = f"Flux source {source!r}"
     times = _time_index(flux, name)
     releases = _time_index(footprint, "Aligned footprint")
-    period = flux.flux.attrs.get("time_period", flux.attrs.get("time_period"))
-    offset = _flux_interval_offset(times, period, name=name)
+    period = declared_period(flux.flux.attrs.get("time_period"), flux.attrs.get("time_period"))
+    offset = resolve_cadence(times, period, name=name)
     if offset is None:
         raise ValueError(
             f"Flux source {source!r} has no regular cadence or declared time_period; coverage is unknown."

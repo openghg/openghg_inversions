@@ -8,7 +8,6 @@ Many functions in this submodule originated in the ACRG code base (in `acrg.name
 """
 
 import re
-from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Literal
@@ -17,6 +16,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from openghg_inversions._inventory_cadence import label_offset, period_offset
 from openghg_inversions.array_ops import to_dense
 from openghg_inversions._country_file import load_country_dataset
 from openghg_inversions.config.paths import Paths
@@ -324,39 +324,30 @@ def areagrid(lat: np.ndarray, lon: np.ndarray) -> np.ndarray:
 # observation times onto available time-varying flux slices.
 # ---------------------------------------------------------------------
 def _normalize_flux_period(time_period: object) -> str | None:
-    """Normalize a calendar alias or validate a positive fixed period.
+    """Label a declared period for post-processing using the shared cadence rules.
 
     Args:
         time_period: Source period metadata to interpret.
 
     Returns:
-        ``"yearly"`` or ``"monthly"`` for recognized calendar aliases, the
-        stripped input for a positive fixed duration, or ``None`` when the
-        value is missing or unsupported.
+        ``"yearly"`` or ``"monthly"`` for one calendar year or month, a
+        ``pd.to_timedelta`` string for a positive fixed duration, or ``None``
+        when the value is missing, invalid, or another calendar period.
     """
-    period = str(time_period).strip()
-    normalized_period = period.casefold()
-    if _flux_period_is_missing(time_period):
-        return None
-    if normalized_period in {"1 year", "year", "yearly", "annual", "annually"}:
-        return "yearly"
-    if normalized_period in {"1 month", "month", "monthly"}:
-        return "monthly"
-
     try:
-        fixed_period = pd.to_timedelta(period)
-    except (TypeError, ValueError):
+        offset = period_offset(time_period, name="Flux")
+    except ValueError:
         return None
-    if pd.isna(fixed_period) or fixed_period <= pd.Timedelta(0):
-        return None
-    return period
+    return _offset_label(offset)
 
 
-def _flux_period_is_missing(time_period: object) -> bool:
-    """Return whether source period metadata contains no usable value."""
-    if time_period is None or bool(pd.isna(time_period)):
-        return True
-    return str(time_period).strip().casefold() in {"", "nan", "nat", "none"}
+def _offset_label(offset: pd.DateOffset | pd.Timedelta | None) -> str | None:
+    """Return the post-processing label for a resolved cadence."""
+    if offset == pd.DateOffset(years=1):
+        return "yearly"
+    if offset == pd.DateOffset(months=1):
+        return "monthly"
+    return str(offset) if isinstance(offset, pd.Timedelta) else None
 
 
 def _infer_calendar_flux_period(times: xr.DataArray | np.ndarray) -> str | None:
@@ -370,19 +361,8 @@ def _infer_calendar_flux_period(times: xr.DataArray | np.ndarray) -> str | None:
         calendar offset, otherwise ``None``.
     """
     values = times.values if isinstance(times, xr.DataArray) else times
-    time_values = pd.DatetimeIndex(pd.to_datetime(values)).sort_values().unique()
-    if len(time_values) <= 1:
-        return None
-
-    consecutive_times = pairwise(time_values)
-    if all(end == start + pd.DateOffset(years=1) for start, end in consecutive_times):
-        return "yearly"
-
-    consecutive_times = pairwise(time_values)
-    if all(end == start + pd.DateOffset(months=1) for start, end in consecutive_times):
-        return "monthly"
-
-    return None
+    offset = label_offset(pd.DatetimeIndex(pd.to_datetime(values)).sort_values().unique())
+    return _offset_label(offset) if isinstance(offset, pd.DateOffset) else None
 
 
 def _infer_flux_period(times: xr.DataArray | np.ndarray, time_period: str | None = None) -> str:

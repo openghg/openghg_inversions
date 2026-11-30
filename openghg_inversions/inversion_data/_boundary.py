@@ -8,6 +8,7 @@ import pandas as pd
 import xarray as xr
 from pint.errors import PintError
 
+from openghg_inversions._inventory_cadence import period_offset
 from openghg_inversions.array_ops import to_dense
 from openghg_inversions.boundary_sensitivity import BoundaryRepresentation
 
@@ -68,23 +69,30 @@ def _age_hours(fp: xr.Dataset, direction: str) -> xr.DataArray:
         ) from exc
 
 
-def _boundary_intervals(bc: xr.Dataset, period: str) -> tuple[np.ndarray, np.ndarray]:
+def _boundary_period(bc: xr.Dataset) -> pd.DateOffset | pd.Timedelta:
+    """Return the declared width of start-labelled BC intervals.
+
+    Labels cannot define the cadence because internal gaps are allowed.
+    """
+    period = period_offset(bc.attrs.get("time_period"), name="Boundary conditions")
+    if period is None:
+        raise ValueError("Boundary conditions require a declared time_period for interval coverage.")
+    return period
+
+
+def _boundary_intervals(bc: xr.Dataset, period: pd.DateOffset | pd.Timedelta) -> tuple[np.ndarray, np.ndarray]:
     """Return start-labelled native BC intervals as sorted int64 nanoseconds.
 
-    Each stored ``time`` label starts an interval of width ``period`` (OpenGHG
-    period syntax). Intervals must be positive and nonoverlapping; internal
+    Each stored ``time`` label starts an interval of width ``period``. Intervals must be positive and nonoverlapping; internal
     gaps are allowed and rejected later only where a positive-weight cell
     needs them. ``bc.time`` must already be unique and increasing.
     """
-    from openghg.util import relative_time_offset
-
     source_times = pd.DatetimeIndex(bc.indexes["time"])
     try:
-        offset = relative_time_offset(period=period)
         starts = source_times.to_numpy(dtype="datetime64[ns]")
-        ends = (source_times + offset).to_numpy(dtype="datetime64[ns]")
-    except (ValueError, TypeError, OverflowError) as exc:
-        raise ValueError(f"Invalid boundary interval period {period!r}.") from exc
+        ends = (source_times + period).to_numpy(dtype="datetime64[ns]")
+    except OverflowError as exc:
+        raise ValueError(f"Boundary intervals of width {period!r} overflow the datetime range.") from exc
     if not len(starts) or np.isnat(ends).any() or (ends <= starts).any() or (ends[:-1] > starts[1:]).any():
         raise ValueError("Boundary intervals must have finite, positive, nonoverlapping support.")
     return starts.astype("int64"), ends.astype("int64")
@@ -313,7 +321,7 @@ def mean_age_boundary_sensitivities(bc: xr.Dataset, fp: xr.Dataset) -> xr.Datase
             cells lack valid ages or coverage.
     """
     _check_time_axes(bc, fp)
-    starts, ends = _boundary_intervals(bc, bc.attrs["time_period"])
+    starts, ends = _boundary_intervals(bc, _boundary_period(bc))
     operands = {}
     for direction in "nesw":
         concentration, weight = _aligned_curtain(bc, fp, direction)
@@ -383,7 +391,6 @@ def baseline_reference_sensitivities(
         ValueError: For invalid data, units, coordinates,
             coverage, reference or mass tolerance.
     """
-    from openghg.util import relative_time_offset
     from openghg.util._units import cf_ureg
 
     if not np.isfinite(reference):
@@ -391,13 +398,11 @@ def baseline_reference_sensitivities(
     if not np.isfinite(mass_tolerance) or not 0 <= mass_tolerance < 1:
         raise ValueError("mass_tolerance must be finite and satisfy 0 <= tolerance < 1.")
     _check_time_axes(bc, fp)
-    period = relative_time_offset(period=bc.attrs["time_period"])
+    period = _boundary_period(bc)
     bc_time = bc.indexes["time"]
     fp_time = fp.indexes["time"]
-    if bc_time[0] + period <= bc_time[0]:
-        raise ValueError("BC time_period must be positive.")
     if bc_time_method == "mean_age":
-        starts, ends = _boundary_intervals(bc, bc.attrs["time_period"])
+        starts, ends = _boundary_intervals(bc, period)
     else:
         positions = bc_time.get_indexer(fp_time, method="ffill")
         if (positions < 0).any() or any(t >= bc_time[int(i)] + period for t, i in zip(fp_time, positions)):

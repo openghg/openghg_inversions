@@ -27,7 +27,7 @@ from openghg.retrieve import (
 )
 from openghg.types import SearchError
 
-from openghg_inversions import utils
+from openghg_inversions._inventory_cadence import Offset, declared_period, period_offset
 from openghg_inversions.flux_sanitization import FluxNonFiniteCheck, sanitize_flux_nonfinite
 from openghg_inversions.inversion_data._provenance import selected_provenance
 from openghg_inversions.inversion_data._site_options import (
@@ -39,14 +39,21 @@ logger = logging.getLogger(__name__)
 
 
 # Flux
-def _calendar_flux_offset(periods: Iterable[object]) -> pd.DateOffset | None:
+_YEAR = pd.DateOffset(years=1)
+_MONTH = pd.DateOffset(months=1)
+
+
+def _calendar_flux_offset(periods: Iterable[Offset]) -> pd.DateOffset | None:
     """Return the longest declared calendar validity interval, if present."""
-    normalized = {utils._normalize_flux_period(period) for period in periods}
-    if "yearly" in normalized:
-        return pd.DateOffset(years=1)
-    if "monthly" in normalized:
-        return pd.DateOffset(months=1)
-    return None
+    return next((offset for offset in (_YEAR, _MONTH) if offset in set(periods)), None)
+
+
+def _declared_flux_period(flux: FluxData) -> object | None:
+    """Return the flux period, preferring variable attrs, then dataset attrs, then metadata."""
+    return declared_period(
+        flux.data.flux.attrs.get("time_period"), flux.data.attrs.get("time_period"),
+        flux.metadata.get("time_period"),
+    )
 
 
 def _calendar_flux_covers_start(flux: FluxData, start: pd.Timestamp, offset: pd.DateOffset) -> bool:
@@ -86,30 +93,28 @@ def adjust_flux_start_date(
     )
 
 
-def _flux_periods(species: str, source: str, domain: str, store: str | None) -> set[str]:
-    """Read recognized catalog periods once for a source retrieval plan."""
+def _flux_periods(species: str, source: str, domain: str, store: str | None) -> set[Offset]:
+    """Read declared catalog periods once for a source retrieval plan."""
     catalog = search_flux(species=species, source=source, domain=domain, store=store)
     if catalog.results.empty:
         raise SearchError(
             f"No flux found with species={species}, source={source}, domain={domain}, store={store}."
         )
-    aliases = {"hourly": "1h", "daily": "1d"}
-    periods = {
-        utils._normalize_flux_period(aliases.get(str(value).lower(), value))
-        for value in catalog.results["time_period"] if pd.notna(value)
-    }
+    periods = (
+        period_offset(value, name=f"Flux source {source!r}") for value in catalog.results["time_period"]
+    )
     return {period for period in periods if period is not None}
 
 
 def _flux_start_from_periods(
-    start_date: str, flux_periods: set[str], *, include_previous_interval: bool,
+    start_date: str, flux_periods: set[Offset], *, include_previous_interval: bool,
 ) -> pd.Timestamp:
     """Plan calendar alignment and optional preceding support from catalog periods."""
     start_date_flux = pd.to_datetime(start_date)
 
-    if "yearly" in flux_periods and not start_date_flux.is_year_start:
+    if _YEAR in flux_periods and not start_date_flux.is_year_start:
         start_date_flux = start_date_flux - pd.offsets.YearBegin()
-    elif "monthly" in flux_periods and not start_date_flux.is_month_start:
+    elif _MONTH in flux_periods and not start_date_flux.is_month_start:
         start_date_flux = start_date_flux - pd.offsets.MonthBegin()
 
     if include_previous_interval:
@@ -117,8 +122,8 @@ def _flux_start_from_periods(
         if calendar_offset is not None:
             start_date_flux = min(start_date_flux, pd.Timestamp(start_date) - calendar_offset)
         # Include preceding fixed labels even when their phase is unknown.
-        for period in flux_periods - {"monthly", "yearly"}:
-            start_date_flux = min(start_date_flux, pd.Timestamp(start_date) - pd.Timedelta(period))
+        for period in flux_periods - {_YEAR, _MONTH}:
+            start_date_flux = min(start_date_flux, pd.Timestamp(start_date) - period)
     return start_date_flux
 
 
@@ -162,7 +167,7 @@ def get_flux_data(
         SearchError: If no flux data can be found before the requested end date.
     """
     # Plan each source from its catalog once, then apply a common span in surface mode.
-    periods_by_source: dict[str, set[str]] = {}
+    periods_by_source: dict[str, set[Offset]] = {}
     starts: dict[str, pd.Timestamp] = {}
     missing_catalog: dict[str, SearchError] = {}
     for source in sources:
@@ -200,11 +205,8 @@ def get_flux_data(
             # fix to prevent empty time coordinate:
             if len(flux_data.data.time) == 0:
                 raise SearchError
-            period = next((period for period in (
-                flux_data.data.flux.attrs.get("time_period"), flux_data.data.attrs.get("time_period"),
-                flux_data.metadata.get("time_period"),
-            ) if not utils._flux_period_is_missing(period)), None)
-            calendar_offset = _calendar_flux_offset([period])
+            period = period_offset(_declared_flux_period(flux_data), name=f"Flux source {source!r}")
+            calendar_offset = _calendar_flux_offset([] if period is None else [period])
             if calendar_offset is not None and not _calendar_flux_covers_start(
                 flux_data, pd.Timestamp(start_date), calendar_offset
             ):
@@ -286,11 +288,10 @@ def get_flux_data(
             "dataversion": selected_provenance(v, requested_version="latest").dataversion,
         }
 
-        # Preserve source period metadata for downstream post-processing.
-        # Variable metadata is more specific and must not be overwritten.
-        variable_period = v.data.flux.attrs.get("time_period")
-        if utils._flux_period_is_missing(variable_period) and "time_period" in v.data.attrs:
-            v.data.flux.attrs["time_period"] = v.data.attrs["time_period"]
+        # Record the governing source period on the variable for downstream consumers.
+        declared = _declared_flux_period(v)
+        if declared is not None:
+            v.data.flux.attrs["time_period"] = declared
 
         if v.data.flux.dtype != "float32":
             v.data["flux"] = v.data.flux.astype("float32")

@@ -19,8 +19,8 @@ import xarray as xr
 from openghg.dataobjects import BoundaryConditionsData, FluxData, FootprintData, ObsData
 from openghg.retrieve import get_bc, search_bc
 from openghg.types import SearchError
-from openghg.util import relative_time_offset
 
+from openghg_inversions._inventory_cadence import period_offset
 from openghg_inversions.flux_sanitization import FluxNonFiniteCheck
 from openghg_inversions.inversion_data import _site_options
 from openghg_inversions.inversion_data._provenance import (
@@ -572,8 +572,10 @@ def _get_boundary_data(
         )
         query_start = earliest
         # Label slicing otherwise drops the governing interval, including off-anchor labels.
-        for period in catalog.results.get("time_period", pd.Series(dtype=object)).dropna().unique():
-            query_start = min(query_start, earliest - relative_time_offset(period=period))
+        for value in catalog.results.get("time_period", pd.Series(dtype=object)).unique():
+            period = period_offset(value, name="Boundary conditions")
+            if period is not None:
+                query_start = min(query_start, earliest - period)
         selected_uuids = catalog.results.get("uuid", pd.Series(dtype=object)).dropna().tolist()
         selection_kwargs: dict[str, Any] = {"uuid": selected_uuids} if selected_uuids else {}
         boundary = get_bc(
