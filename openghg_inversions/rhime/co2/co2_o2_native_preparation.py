@@ -24,7 +24,7 @@ configuration of the two channels belong to the caller.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -34,13 +34,7 @@ import xarray as xr
 from openghg_inversions.basis import prepare_basis
 from openghg_inversions.basis.basis_functions import FluxWeightedBasis, basis_functions_from_flat_basis
 from openghg_inversions.basis.boundary import BoundaryBasis
-from openghg_inversions.basis.covariance_products import (
-    PreserveBucketProlongation,
-    RetainedProjectionStrategy,
-    SuppliedRestriction,
-)
 from openghg_inversions.basis.operators import MultiSourceBucketBasisOperator
-from openghg_inversions.coherent_reduction import reduce_native_gaussian
 from openghg_inversions.correlated_state import CorrelatedPrior
 from openghg_inversions.inversion_data import MergedData, select_boundary_representation
 from openghg_inversions.inversion_data._units import mole_fraction_unit_scale
@@ -57,19 +51,22 @@ from openghg_inversions.rhime.preparation import (
 from .co2_native_preparation import (
     NATIVE_SOURCE_DIM,
     MultiSourceNativeResources,
-    _flux_weighted_restriction,
-    _multisource_record,
     _native_source_sensitivity,
+    _reduce_multisource_native,
     _retained_marginal,
-    _source_class_labels,
-    _source_covariance,
-    _source_flux,
-    _source_sigmas,
     _sectoral_response_only,
-    _unit_source_actions,
+    _window_mean_flux,
+    _with_sigma,
 )
 from .co2_o2_preparation import Co2O2PreparedInputs, _stack, prepare_co2_o2_inputs
-from .prepare_from_merged_data import _load_centering_weights, _without_centered_boundary
+from .prepare_from_merged_data import (
+    _load_centering_weights,
+    _merged_boundary_timing,
+    _temporal_flux_data,
+    _without_centered_boundary,
+    _without_hourly_footprints,
+)
+from .temporal_aggregation import TemporalChannel, TemporalSource, project_temporal_covariance
 
 if TYPE_CHECKING:
     from .co2_o2_configuration import Co2O2NativePreparationConfig
@@ -95,12 +92,15 @@ class LinkedNativeChannel:
         units: Observation units of this channel.
         independent_error_sd: Optional positive independent-error standard
             deviations on the observation dimension, in ``units``.
+        temporal_site_data: Borrowed hourly site footprints, required when
+            preparing with temporal aggregation error.
     """
 
     observations: xr.DataArray
     native_sensitivity: xr.DataArray
     units: str
     independent_error_sd: xr.DataArray | None = None
+    temporal_site_data: Mapping[str, xr.Dataset] | None = None
 
 
 def prepare_multisource_native_co2_o2_inputs(
@@ -116,6 +116,8 @@ def prepare_multisource_native_co2_o2_inputs(
     bc_centering_weights: Mapping[str, xr.DataArray] | None = None,
     provenance: Mapping[str, Any] | None = None,
     observation_batch_size: int = 64,
+    temporal_aggregation_stdev: float | None = None,
+    temporal_sources: Mapping[str, TemporalSource] | None = None,
 ) -> Co2O2PreparedInputs:
     """Reduce per-source native priors over both tracers into linked prepared inputs.
 
@@ -149,6 +151,12 @@ def prepare_multisource_native_co2_o2_inputs(
         bc_centering_weights: Optional centering weights, likewise.
         provenance: Extra JSON-safe provenance recorded with the artifact.
         observation_batch_size: Covariance right-hand sides per block.
+        temporal_aggregation_stdev: Fractional hourly SD relative to each
+            reference inventory's monthly RMS. Omit to skip temporal error.
+        temporal_sources: Hourly reference inventories and signed loadings for
+            each native source. Required with ``temporal_aggregation_stdev``.
+            Shared sources use a unit CO2 loading and a negative O2 loading.
+            Tracer-specific sources use a unit loading into their own tracer.
 
     Returns:
         Linked prepared inputs whose retained states are labelled by
@@ -174,6 +182,31 @@ def prepare_multisource_native_co2_o2_inputs(
             state = states.get(source) if source is not None else None
             if state is None or (state[0].casefold(), state[1]) != (sector, "shared"):
                 raise ValueError("Linked GPP/TER correlation requires the declared shared GPP and TER sources.")
+    channels = {"co2": co2, "o2": o2}
+    if (temporal_aggregation_stdev is None) != (temporal_sources is None):
+        raise ValueError("Supply temporal_aggregation_stdev and temporal_sources together.")
+    temporal_channels = {}
+    if temporal_aggregation_stdev is not None:
+        if not np.isfinite(temporal_aggregation_stdev) or temporal_aggregation_stdev <= 0:
+            raise ValueError("temporal_aggregation_stdev must be finite and positive.")
+        assert temporal_sources is not None
+        if set(temporal_sources) != set(sources):
+            raise ValueError("Temporal sources must match the linked native sources.")
+        for source, innovation in temporal_sources.items():
+            scope = states[source][1]
+            expected = set(channels) if scope == "shared" else {scope}
+            if set(innovation.channels) != expected:
+                raise ValueError(f"Temporal source {source!r} must load on {sorted(expected)!r}.")
+            if scope == "shared":
+                valid = innovation.channels["co2"][1] == 1 and innovation.channels["o2"][1] < 0
+            else:
+                valid = innovation.channels[scope][1] == 1
+            if not valid:
+                raise ValueError(f"Invalid signed temporal loadings for source {source!r}.")
+        for name, channel in channels.items():
+            if channel.temporal_site_data is None:
+                raise ValueError(f"Temporal aggregation requires hourly site data for {name}.")
+            temporal_channels[name] = TemporalChannel(channel.observations, channel.temporal_site_data, channel.units)
     co2_dim, o2_dim = (_observation_dim(channel, name) for channel, name in ((co2, "CO2"), (o2, "O2")))
     if co2_dim == o2_dim:
         raise ValueError("CO2 and O2 observations require distinct dimension names.")
@@ -188,36 +221,12 @@ def prepare_multisource_native_co2_o2_inputs(
         dim=_JOINT_OBSERVATION,
         join="exact",
     )
-    latitude, longitude = sensitivity["lat"], sensitivity["lon"]
-    grid = xr.Dataset(coords={"lat": latitude, "lon": longitude})
-    flux = _source_flux(basis, operator, grid)
-    native_mean = xr.DataArray(
-        np.stack([np.full((latitude.size, longitude.size), prior.sources[source].mean) for source in sources]),
-        dims=(NATIVE_SOURCE_DIM, "lat", "lon"),
-        coords={NATIVE_SOURCE_DIM: sources, "lat": latitude, "lon": longitude},
-        attrs={"units": "1"},
-    )
-    classes = {source: _source_class_labels(resources.class_labels, source, grid) for source in sources}
-    unit_actions = _unit_source_actions(prior, sources, classes, latitude, longitude)
-    sigmas, calibration = _source_sigmas(prior, sources, flux, unit_actions, resources.calibration_targets, grid)
-    covariance = _source_covariance(prior, sources, sigmas, unit_actions)
-
-    state_dim = operator.meta.state_dim
-    strategy: RetainedProjectionStrategy
-    if prior.restriction == "bucket":
-        strategy = PreserveBucketProlongation(
-            operator._native_prolongation(native_mean, native_dims=(NATIVE_SOURCE_DIM, "lat", "lon"))
-        )
-    else:
-        restriction = _flux_weighted_restriction(operator, flux, resources.retained_regions, grid)
-        strategy = SuppliedRestriction(
-            restriction, require_positivity_preserving=True, name="absolute_flux_weighted_regional_mean",
-        )
-    reduction = reduce_native_gaussian(
-        covariance=covariance, strategy=strategy, state_dim=state_dim, native_mean=native_mean,
-        native_sensitivity=sensitivity, observation_dim=_JOINT_OBSERVATION,
+    native = _reduce_multisource_native(
+        basis, operator, prior, resources, sensitivity, observation_dim=_JOINT_OBSERVATION,
         observation_batch_size=observation_batch_size,
     )
+    reduction = native.reduction
+    state_dim = operator.meta.state_dim
 
     # Relabel the retained (native source, region) states by their linked (source, tracer_scope, region).
     retained = reduction.retained_mean.indexes[state_dim]
@@ -245,8 +254,6 @@ def prepare_multisource_native_co2_o2_inputs(
 
     nco2 = co2.observations.size
     rows = {"co2": slice(None, nco2), "o2": slice(nco2, None)}
-    channels = {"co2": co2, "o2": o2}
-
     def channel_rows(array: xr.DataArray, channel: str) -> xr.DataArray:
         """Return one channel's rows of a joint-observation array on its native labels."""
         observations = channels[channel].observations
@@ -258,7 +265,18 @@ def prepare_multisource_native_co2_o2_inputs(
             selected = selected.drop_vars(levels).assign_coords(state_coords).transpose(dim, state_dim)
         return selected
 
-    unresolved = np.asarray(reduction.unresolved_observation_covariance.values, dtype=np.float64)
+    spatial = reduction.unresolved_observation_covariance
+    unresolved = np.asarray(spatial.values, dtype=np.float64)
+    if temporal_aggregation_stdev is not None:
+        assert temporal_sources is not None
+        temporal = project_temporal_covariance(
+            template=spatial, channels=temporal_channels, sources=temporal_sources,
+            spatial={
+                source: _with_sigma(native.unit_actions[source], temporal_aggregation_stdev)
+                for source in sources
+            },
+        )
+        unresolved = unresolved + temporal.values
 
     def block(row: str, column: str) -> xr.DataArray:
         """Label one block of the joint unresolved covariance with its channels' native axes."""
@@ -276,7 +294,10 @@ def prepare_multisource_native_co2_o2_inputs(
             co2.independent_error_sd, o2.independent_error_sd, co2_units=co2.units, o2_units=o2.units,
             name="independent_error_sd",
         )
-    record = _multisource_record(prior, sources, sigmas, calibration, classes, covariance, reduction, state_dim)
+    record = native.provenance
+    if temporal_sources is not None:
+        record["temporal_aggregation_stdev"] = temporal_aggregation_stdev
+        record["temporal_source_loadings"] = {source: dict(value.channels) for source, value in temporal_sources.items()}
     record["source_states"] = {source: list(states[source]) for source in sources}
     record["joint_observation_order"] = "CO2 rows then O2 rows; tracer-specific sources respond in their tracer only"
     metadata = dict(provenance or {})
@@ -366,13 +387,20 @@ def prepare_native_co2_o2(
     fluxes: dict[str, xr.DataArray] = {}
     boundary_operands: dict[str, xr.Dataset] = {}
     boundary_sensitivity: dict[str, xr.DataArray] = {}
+    acquired = {}
+    retain_hourly = native.temporal_aggregation_stdev is not None
     for channel in ("co2", "o2"):
+        channel_data = merged_data[channel] if merged_data is not None else MergedData.from_options(
+            species=channel, domain=domain, start_date=start_date, end_date=end_date,
+            retain_temporal_footprints=retain_hourly, **native.acquisition[channel],
+        )
+        acquired[channel] = channel_data
         renamed = native.flux_sources(channel)
         prepared = _prepare_channel(
             native, channel, domain=domain, start_date=start_date, end_date=end_date,
             boundary=boundaries[channel], layers={flux: layers[source] for flux, source in renamed.items()},
             basis_inputs=basis_inputs, bc_basis=bc_basis,
-            merged_data=None if merged_data is None else merged_data[channel],
+            merged_data=channel_data,
         )
         channels[channel], flux, operands, absolute = prepared
         fluxes.update({str(name): flux.sel(source=name, drop=True) for name in flux.indexes["source"]})
@@ -390,10 +418,16 @@ def prepare_native_co2_o2(
         weighting.append(fluxes[f"{tracer}:{flux_source}"].expand_dims(source=[source]))
     basis = basis_functions_from_flat_basis(flux=xr.concat(weighting, dim="source", join="exact"), basis_flat=layers)
     representation = {channel: boundaries[channel].representation for channel in ("co2", "o2")}
+    temporal_sources = None
+    temporal_provenance = {}
+    if retain_hourly:
+        temporal_sources, temporal_provenance = _linked_temporal_sources(native, acquired)
     return prepare_multisource_native_co2_o2_inputs(
         co2=channels["co2"], o2=channels["o2"], basis=basis, prior=native.native_prior,
         source_states={source: (state.source, state.tracer_scope) for source, state in native.source_states.items()},
         resources=resources,
+        temporal_aggregation_stdev=native.temporal_aggregation_stdev,
+        temporal_sources=temporal_sources,
         boundary_sensitivity=boundary_sensitivity or None,
         boundary_operands=boundary_operands or None,
         bc_centering_weights=(
@@ -403,8 +437,39 @@ def prepare_native_co2_o2(
             "boundary_representation": representation,
             "flux_sources": {channel: native.flux_sources(channel) for channel in ("co2", "o2")},
             "source_state_options": {source: state.to_params() for source, state in native.source_states.items()},
+            **temporal_provenance,
         }},
     )
+
+
+def _linked_temporal_sources(
+    native: Co2O2NativePreparationConfig, acquired: Mapping[str, MergedData],
+) -> tuple[dict[str, TemporalSource], dict[str, Any]]:
+    """Bind hourly inventories and preserve their acquired identities."""
+    flux = {name: _temporal_flux_data(data) for name, data in acquired.items()}
+    identities = {
+        name: {**data.provenance.flux, **data.provenance.temporal_flux} for name, data in acquired.items()
+    }
+    sources = {}
+    provenance = {}
+    for source, state in native.source_states.items():
+        co2_source, o2_source = state.co2_flux_source, state.o2_flux_source
+        if state.tracer_scope == "shared":
+            if co2_source is None or o2_source is None or state.temporal_o2_loading is None:
+                raise ValueError(f"Shared temporal source {source!r} requires both inventories and an O2 loading.")
+            channels = {"co2": (co2_source, 1.0), "o2": (o2_source, state.temporal_o2_loading)}
+        elif state.tracer_scope == "co2" and co2_source is not None:
+            channels = {"co2": (co2_source, 1.0)}
+        elif state.tracer_scope == "o2" and o2_source is not None:
+            channels = {"o2": (o2_source, 1.0)}
+        else:
+            raise ValueError(f"Temporal source {source!r} requires a reference inventory for its tracer.")
+        tracer = next(iter(channels))
+        reference = channels[tracer][0]
+        sources[source] = TemporalSource(flux[tracer][reference].flux, channels)
+        if reference in identities[tracer]:
+            provenance[source] = asdict(identities[tracer][reference])
+    return sources, {"temporal_flux": provenance}
 
 
 def _prepare_channel(
@@ -418,9 +483,9 @@ def _prepare_channel(
     layers: Mapping[str, xr.DataArray],
     basis_inputs: Mapping[str, Any],
     bc_basis: BoundaryBasis,
-    merged_data: MergedData | None,
+    merged_data: MergedData,
 ) -> tuple[LinkedNativeChannel, xr.DataArray, xr.Dataset | None, xr.DataArray | None]:
-    """Acquire and prepare one tracer: its channel inputs, window-mean flux and boundary transport.
+    """Prepare one tracer: its channel inputs, window-mean flux and boundary transport.
 
     The flux is keyed ``"<channel>:<flux source>"`` so both tracers' fluxes
     can be held together before they are renamed to native sources.
@@ -428,10 +493,6 @@ def _prepare_channel(
     acquisition = dict(native.acquisition[channel])
     flux_sources = tuple(acquisition["flux_sources"])
     use_bc = bool(acquisition.get("use_bc", True))
-    if merged_data is None:
-        merged_data = MergedData.from_options(
-            species=channel, domain=domain, start_date=start_date, end_date=end_date, **acquisition,
-        )
     merged_data.validate_for_preparation(
         species=channel, domain=domain, start_date=start_date, end_date=end_date, split_by_sectors=False,
     )
@@ -440,8 +501,10 @@ def _prepare_channel(
     merged_data.validate_scientific_inputs(
         split_by_sectors=False, use_bc=use_bc, flux_sources=flux_sources, require_footprints=False,
     )
-    site_data = merged_data.site_data
+    site_data = _without_hourly_footprints(merged_data.site_data)
+    bc_time_method = None
     if use_bc:
+        bc_time_method = _merged_boundary_timing(site_data, acquisition.get("bc_time_method"))
         site_data = select_boundary_representation(site_data, boundary.representation)
     filtered, site_options = filter_observations(
         site_data, merged_data.site_options, filters=native.filters.get(channel),
@@ -493,14 +556,19 @@ def _prepare_channel(
         operands = xr.Dataset(
             {name: inputs[name].assign_attrs(units="ppm") if name != "H_bc_mass" else inputs[name]
              for name in _CENTERED_OPERANDS},
-            attrs={"boundary_representation": "centered-v1"},
+            attrs={"boundary_representation": "centered-v1", "bc_time_method": bc_time_method},
         )
     elif use_bc and "H_bc" in inputs:
-        absolute = inputs["H_bc"].transpose("nmeasure", ...).rename({"nmeasure": dim}).assign_attrs(units="ppm")
-    flux = sectoral.mean("time") if "time" in sectoral.dims else sectoral
+        absolute = inputs["H_bc"].transpose("nmeasure", ...).rename({"nmeasure": dim}).assign_attrs(
+            units="ppm", bc_time_method=bc_time_method,
+        )
+    flux = _window_mean_flux(sectoral, (start_date, end_date))
     flux = flux.assign_coords(source=[f"{channel}:{name}" for name in flux.indexes["source"]])
     return (
-        LinkedNativeChannel(observations, response, units="ppm", independent_error_sd=error),
+        LinkedNativeChannel(
+            observations, response, units="ppm", independent_error_sd=error,
+            temporal_site_data=merged_data.site_data if native.temporal_aggregation_stdev is not None else None,
+        ),
         flux, operands, absolute,
     )
 

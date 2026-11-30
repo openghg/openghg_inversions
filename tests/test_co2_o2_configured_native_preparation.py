@@ -9,6 +9,8 @@ sources.
 
 from __future__ import annotations
 
+import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -19,6 +21,8 @@ import pytest
 import xarray as xr
 
 from openghg_inversions.basis.basis_functions import basis_functions_from_flat_basis
+from openghg_inversions.cli import main
+from openghg_inversions.native_covariance import SeparableExponentialCovariance
 from openghg_inversions.inversion_data import MergedData, SiteOptions
 from openghg_inversions.inversion_data.surface import prepare_surface_site
 from openghg_inversions.rhime.co2 import co2_o2_handoffs as handoffs
@@ -29,6 +33,7 @@ from openghg_inversions.rhime.co2.co2_o2_native_preparation import (
     prepare_multisource_native_co2_o2_inputs,
 )
 from openghg_inversions.rhime.co2.co2_o2_runner import build_rhime_co2_o2
+from openghg_inversions.rhime.co2.temporal_aggregation import temporal_aggregation_covariance
 
 WINDOW = {"start_date": "2020-01-16", "end_date": "2020-01-17", "domain": "TOY"}
 LAT = [49.0, 50.0, 51.0]
@@ -379,3 +384,118 @@ def test_configured_marginals_build_the_linked_model(tmp_path: Path, partition_p
             draws = pm.sample_prior_predictive(draws=20, random_seed=1051, var_names=["flux_scaling"])
     assert np.isfinite(draws.prior["flux_scaling"].values).all()
     assert built.output_contract.metadata["prior_marginals"]["weibull"] == 6  # three regions each
+
+
+def test_cli_temporal_preparation_matches_dense_joint_reference(tmp_path, partition_path, merged, monkeypatch):
+    """Check fresh acquisition wiring and the saved sum against explicit hourly contrasts."""
+    hours = pd.date_range("2020-01-01", "2020-02-01", freq="h", inclusive="left")
+    stdev = 0.2
+    request = _request(partition_path, temporal_aggregation_stdev=stdev)
+    preparation = request["data"]["preparation"]
+    for source, ratio in RATIO.items():
+        preparation["source_states"][source]["temporal_o2_loading"] = ratio
+    transport = {}
+    hourly_fields = {}
+    calls = []
+    for name, data in merged.items():
+        options = request["data"]["acquisition"][name]
+        options["surface_transport"] = dict.fromkeys(data.flux_data, "time_resolved")
+        options["time_resolved"] = True
+        if name == "o2":
+            options["fp_species"] = "co2"
+        site = data.site_data["TOY"]
+        # Both tracers use site TOY at midnight, with unequal and staggered rows thereafter.
+        times = TIMES["co2"] if name == "co2" else pd.DatetimeIndex(
+            [pd.Timestamp("2020-01-16") + pd.Timedelta(hours=h) for h in (0, 1, 4, 7, 10, 13)]
+        )
+        site = site.assign_coords(time=times)
+        values = np.random.default_rng(8 if name == "co2" else 9).uniform(0.5, 2, (len(times), len(LAT), len(LON)))
+        site["fp_temporal_aggregation"] = (
+            ("temporal_footprint", "time", "lat", "lon", "temporal_lag"), values[None, ..., None],
+        )
+        site = site.assign_coords(
+            temporal_source=list(data.flux_data),
+            temporal_source_footprint=("temporal_source", [0] * len(data.flux_data)),
+            temporal_lag_count=("temporal_footprint", [1]), temporal_lag=[0],
+        )
+        flux_data = {key: value.assign_coords(time=times) for key, value in data.flux_data.items()}
+        temporal_flux = {key: value.isel(time=0, drop=True).expand_dims(time=hours) for key, value in flux_data.items()}
+        transport[name] = replace(data, site_data={"TOY": site}, flux_data=flux_data, temporal_flux_data=temporal_flux)
+        response = np.zeros((len(hours), len(times), len(LAT), len(LON)))
+        response[hours.get_indexer(times), np.arange(len(times))] = values
+        hourly_fields[name] = response.reshape(len(hours), len(times), -1)
+
+    def acquire(*, species, retain_temporal_footprints, **options):
+        """Return retained hourly inputs at the real configuration/acquisition boundary."""
+        calls.append((species, retain_temporal_footprints, options.get("fp_species")))
+        return transport[species]
+
+    monkeypatch.setattr(MergedData, "from_options", staticmethod(acquire))
+    params = tmp_path / "linked.json"
+    params.write_text(json.dumps(request))
+    main(["prepare", "--model", "co2_o2", "--params-file", str(params), "--output-dir", str(tmp_path / "hourly")])
+    assert calls == [("co2", True, None), ("o2", True, "co2")]
+    got = handoffs.load_preparation(tmp_path / "hourly" / "prepare-manifest.json").prepared
+    assert got.provenance["native_preparation"]["temporal_aggregation_stdev"] == stdev
+    baseline = _prepare(tmp_path, _request(partition_path), transport, "spatial").prepared
+    temporal = got.aggregation_error.covariance.values - baseline.aggregation_error.covariance.values
+
+    lat, lon = np.meshgrid(LAT, LON, indexing="ij")
+    lat, lon = lat.ravel(), lon.ravel()
+    kernel = stdev**2 * np.exp(-abs(lat[:, None] - lat) / 1.5 - abs(lon[:, None] - lon) / 2)
+    co2_count = hourly_fields["co2"].shape[1]
+    expected = np.zeros_like(temporal)
+    for source, (_, scope, co2_name, o2_name) in STATES.items():
+        channel = "o2" if scope == "o2" else "co2"
+        inventory = transport[channel].temporal_flux_data[co2_name or o2_name].flux
+        scale = abs(inventory.isel(time=0).transpose("lat", "lon").values.ravel()) * 1e6
+        responses = np.concatenate(
+            (hourly_fields["co2"] * (scope != "o2"), hourly_fields["o2"] * RATIO.get(source, scope == "o2")), axis=1,
+        )
+        centered = (responses - responses.mean(axis=0)) * scale
+        contribution = np.einsum("hrc,cd,hsd->rs", centered, kernel, centered, optimize=True)
+        if scope != "shared":
+            np.testing.assert_array_equal(contribution[:co2_count, co2_count:], 0.0)
+        expected += contribution
+    np.testing.assert_allclose(temporal, expected, atol=1e-12)
+    assert temporal[0, co2_count] < 0  # shared releases and signed O₂ loadings
+    assert temporal[1, co2_count + 1] > 0  # disjoint emission hours are coupled by monthly centering
+
+    row = baseline.observations.isel(observation=slice(co2_count)).indexes["observation"].droplevel("species")
+    template = xr.DataArray(
+        np.zeros((co2_count, co2_count)), dims=("obs", "col"),
+        coords={
+            **xr.Coordinates.from_pandas_multiindex(row, "obs"),
+            **xr.Coordinates.from_pandas_multiindex(row.set_names(["site_col", "time_col"]), "col"),
+        },
+    )
+    co2_flux = transport["co2"].temporal_flux_data
+    kernel_action = SeparableExponentialCovariance(
+        transport["co2"].site_data["TOY"].lat, transport["co2"].site_data["TOY"].lon, sigma=stdev,
+        latitude_correlation_length=1.5, longitude_correlation_length=2,
+    )
+    co2_only = temporal_aggregation_covariance(
+        template=template, site_data=transport["co2"].site_data, flux_data=co2_flux,
+        spatial=dict.fromkeys(co2_flux, kernel_action), observation_units="ppm",
+    )
+    np.testing.assert_allclose(temporal[:co2_count, :co2_count], co2_only, atol=1e-12)
+
+
+def test_linked_prior_weighting_excludes_prewindow_transport(tmp_path, partition_path, merged):
+    """Extra transport history leaves the window-weighted retained prior unchanged."""
+    request = _request(partition_path, restriction="absolute_flux_weighted_mean")
+    original = _prepare(tmp_path, request, merged, "original").prepared
+    earlier = pd.Timestamp(WINDOW["start_date"]) - pd.Timedelta(hours=3)
+    extended = {}
+    for name, data in merged.items():
+        flux = {}
+        for source, inventory in data.flux_data.items():
+            first = inventory.isel(time=[0]).assign_coords(time=[pd.Timestamp(WINDOW["start_date"])])
+            history = first.assign_coords(time=[earlier])
+            history["flux"] = (-1e3 * history.flux * history.lon).assign_attrs(inventory.flux.attrs)
+            flux[source] = xr.concat(
+                [history, first, inventory.sel(time=inventory.time > first.time.values[0])], "time",
+            )
+        extended[name] = replace(data, flux_data=flux)
+    prepared = _prepare(tmp_path, request, extended, "history").prepared
+    xr.testing.assert_allclose(prepared.retained_prior.arithmetic_covariance, original.retained_prior.arithmetic_covariance)

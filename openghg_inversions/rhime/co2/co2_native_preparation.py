@@ -28,7 +28,7 @@ from openghg_inversions.basis.covariance_products import (
     covariance_natural_prolongation,
 )
 from openghg_inversions.basis.operators import MultiSourceBucketBasisOperator
-from openghg_inversions.coherent_reduction import reduce_native_gaussian
+from openghg_inversions.coherent_reduction import CoherentGaussianReduction, reduce_native_gaussian
 from openghg_inversions.correlated_source_covariance import CorrelatedSourceCovariance
 from openghg_inversions.inversion_data import MergedData, PreparedInputs
 from openghg_inversions.native_b_calibration import calibrate_native_b_amplitudes
@@ -39,10 +39,12 @@ from openghg_inversions.native_covariance import (
     SeparableExponentialCovariance,
 )
 from openghg_inversions.native_flux import resolve_runtime_flux
+from openghg_inversions.source_covariance import SourceSpatialCovariance
 from openghg_inversions.utils import areagrid
 
 from .co2_affine_output import import_explicit_affine_flux_map, produce_bucket_affine_flux_map
 from .co2_preparation import Co2PreparedInputs, prepare_co2_inputs
+from .temporal_aggregation import temporal_aggregation_covariance
 
 if TYPE_CHECKING:
     from .configuration import (
@@ -122,6 +124,10 @@ def prepare_multisource_native_co2_inputs(
     bc_centering_weights: xr.DataArray | None = None,
     provenance: Mapping[str, Any] | None = None,
     observation_batch_size: int = 64,
+    flux_window: tuple[str, str] | None = None,
+    temporal_aggregation_stdev: float | None = None,
+    temporal_site_data: Mapping[str, xr.Dataset] | None = None,
+    temporal_flux_data: Mapping[str, xr.Dataset] | None = None,
 ) -> tuple[Co2PreparedInputs, AffineFluxMapArtifact]:
     """Reduce per-source native priors jointly into the CO2 artifact.
 
@@ -131,6 +137,12 @@ def prepare_multisource_native_co2_inputs(
     stacked ``(native_source, lat, lon)`` state gives the retained (source,
     region) prior ``C_alpha`` with its GPP/TER cross blocks, ``H_alpha`` and
     the unresolved covariance ``A`` that includes every cross-source term.
+
+    With ``temporal_aggregation_stdev``, the fixed mass-conserving hourly term
+    of :func:`~openghg_inversions.rhime.co2.temporal_aggregation.temporal_aggregation_covariance`
+    is added to ``A``. Each source's hourly innovations use that source's own
+    unit kernel, separable or class-mixed geodesic, scaled to the configured
+    fractional SD; the geodesic blocks are shared with the prior, not rebuilt.
 
     Args:
         canonical: Canonical inputs whose basis is a
@@ -147,6 +159,14 @@ def prepare_multisource_native_co2_inputs(
         bc_centering_weights: Optional additive-boundary centering weights.
         provenance: Extra JSON-safe provenance recorded with the artifact.
         observation_batch_size: Covariance right-hand sides per block.
+        flux_window: Optional start and end of the inversion window used to
+            weight the native prior. Defaults to all supplied flux intervals.
+        temporal_aggregation_stdev: Fractional hourly error SD relative to
+            monthly RMS flux, or ``None`` to omit the temporal term.
+        temporal_site_data: Site datasets with retained hourly footprints,
+            required with ``temporal_aggregation_stdev``.
+        temporal_flux_data: Hourly reference flux datasets keyed by source,
+            required with ``temporal_aggregation_stdev``.
 
     Returns:
         The CO2 prepared inputs and their unsaved affine companion: the
@@ -155,8 +175,11 @@ def prepare_multisource_native_co2_inputs(
 
     Raises:
         ValueError: If sources, grids, class labels, regions or targets do
-            not match, or a reduction contract fails.
+            not match, a reduction contract fails, or the temporal term lacks
+            its hourly inputs.
     """
+    if temporal_aggregation_stdev is not None and (temporal_site_data is None or temporal_flux_data is None):
+        raise ValueError("Temporal aggregation error needs hourly site and flux data.")
     resources = resources or MultiSourceNativeResources()
     basis = canonical.basis_functions
     operator = basis.operator
@@ -168,10 +191,86 @@ def prepare_multisource_native_co2_inputs(
     sensitivity = native_sensitivity.transpose("observation", NATIVE_SOURCE_DIM, "lat", "lon")
     if list(map(str, sensitivity.indexes[NATIVE_SOURCE_DIM])) != list(sources):
         raise ValueError(f"Native sensitivity sources must follow the basis order {list(sources)!r}.")
+    native = _reduce_multisource_native(
+        basis, operator, prior, resources, sensitivity, observation_dim="observation",
+        observation_batch_size=observation_batch_size, window=flux_window,
+    )
+    reduction, restriction = native.reduction, native.restriction
+    state_dim = operator.meta.state_dim
+    if restriction is not None:
+        canonical = _retained_canonical(canonical, reduction.retained_mean.indexes[state_dim], state_dim)
+
+    temporal = None
+    if temporal_aggregation_stdev is not None:
+        assert temporal_site_data is not None and temporal_flux_data is not None
+        temporal = temporal_aggregation_covariance(
+            template=reduction.unresolved_observation_covariance,
+            site_data=temporal_site_data,
+            flux_data=temporal_flux_data,
+            spatial={
+                source: _with_sigma(native.unit_actions[source], temporal_aggregation_stdev)
+                for source in sources
+            },
+            observation_units=canonical.inv_inputs.mf.attrs["units"],
+        )
+
+    record = native.provenance
+    metadata = {**dict(provenance or {})}
+    native_record = {**dict(metadata.get("native_preparation", {})), **record}
+    metadata["native_preparation"] = native_record
+    prepared = prepare_co2_inputs(
+        canonical, reduction, aggregation_error_rank=aggregation_error_rank,
+        bc_centering_weights=bc_centering_weights, provenance=metadata,
+        temporal_aggregation_covariance=temporal,
+        prior_marginal=_retained_marginal(prior, reduction.retained_mean),
+        latent_correlation_floor=prior.latent_correlation_floor,
+    )
+    source_provenance = {"native_prior": record}
+    if restriction is None:
+        affine = produce_bucket_affine_flux_map(
+            prepared, native.native_mean, prepared_inputs_id="unsaved", source_provenance=source_provenance,
+        )
+    else:
+        lift = covariance_natural_prolongation(
+            covariance=native.covariance, restriction=restriction, state_dim=state_dim,
+            rhs_block_size=observation_batch_size,
+        )
+        affine = import_explicit_affine_flux_map(
+            prepared, native.native_mean, basis.flux, lift, prepared_inputs_id="unsaved",
+            source_provenance=source_provenance,
+        )
+    return prepared, affine
+
+
+@dataclass(frozen=True)
+class _MultisourceReduction:
+    """Reduced moments and the native operands used by temporal and affine preparation."""
+
+    reduction: CoherentGaussianReduction
+    covariance: InvertibleNativeCovarianceAction
+    native_mean: xr.DataArray
+    restriction: xr.DataArray | None
+    unit_actions: Mapping[str, SourceSpatialCovariance]
+    provenance: dict[str, Any]
+
+
+def _reduce_multisource_native(
+    basis: FluxWeightedBasis,
+    operator: MultiSourceBucketBasisOperator,
+    prior: Co2MultiSourceNativePrior,
+    resources: MultiSourceNativeResources,
+    sensitivity: xr.DataArray,
+    *,
+    observation_dim: str,
+    observation_batch_size: int,
+    window: tuple[str, str] | None = None,
+) -> _MultisourceReduction:
+    """Resolve per-source means, kernels and restrictions and reduce aligned rows."""
+    sources = operator.source_labels
     latitude, longitude = sensitivity["lat"], sensitivity["lon"]
     grid = xr.Dataset(coords={"lat": latitude, "lon": longitude})
 
-    flux = _source_flux(basis, operator, grid)
+    flux = _source_flux(basis, operator, grid, window=window)
     native_mean = xr.DataArray(
         np.stack([np.full((latitude.size, longitude.size), prior.sources[source].mean) for source in sources]),
         dims=(NATIVE_SOURCE_DIM, "lat", "lon"),
@@ -197,37 +296,11 @@ def prepare_multisource_native_co2_inputs(
         )
     reduction = reduce_native_gaussian(
         covariance=covariance, strategy=strategy, state_dim=state_dim, native_mean=native_mean,
-        native_sensitivity=sensitivity, observation_dim="observation",
+        native_sensitivity=sensitivity, observation_dim=observation_dim,
         observation_batch_size=observation_batch_size,
     )
-    if restriction is not None:
-        canonical = _retained_canonical(canonical, reduction.retained_mean.indexes[state_dim], state_dim)
-
-    record = _multisource_record(prior, sources, sigmas, calibration, classes, covariance, reduction, state_dim)
-    metadata = {**dict(provenance or {})}
-    native_record = {**dict(metadata.get("native_preparation", {})), **record}
-    metadata["native_preparation"] = native_record
-    prepared = prepare_co2_inputs(
-        canonical, reduction, aggregation_error_rank=aggregation_error_rank,
-        bc_centering_weights=bc_centering_weights, provenance=metadata,
-        prior_marginal=_retained_marginal(prior, reduction.retained_mean),
-        latent_correlation_floor=prior.latent_correlation_floor,
-    )
-    source_provenance = {"native_prior": record}
-    if restriction is None:
-        affine = produce_bucket_affine_flux_map(
-            prepared, native_mean, prepared_inputs_id="unsaved", source_provenance=source_provenance,
-        )
-    else:
-        lift = covariance_natural_prolongation(
-            covariance=covariance, restriction=restriction, state_dim=state_dim,
-            rhs_block_size=observation_batch_size,
-        )
-        affine = import_explicit_affine_flux_map(
-            prepared, native_mean, basis.flux, lift, prepared_inputs_id="unsaved",
-            source_provenance=source_provenance,
-        )
-    return prepared, affine
+    provenance = _multisource_record(prior, sources, sigmas, calibration, classes, covariance, reduction, state_dim)
+    return _MultisourceReduction(reduction, covariance, native_mean, restriction, unit_actions, provenance)
 
 
 def _multisource_basis(
@@ -318,15 +391,32 @@ def _native_source_sensitivity(
     )
 
 
+def _window_mean_flux(flux: xr.DataArray, window: tuple[str, str] | None) -> xr.DataArray:
+    """Average inventory intervals covering the requested window, including its governing first value."""
+    if "time" not in flux.dims:
+        return flux
+    if window is not None:
+        start, end = (pd.Timestamp(date) for date in window)
+        start, end = (date.tz_convert(None) if date.tzinfo else date for date in (start, end))
+        times = flux.indexes["time"]
+        governing = times[times <= start]
+        first = governing.max() if len(governing) else times.min()
+        selected = np.flatnonzero((times >= first) & (times < end))
+        if not selected.size:
+            raise ValueError(f"No prior flux interval overlaps the inversion window {window[0]} to {window[1]}.")
+        flux = flux.isel(time=selected)
+    return flux.mean("time", keep_attrs=True)
+
+
 def _source_flux(
     basis: FluxWeightedBasis, operator: MultiSourceBucketBasisOperator, grid: xr.Dataset,
+    *, window: tuple[str, str] | None,
 ) -> xr.DataArray:
     """Return the window-mean signed prior flux on ``(native_source, lat, lon)``."""
     flux = basis.flux
     if operator.source_dim not in flux.dims:
         raise ValueError("Per-source native priors require source-resolved basis flux.")
-    if "time" in flux.dims:
-        flux = flux.mean("time", keep_attrs=True)
+    flux = _window_mean_flux(flux, window)
     flux = flux.rename({operator.source_dim: NATIVE_SOURCE_DIM}).sel({NATIVE_SOURCE_DIM: list(operator.source_labels)})
     return force_align(flux, grid, dims=("lat", "lon")).transpose(NATIVE_SOURCE_DIM, "lat", "lon").fillna(0.0)
 
@@ -346,7 +436,7 @@ def _source_sigmas(
     prior: Co2MultiSourceNativePrior,
     sources: Sequence[str],
     flux: xr.DataArray,
-    unit_actions: Mapping[str, InvertibleNativeCovarianceAction],
+    unit_actions: Mapping[str, SourceSpatialCovariance],
     targets: xr.Dataset | None,
     grid: xr.Dataset,
 ) -> tuple[dict[str, float], dict[str, Any] | None]:
@@ -405,7 +495,7 @@ def _unit_source_actions(
     classes: Mapping[str, xr.DataArray | None],
     latitude: xr.DataArray,
     longitude: xr.DataArray,
-) -> dict[str, InvertibleNativeCovarianceAction]:
+) -> dict[str, SourceSpatialCovariance]:
     """Build each source's unit-amplitude (``sigma = 1``) native kernel.
 
     A correlated GPP/TER pair needs one shared kernel, including one class
@@ -419,7 +509,7 @@ def _unit_source_actions(
                 f"gpp_ter_correlation requires one shared kernel, but sources {gpp!r} and {ter!r} have "
                 "different class labels in class_labels_path; give them the same classes or set rho = 0."
             )
-    blocks: dict[str, InvertibleNativeCovarianceAction] = {}
+    blocks: dict[str, SourceSpatialCovariance] = {}
     for source in sources:
         configured = prior.sources[source]
         length = configured.correlation_length
@@ -453,19 +543,18 @@ def _unit_source_actions(
     return blocks
 
 
-def _with_sigma(action: InvertibleNativeCovarianceAction, sigma: float) -> InvertibleNativeCovarianceAction:
+def _with_sigma(action: SourceSpatialCovariance, sigma: float) -> SourceSpatialCovariance:
     """Return a unit-amplitude kernel scaled to marginal standard deviation ``sigma``."""
     if isinstance(action, ClassMixedExponentialCovariance):
         return action.with_sigma(sigma)
-    separable = cast(SeparableExponentialCovariance, action)
     return SeparableExponentialCovariance(
-        separable.latitude, separable.longitude, sigma=sigma, class_labels=separable.class_labels,
-        correlation_length=separable.correlation_length,
+        action.latitude, action.longitude, sigma=sigma, class_labels=action.class_labels,
+        correlation_length=action.correlation_length,
         latitude_correlation_length=(
-            separable.latitude_correlation_length if separable.latitude_correlation_length_explicit else None
+            action.latitude_correlation_length if action.latitude_correlation_length_explicit else None
         ),
         longitude_correlation_length=(
-            separable.longitude_correlation_length if separable.longitude_correlation_length_explicit else None
+            action.longitude_correlation_length if action.longitude_correlation_length_explicit else None
         ),
     )
 
@@ -474,7 +563,7 @@ def _source_covariance(
     prior: Co2MultiSourceNativePrior,
     sources: Sequence[str],
     sigmas: Mapping[str, float],
-    unit_actions: Mapping[str, InvertibleNativeCovarianceAction],
+    unit_actions: Mapping[str, SourceSpatialCovariance],
 ) -> CorrelatedSourceCovariance:
     """Scale each source's unit kernel to its amplitude and join GPP and TER."""
     blocks = {source: _with_sigma(unit_actions[source], sigmas[source]) for source in sources}

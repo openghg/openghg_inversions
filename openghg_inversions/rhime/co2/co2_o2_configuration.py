@@ -152,11 +152,11 @@ _LINKED_DATA_OPTION_NAMES = frozenset({
 })
 _LINKED_PREPARATION_OPTION_NAMES = frozenset({
     "basis", "bc_basis", "native_prior", "source_states", "bc_centering_weights_path", "boundary_representation",
-    "aggregation_error_rank", *LINKED_CHANNELS,
+    "aggregation_error_rank", "temporal_aggregation_stdev", *LINKED_CHANNELS,
 })
 _LINKED_CHANNEL_PREPARATION_OPTION_NAMES = frozenset({"use_bc", "filters", "averaging_error"})
 _SOURCE_STATE_OPTION_NAMES = frozenset({
-    "source", "tracer_scope", "co2_flux_source", "o2_flux_source", "flux_tracer",
+    "source", "tracer_scope", "co2_flux_source", "o2_flux_source", "flux_tracer", "temporal_o2_loading",
 })
 _TRACER_SCOPES = ("shared", *LINKED_CHANNELS)
 
@@ -177,6 +177,8 @@ class Co2O2SourceState:
         flux_tracer: Tracer whose prior flux weights a shared source in the
             absolute-flux-weighted restriction and in amplitude calibration.
             Defaults to ``"co2"`` for a shared source; ``None`` otherwise.
+        temporal_o2_loading: Signed mol O2 per mol CO2 for the hourly
+            innovation of a shared source. Required when temporal error is enabled.
     """
 
     source: str
@@ -184,6 +186,7 @@ class Co2O2SourceState:
     co2_flux_source: str | None = None
     o2_flux_source: str | None = None
     flux_tracer: str | None = None
+    temporal_o2_loading: float | None = None
 
     @classmethod
     def from_params(cls, value: object, path: str) -> Co2O2SourceState:
@@ -198,6 +201,11 @@ class Co2O2SourceState:
         for name in ("co2_flux_source", "o2_flux_source", "flux_tracer"):
             if name in options:
                 result[name] = _string(options.pop(name), f"{path}.{name}")
+        if "temporal_o2_loading" in options:
+            loading = _number(options.pop("temporal_o2_loading"), f"{path}.temporal_o2_loading")
+            if result["tracer_scope"] != "shared" or loading >= 0:
+                raise ValueError(f"{path}.temporal_o2_loading must be negative and applies only to shared sources.")
+            result["temporal_o2_loading"] = loading
         _reject_unknown(options, path)
         state = cls(**result)
         for channel in LINKED_CHANNELS:
@@ -248,6 +256,8 @@ class Co2O2NativePreparationConfig:
         native_prior: Per-source native priors keyed by native source.
         source_states: How each native source maps to flux sources, tracers
             and retained labels.
+        temporal_aggregation_stdev: Fractional hourly error SD relative to the
+            reference inventory's monthly RMS, or ``None`` to omit the term.
         bc_centering_weights_path: Optional netCDF holding one
             ``bc_centering_weights`` array for weighted additive boundaries.
     """
@@ -260,6 +270,7 @@ class Co2O2NativePreparationConfig:
     filters: Mapping[str, Any] = field(default_factory=dict)
     averaging_error: Mapping[str, bool] = field(default_factory=dict)
     bc_centering_weights_path: Path | None = None
+    temporal_aggregation_stdev: float | None = None
 
     @classmethod
     def from_params(
@@ -358,6 +369,15 @@ class Co2O2NativePreparationConfig:
             "basis": basis, "bc_basis": bc_basis, "native_prior": prior, "source_states": _frozen(states),
             "filters": _frozen(filters), "averaging_error": _frozen(averaging),
         }
+        if "temporal_aggregation_stdev" in preparation:
+            result["temporal_aggregation_stdev"] = _number(
+                preparation.pop("temporal_aggregation_stdev"), f"{path}.temporal_aggregation_stdev", positive=True,
+            )
+            for source, state in states.items():
+                if state.tracer_scope == "shared" and state.temporal_o2_loading is None:
+                    raise ValueError(f"{path}.source_states.{source}.temporal_o2_loading is required for temporal error.")
+        elif any(state.temporal_o2_loading is not None for state in states.values()):
+            raise ValueError(f"temporal_o2_loading requires {path}.temporal_aggregation_stdev.")
         if "bc_centering_weights_path" in preparation:
             result["bc_centering_weights_path"] = _path(
                 preparation.pop("bc_centering_weights_path"), f"{path}.bc_centering_weights_path",

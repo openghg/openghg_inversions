@@ -10,23 +10,17 @@ continue to use their existing owners.
 Dependency and precision
 ------------------------
 
-Ordinary boundary sensitivities, observation alignment and flux convolution reuse
-OpenGHG helpers. Accurate centered boundary normalization and anomaly/mass
-arithmetic are owned by OGI. The normal
-installation temporarily pins OpenGHG devel commit
-``b9a9d1f21f22d2f8dcca714283eb936c22338c57``. This pilot calls its xarray
-integrated and time-resolved convolution operations. Both pip and uv installs receive that revision; VG
-callers need no separate dependency override. Replace this pin with a suitable
-released minimum before publishing OGI to PyPI. The local curtain kernel does
-not depend on an unmerged upstream change:
+OpenGHG supplies ordinary release-time boundary sensitivities, observation alignment and
+flux convolution. OGI owns centered boundary normalization and anomaly/mass
+arithmetic. OGI requires OpenGHG 0.20.0 or newer. The lockfile uses the
+0.20.0 release, which provides the bounded Numba operator:
 
 .. code-block:: bash
 
    uv sync --locked
 
-The required surface tests exercise the installed provider. Missing required
-operations fail explicitly. Private provider imports may migrate to public
-operations later; that transition does not block this workflow.
+Surface tests exercise the installed provider. Missing required operations
+fail explicitly.
 
 Centered boundary provenance records
 ``boundary_operator_owner="openghg_inversions"``.
@@ -98,7 +92,7 @@ reference arguments to obtain absolute ``bc_n/e/s/w`` contributions. Supply
 ``boundary_representation="centered"`` plus the reference to retain accurate
 anomaly/mass operands instead. A reference alone never selects centered preparation.
 Centered preparation requires a justified mass tolerance. The ordinary
-producer uses OpenGHG’s existing baseline arithmetic without joint mass normalization.
+producer uses raw curtain weights without joint mass normalization.
 
 Configured CO₂ acquires centered operands when boundaries are enabled. During
 scientific preparation it can reuse those operands directly, or reconstruct
@@ -109,7 +103,10 @@ the centered acquisition.
 
 Each source and boundary contribution is calculated at native footprint release
 times, then averaged to the chosen observation cadence. Each source is convolved
-independently. ``time_resolved`` includes both its
+independently. Float32 native inputs with hourly lags starting at zero, a
+shared grid and the same hourly timestamp phase use OpenGHG's blockwise
+Numba convolution. Other supported time-resolved inputs use the legacy
+convolution to preserve their alignment and precision. ``time_resolved`` includes both its
 resolved history and its monthly residual; adding an integrated response for
 that same physical contribution would double count it. Modes describe distinct
 physical contributions, not inference state groups. ``fp_x_flux_sectoral`` retains
@@ -176,8 +173,10 @@ support across retained sites and sources. A 24-hour history is the usual case;
 120-hour histories also use their actual lag coordinates. No fixed history cap
 or preceding-month assumption is imposed. Legacy ``fp_HiTRes`` excludes its final
 residual entry when deriving resolved history. Unused releases and dropped sites
-do not enlarge the request. A history that crosses a month boundary requires its
-actual preceding hours, rather than the full preceding month.
+do not enlarge the ordinary request. A history that crosses a month boundary
+requires its actual preceding hours. Opt-in :ref:`co2-temporal-aggregation`
+also requires complete months for the hourly lags used by that term. Those
+extra flux hours serve temporal covariance only.
 
 All sources are queried over the common required span so mixed integrated and
 resolved modes can retain compatible native axes. Retrieval includes the
@@ -185,13 +184,43 @@ preceding declared intervals, including calendar labels offset from month or yea
 starts. The getter resolves one common effective span for all sources; when
 period metadata are absent, a returned cadence can trigger one bounded common
 earlier request without applying source padding again.
-The full retrieved native flux support is retained. Explicit surface native
+The ordinary native flux support is retained for forward modelling, basis
+fitting and reporting. With ``retain_temporal_footprints=True``, the site
+dataset also carries ``fp_temporal_aggregation`` in ``s m2 / mol`` with
+dimensions ``(temporal_footprint, time, lat, lon, temporal_lag)``.
+Sources using the same hourly footprints share a slice at the position
+specified by ``temporal_source_footprint``. The ``temporal_lag_count``
+coordinate records each footprint's valid length on the lag axis, in hours
+from zero. Preparation requires finite footprint values within those lags.
+Additional full-month flux retrievals have their own selected identities in
+``merged.provenance.temporal_flux``. Saved CO₂ preparation records the flux
+identities used by the temporal term under
+``provenance["native_preparation"]["temporal_flux"]``. Explicit surface native
 prior-flux reporting sorts source labels and converts to the first sorted
 source's flux units. Default acquisition retains source insertion order.
 Older-inventory relabelling and climatological year reuse are disabled.
 
 When a boundary period is declared, both acquisition routes include the interval
 governing a mid-period start and preserve its native timestamp.
+
+Surface boundary timing defaults to ``bc_time_method="release_time"``. Set
+``bc_time_method="mean_age"`` in ``[data.acquisition]`` for configured CO₂,
+or pass it to ``MergedData.from_options``, ``acquire_surface_data`` or
+``prepare_surface_site``. With mean-age timing, each native curtain cell
+uses the boundary interval containing its release time minus its stored
+fractional ``mean_age_particles_<d>``. This works with ordinary and
+centered surface boundaries. Ages must carry duration units and the
+curtains must cover all positive-weight lagged times. Fresh acquisition
+extends boundary retrieval to cover the earliest such time. The
+``ModelScenario`` route supports release-time timing only.
+
+Surface products record ``bc_time_method`` and boundary projection copies it
+onto ``H_bc``, ``H_bc_anomaly`` and ``H_bc_mass``. Linked CO₂/O₂ preparation
+requires all channels' boundary inputs to declare the same timing, or none to
+declare it; supplied provenance must agree and cannot label undeclared inputs.
+Ordinary mean-age operands convert scaled particle weights, such as percent,
+to fractions, and accept sparse weights. Configured CO₂ preparation requires
+merged site data to record ``bc_time_method``; prepare older merged data again.
 
 For legacy footprints that lack height units, surface preparation assumes
 metres when the indexed height levels match a metre-labelled curtain grid
