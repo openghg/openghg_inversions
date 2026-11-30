@@ -112,6 +112,16 @@ def test_prepare_basis_binds_labelled_partition_layers_in_flux_source_order():
         basis_functions_from_flat_basis(flux=flux, basis_flat=partition.sel(source=["a", "extra"]))
 
 
+def test_source_indexed_partition_requires_source_resolved_flux():
+    """A shared prior's total flux cannot bind separate source layers."""
+    _, sources = _inputs()
+    total = resolve_runtime_flux(sources, split_by_sectors=False)
+    layer = xr.ones_like(total.isel(time=0, drop=True), dtype=int).compute()
+    partition = xr.concat([layer, layer], dim=xr.IndexVariable("source", ["a", "b"]))
+    with pytest.raises(ValueError, match="needs source-resolved flux"):
+        basis_functions_from_flat_basis(flux=total, basis_flat=partition)
+
+
 @pytest.mark.parametrize("empty_inner", [False, True])
 def test_dataset_fixed_outer_matches_label_composition(empty_inner):
     sites, sources = _inputs()
