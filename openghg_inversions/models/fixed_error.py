@@ -10,12 +10,11 @@ independent variance
 
 The tiny scale guard preserves the historical no-model-error behaviour for
 zero reported errors. No inferred ``sigma`` or prepared minimum-error floor is
-part of this model.
+part of this model. Because the whole covariance is fixed, it is factored once
+when the model is built rather than at every log-density evaluation.
 """
 
 from __future__ import annotations
-
-from typing import Any, cast
 
 import numpy as np
 import pymc as pm
@@ -26,7 +25,7 @@ from pytensor.tensor.variable import TensorVariable
 
 from openghg_inversions.models._gaussian_observation import (
     add_aggregation_error_data,
-    add_gaussian_observation_likelihood,
+    add_fixed_gaussian_observation_likelihood,
 )
 from openghg_inversions.models.components import add_model_data
 from openghg_inversions.observation_error import (
@@ -71,10 +70,8 @@ def add_fixed_error_likelihood(
         owner="Fixed-error likelihood",
         output_dim=output_dim,
     )
-    reported_error = add_model_data(
-        observation_error.transpose(output_dim),
-        observation_error_name,
-    )
+    reported_error = observation_error.transpose(output_dim).compute()
+    add_model_data(reported_error, observation_error_name)
     registered_aggregation_error = add_aggregation_error_data(
         aggregation_error,
         observations,
@@ -82,19 +79,18 @@ def add_fixed_error_likelihood(
     )
 
     observed = observations.transpose(output_dim).compute()
-    small_amount = floatX(1e-12 * np.nanmean(observed.values))
-    independent_scale = cast(Any, pt.maximum)(pt.abs(reported_error), small_amount)
-    independent_variance = independent_scale**2
+    small_amount = 1e-12 * np.nanmean(observed.values)
+    independent_variance = np.maximum(np.abs(reported_error), small_amount) ** 2
     pm.Deterministic(
         "epsilon",
-        pt.sqrt(independent_variance + registered_aggregation_error.marginal_variance),
+        pt.sqrt(floatX(independent_variance.values) + registered_aggregation_error.marginal_variance),
         dims=output_dim,
     )
-    return add_gaussian_observation_likelihood(
+    return add_fixed_gaussian_observation_likelihood(
         observed=floatX(observed.values),
         mean=mean,
         independent_variance=independent_variance,
-        aggregation_error=registered_aggregation_error,
+        aggregation_error=aggregation_error,
         output_dim=output_dim,
     )
 

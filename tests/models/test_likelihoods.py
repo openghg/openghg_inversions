@@ -7,8 +7,15 @@ import pytensor.tensor as pt
 from pymc.pytensorf import floatX
 import pytest
 import xarray as xr
+from pytensor.graph.replace import graph_replace
+from pytensor.tensor.slinalg import Cholesky
+from pytensor.tensor.variable import TensorVariable
 from scipy.stats import multivariate_normal
 
+from openghg_inversions.models._gaussian_observation import (
+    add_aggregation_error_data,
+    add_gaussian_observation_likelihood,
+)
 from openghg_inversions.models.additive_sigma import (
     add_additive_sigma_likelihood,
 )
@@ -17,7 +24,7 @@ from openghg_inversions.models.fixed_error import add_fixed_error_likelihood
 from openghg_inversions.models.fixed_ou import add_fixed_ou_gaussian_likelihood
 from openghg_inversions.models.site_sigma import add_site_sigma_gaussian_likelihood
 from openghg_inversions.models.pollution_event import add_pollution_event_likelihood
-from openghg_inversions.observation_error import resolve_aggregation_error
+from openghg_inversions.observation_error import ObservationCovariance, resolve_aggregation_error
 from openghg_inversions.sigma import SigmaAlignment
 
 
@@ -124,6 +131,121 @@ def test_low_rank_logp_matches_dense_gaussian(double_precision) -> None:
         np.testing.assert_allclose(pt.grad(logp, model["mean"]).eval(), expected_gradient, rtol=1e-8)
 
 
+def _fixed_covariance_data(form: str) -> tuple[xr.Dataset, str]:
+    """Return prepared data and the aggregation-error mode for one covariance form."""
+    data, covariance = _low_rank_data()
+    if form == "dense":
+        data["aggregation_error_covariance"] = (("nmeasure", "nmeasure_cov"), covariance)
+        return data.assign_coords(nmeasure_cov=data.nmeasure.values), "dense"
+    if form == "rank_zero":
+        data = data.isel(agg_rank=slice(0, 0))
+    return data, "low_rank"
+
+
+def _fixed_covariance_model(
+    data: xr.Dataset, mode: str, *, factor_once: bool,
+) -> tuple[pm.Model, TensorVariable]:
+    """Build ``y`` with a nonlinear mean, factoring the fixed covariance once or per evaluation.
+
+    The per-evaluation reference is the graph used by likelihoods that infer
+    the independent variance, given the same fixed variance as a tensor.
+    """
+    aggregation_error = resolve_aggregation_error(data, mode)
+    with registered_model(coords={"nmeasure": data.nmeasure.values}) as model:
+        x = pt.dvector("x")
+        mean = pt.exp(0.5 * x) + x**2
+        if factor_once:
+            add_fixed_error_likelihood(
+                observations=data["mf"],
+                observation_error=data["mf_error"],
+                aggregation_error=aggregation_error,
+                mean=mean,
+            )
+        else:
+            add_gaussian_observation_likelihood(
+                observed=data["mf"].values,
+                mean=mean,
+                independent_variance=pt.as_tensor(data["mf_error"].values ** 2),
+                aggregation_error=add_aggregation_error_data(
+                    aggregation_error, data["mf"], output_dim="nmeasure",
+                ),
+                output_dim="nmeasure",
+            )
+    return model, x
+
+
+def _compile_logp_and_gradient(model: pm.Model, x: TensorVariable) -> pytensor.compile.Function:
+    """Compile the model log density and its gradient with respect to ``x``."""
+    logp = model.logp()
+    return pytensor.function([x], [logp, pt.grad(logp, x)])
+
+
+@pytest.mark.compiled_backend
+@pytest.mark.parametrize("form", ["dense", "low_rank", "rank_zero"])
+def test_fixed_error_factored_once_matches_per_evaluation_factorization(
+    double_precision, form: str,
+) -> None:
+    """Precomputed covariance factors give the same log density and gradient."""
+    data, mode = _fixed_covariance_data(form)
+    point = np.array([0.3, -0.2, 0.9])
+    expected = _compile_logp_and_gradient(*_fixed_covariance_model(data, mode, factor_once=False))(point)
+    actual = _compile_logp_and_gradient(*_fixed_covariance_model(data, mode, factor_once=True))(point)
+
+    assert actual[0] == pytest.approx(expected[0], rel=1e-12)
+    np.testing.assert_allclose(actual[1], expected[1], rtol=1e-10)
+
+
+@pytest.mark.parametrize("form", ["dense", "low_rank"])
+def test_fixed_error_logp_and_gradient_do_not_factor_the_covariance(form: str) -> None:
+    """The fixed covariance is factored at construction, not at each evaluation."""
+    data, mode = _fixed_covariance_data(form)
+
+    def cholesky_count(factor_once: bool) -> int:
+        function = _compile_logp_and_gradient(*_fixed_covariance_model(data, mode, factor_once=factor_once))
+        return sum(
+            isinstance(getattr(node.op, "core_op", node.op), Cholesky)
+            for node in function.maker.fgraph.apply_nodes
+        )
+
+    assert cholesky_count(factor_once=False) > 0
+    assert cholesky_count(factor_once=True) == 0
+
+
+@pytest.mark.parametrize("form", ["dense", "low_rank"])
+def test_fixed_error_draws_match_per_evaluation_factorization(double_precision, form: str) -> None:
+    """Seeded draws of ``y`` are unchanged by factoring the covariance once."""
+    data, mode = _fixed_covariance_data(form)
+    point = {"x": np.array([0.3, -0.2, 0.9])}
+
+    def draws(factor_once: bool) -> np.ndarray:
+        model, x = _fixed_covariance_model(data, mode, factor_once=factor_once)
+        y = graph_replace(model["y"], {x: pt.as_tensor(point["x"])})
+        return pm.draw(y, draws=4, random_seed=7)
+
+    np.testing.assert_allclose(draws(factor_once=True), draws(factor_once=False), rtol=1e-6)
+
+
+def test_fixed_error_rejects_covariance_that_is_not_positive_definite() -> None:
+    """A dense fixed covariance that cannot be factored fails when the model is built."""
+    data = _base_data()
+    covariance = xr.DataArray(
+        np.full((3, 3), 10.0) - 20.0 * np.eye(3),
+        dims=("nmeasure", "nmeasure_cov"),
+        coords={"nmeasure": data.nmeasure.values, "nmeasure_cov": data.nmeasure.values},
+    )
+    aggregation_error = ObservationCovariance(
+        mode="dense", marginal_variance=np.diag(covariance.values), covariance=covariance,
+    )
+    with registered_model(coords={"nmeasure": data.nmeasure.values}):
+        with pytest.raises(ValueError, match="not positive definite"):
+            add_fixed_error_likelihood(
+                observations=data["mf"],
+                observation_error=data["mf_error"],
+                aggregation_error=aggregation_error,
+                mean=pm.math.constant(np.ones(3)),
+            )
+
+
 def test_low_rank_likelihood_retains_observed_y_and_predictive_sampling() -> None:
     data, _ = _low_rank_data()
     model = _fixed_likelihood_model(data)
@@ -167,8 +289,17 @@ def test_fixed_error_likelihood_uses_reported_and_aggregation_error_only() -> No
 @pytest.mark.parametrize(
     ("mode", "payload_names"),
     [
-        ("dense", {"aggregation_error_covariance"}),
-        ("low_rank", {"low_rank_factor", "diagonal_residual_variance"}),
+        ("dense", {"aggregation_error_covariance", "observation_covariance_cholesky"}),
+        (
+            "low_rank",
+            {
+                "low_rank_factor",
+                "diagonal_residual_variance",
+                "observation_whitened_factor",
+                "observation_whitening_scale",
+                "observation_woodbury_cholesky",
+            },
+        ),
     ],
 )
 def test_aggregation_error_is_preserved_as_labelled_constant_data(
