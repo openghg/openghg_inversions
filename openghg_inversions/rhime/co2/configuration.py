@@ -14,7 +14,7 @@ from typing import Any
 import tomllib
 
 
-from openghg_inversions.basis.options import FluxBasisOptions
+from openghg_inversions.basis.options import FluxBasisOptions, RegionClassOptions
 from openghg_inversions.boundary_sensitivity import BoundaryRepresentation
 from openghg_inversions.inversion_data import SiteOptions, check_surface_request
 from openghg_inversions.models.boundary import (
@@ -82,7 +82,7 @@ _ACQUISITION_OPTION_NAMES = _SITE_OPTION_NAMES | _ACQUISITION_STRING_NAMES | {
 _BASIS_FILE_FIELDS = {"path": "basis_path", "partition_path": "basis_partition_path"}
 _BASIS_OPTION_NAMES = frozenset({
     "algorithm", "nbasis", "landsea_path", "outer_regions_path",
-    "fix_outer_regions",
+    "fix_outer_regions", "region_classes",
 }) | frozenset(_BASIS_FILE_FIELDS)
 _SAMPLING_OPTION_NAMES = frozenset({
     "draws", "burn", "tune", "chains", "nuts_sampler", "progressbar", "sample_prior_predictive",
@@ -246,6 +246,7 @@ def _validate_co2_option_names(*requests: Mapping[str, object]) -> None:
             frozenset(field.name for field in fields(Co2NativePreparationConfig)) | {"boundary_representation"}
         ),
         "data.preparation.basis": _BASIS_OPTION_NAMES,
+        "data.preparation.basis.region_classes": frozenset(field.name for field in fields(RegionClassOptions)),
         "data.preparation.bc_basis": frozenset(field.name for field in fields(BcBasisOptions)),
         "data.preparation.native_prior": frozenset(field.name for field in fields(Co2NativePrior)),
         "model": frozenset({"boundary", "offset", "outer_flux"}),
@@ -305,16 +306,19 @@ def _basis_options(value: object, *, domain: str) -> FluxBasisOptions:
             flux[name] = _path(options.pop(name), f"{path}.{name}")
     if "fix_outer_regions" in options:
         flux["fix_basis_outer_regions"] = _bool(options.pop("fix_outer_regions"), f"{path}.fix_outer_regions")
+    if "region_classes" in options:
+        classes = _table(options.pop("region_classes"), f"{path}.region_classes")
+        if classes.get("path") is not None:
+            classes["path"] = _path(classes["path"], f"{path}.region_classes.path")
+        flux["region_classes"] = RegionClassOptions.from_params(classes)
     _reject_unknown(options, path)
 
-    flux_basis = FluxBasisOptions(domain=domain, **flux)
-    # region_constrained also needs a configured class map, which waits on #454.
-    algorithms = ("quadtree", "weighted")
-    if flux_basis.basis_path is None and flux_basis.basis_partition_path is None and (
-        flux_basis.basis_algorithm not in algorithms
+    algorithms = ("quadtree", "weighted", "region_constrained")
+    if flux.get("basis_path") is None and flux.get("basis_partition_path") is None and (
+        flux.get("basis_algorithm", FluxBasisOptions.basis_algorithm) not in algorithms
     ):
         raise ValueError(f"{path}.algorithm must be one of {algorithms!r}.")
-    return flux_basis
+    return FluxBasisOptions(domain=domain, **flux)
 
 
 @dataclass(frozen=True)

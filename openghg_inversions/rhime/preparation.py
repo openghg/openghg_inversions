@@ -412,8 +412,10 @@ def resolve_basis_inputs(data_config: FluxBasisOptions) -> dict[str, Any]:
     Returns:
         Keyword arguments for :func:`openghg_inversions.basis.prepare_basis`:
         an optional exact ``basis_path`` or eager ``basis_partition``, plus
-        eager support maps or None. Retained artifacts are checked for existence
-        here and loaded later by basis preparation. The request is not mutated.
+        eager support maps or None. Generating a region-constrained basis also
+        loads its class map as ``region_classes``. Retained artifacts are
+        checked for existence here and loaded later by basis preparation. The
+        request is not mutated.
 
     Raises:
         ValueError: If mutually exclusive saved input forms are supplied.
@@ -449,7 +451,24 @@ def resolve_basis_inputs(data_config: FluxBasisOptions) -> dict[str, Any]:
         fix_outer_regions=data_config.fix_basis_outer_regions and not loading,
         landsea_path=landsea_path, outer_regions_path=outer_path,
     ))
+    if not loading and data_config.basis_algorithm == "region_constrained":
+        selected["region_classes"] = _load_region_classes(data_config)
     return selected
+
+
+def _load_region_classes(data_config: FluxBasisOptions) -> Any:
+    """Load the selected class map, else ``landsea_path`` or the packaged land/sea map."""
+    from openghg_inversions.basis.support import load_region_classes, packaged_basis_support_path
+
+    options = data_config.region_classes
+    path = None if options is None else options.path
+    if path is None:
+        path = data_config.landsea_path or packaged_basis_support_path("landsea", data_config.domain)
+    return load_region_classes(
+        path,
+        None if options is None else options.variable,
+        unmapped_values=() if options is None else options.unmapped_values,
+    )
 
 
 def acquire_merged_data(data_config: Any) -> MergedData:
