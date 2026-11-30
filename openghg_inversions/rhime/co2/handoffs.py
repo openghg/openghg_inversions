@@ -204,6 +204,9 @@ def prepare(
             merged_data, native, flux_sources=flux_sources, resources=resources,
             domain=domain, start_date=start_date, end_date=end_date,
             boundary=boundary, boundary_representation=boundary_representation,
+            bc_time_method=(
+                acquisition.get("bc_time_method", "release_time") if acquisition is not None else None
+            ),
         )
         check_prepared_boundary(prepared.inv_inputs, boundary, boundary_representation)
         return save_preparation(

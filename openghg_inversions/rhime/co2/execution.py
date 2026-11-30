@@ -190,6 +190,9 @@ def run_co2(
             merged_data, native, flux_sources=preparation.flux_sources, resources=resources,
             domain=domain, start_date=window_start, end_date=window_end,
             boundary=preparation.boundary, boundary_representation=preparation.boundary_representation,
+            bc_time_method=(
+                preparation.acquisition.get("bc_time_method", "release_time") if preparation.acquisition is not None else None
+            ),
         )
         consumed_paths += native.resource_paths()
     elif canonical_inputs is not None and reduction is not None:

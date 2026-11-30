@@ -110,6 +110,7 @@ def prepare_co2_from_merged_data(
     end_date: str,
     boundary: Choice | None,
     boundary_representation: BoundaryRepresentation | None,
+    bc_time_method: str | None = None,
 ) -> tuple[Co2PreparedInputs, AffineFluxMapArtifact]:
     """Build coherent CO2 inputs and their affine companion from acquired data.
 
@@ -128,6 +129,7 @@ def prepare_co2_from_merged_data(
         boundary: Configured boundary correction, if any.
         boundary_representation: Explicit representation, or None for the
             default required by the boundary correction.
+        bc_time_method: Expected timing of supplied boundary operands, when configured.
 
     Returns:
         Prepared CO2 inputs and their unsaved affine companion.
@@ -144,6 +146,25 @@ def prepare_co2_from_merged_data(
     merged_data.validate_for_preparation(
         species="co2", domain=domain, start_date=start_date, end_date=end_date, split_by_sectors=False,
     )
+    if use_bc:
+        recorded = {site: data.attrs.get("bc_time_method") for site, data in merged_data.site_data.items()}
+        undeclared = sorted(site for site, method in recorded.items() if method is None)
+        if undeclared:
+            raise ValueError(
+                f"Merged data for sites {undeclared} do not record bc_time_method; "
+                "acquire or prepare them again with this version."
+            )
+        if bc_time_method is None:
+            methods = set(recorded.values())
+            if len(methods) > 1:
+                raise ValueError(f"Merged data require one bc_time_method across sites; got {recorded}.")
+            bc_time_method = next(iter(methods))
+        conflicting = sorted(site for site, method in recorded.items() if method != bc_time_method)
+        if conflicting:
+            raise ValueError(
+                f"Merged data for sites {conflicting} use a different bc_time_method from the "
+                f"configured {bc_time_method!r}; acquire them with the configured boundary timing."
+            )
     if set(merged_data.flux_data) != set(flux_sources):
         raise ValueError(
             "Acquired CO2 flux sources must match the configured source set: "
@@ -186,7 +207,8 @@ def prepare_co2_from_merged_data(
         sensitivity = _native_source_sensitivity(filtered, canonical, operator.source_labels)
         temporal_stdev = config.temporal_aggregation_stdev
         return prepare_multisource_native_co2_inputs(
-            canonical, prior, native_sensitivity=sensitivity, resources=resources.multisource,
+            canonical, prior, native_sensitivity=sensitivity, start_date=start_date, end_date=end_date,
+            resources=resources.multisource,
             aggregation_error_rank=config.aggregation_error_rank,
             bc_centering_weights=resources.bc_centering_weights,
             temporal_aggregation_stdev=temporal_stdev,
@@ -274,6 +296,7 @@ def prepare_co2_from_merged_data(
                 "native_prior": asdict(prior),
                 "flux_sources": list(flux_sources),
                 "basis_algorithm": basis.basis_algorithm,
+                "bc_time_method": bc_time_method if use_bc else None,
                 **_temporal_provenance(config.temporal_aggregation_stdev, merged_data, site_options.sites),
             },
         },

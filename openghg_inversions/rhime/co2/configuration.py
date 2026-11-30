@@ -75,7 +75,7 @@ _DATA_OPTION_NAMES = frozenset({
 _SITE_OPTION_NAMES = frozenset(field.name for field in fields(SiteOptions))
 _ACQUISITION_STRING_NAMES = frozenset({
     "bc_store", "obs_store", "footprint_store", "flux_store", "flux_domain", "fp_model", "fp_species",
-    "calibration_scale", "bc_input", "flux_non_finite_check", "boundary_reference_units",
+    "calibration_scale", "bc_input", "flux_non_finite_check", "boundary_reference_units", "bc_time_method",
 })
 _ACQUISITION_OPTION_NAMES = _SITE_OPTION_NAMES | _ACQUISITION_STRING_NAMES | {
     "surface_transport", "boundary_reference", "boundary_mass_tolerance",
@@ -674,7 +674,8 @@ class Co2NativePreparationConfig:
 
     @classmethod
     def from_params(
-        cls, preparation: dict[str, object], *, domain: str, use_bc: bool, flux_sources: tuple[str, ...],
+        cls, preparation: dict[str, object], *, domain: str, use_bc: bool,
+        flux_sources: tuple[str, ...] | None = None,
     ) -> Co2NativePreparationConfig:
         """Resolve scientific choices for preparing merged CO2 data.
 
@@ -683,7 +684,9 @@ class Co2NativePreparationConfig:
                 boundary representation has been resolved.
             domain: Requested transport domain.
             use_bc: Whether to prepare boundary sensitivities.
-            flux_sources: Ordered source labels for the preparation.
+            flux_sources: Ordered source labels for the preparation. Required
+                with per-source native priors, which must name exactly these
+                sources; a shared native prior does not use them.
 
         Returns:
             Validated options for scientific preparation.
@@ -706,6 +709,8 @@ class Co2NativePreparationConfig:
         }
         prior = result["native_prior"]
         if isinstance(prior, Co2MultiSourceNativePrior):
+            if flux_sources is None:
+                raise ValueError(f"{path}.native_prior.sources requires the configured flux_sources.")
             if set(prior.sources) != set(flux_sources):
                 raise ValueError(
                     f"{path}.native_prior.sources must name exactly the configured flux_sources "
@@ -793,6 +798,7 @@ def _acquisition(value: object, *, flux_sources: tuple[str, ...], use_bc: bool) 
         boundary_reference=result.get("boundary_reference"),
         boundary_reference_units=result.get("boundary_reference_units"),
         boundary_mass_tolerance=result.get("boundary_mass_tolerance"),
+        bc_time_method=result.get("bc_time_method", "release_time"),
     )
     for configured, producer in (
         ("boundary_reference", "reference"),

@@ -118,6 +118,8 @@ def prepare_multisource_native_co2_inputs(
     prior: Co2MultiSourceNativePrior,
     *,
     native_sensitivity: xr.DataArray,
+    start_date: str,
+    end_date: str,
     resources: MultiSourceNativeResources | None = None,
     aggregation_error_rank: int | None = 512,
     bc_centering_weights: xr.DataArray | None = None,
@@ -150,6 +152,11 @@ def prepare_multisource_native_co2_inputs(
         native_sensitivity: Native ``H`` on ``(observation, native_source,
             lat, lon)`` in canonical observation order and units, with the
             basis source order.
+        start_date: Inversion window start; naive values mean UTC.
+        end_date: Inversion window end (exclusive). The prior flux mean for
+            restriction weights and calibration uses only the inventory
+            intervals overlapping the window, including the one governing its
+            start, not earlier intervals acquired for transport support.
         resources: Class labels, retained regions and calibration targets
             read from the configured files.
         aggregation_error_rank: LRPD rank, or ``None`` for exact storage.
@@ -189,7 +196,7 @@ def prepare_multisource_native_co2_inputs(
     latitude, longitude = sensitivity["lat"], sensitivity["lon"]
     grid = xr.Dataset(coords={"lat": latitude, "lon": longitude})
 
-    flux = _source_flux(basis, operator, grid)
+    flux = _source_flux(basis, operator, grid, start_date=start_date, end_date=end_date)
     native_mean = xr.DataArray(
         np.stack([np.full((latitude.size, longitude.size), prior.sources[source].mean) for source in sources]),
         dims=(NATIVE_SOURCE_DIM, "lat", "lon"),
@@ -333,7 +340,12 @@ def _sectoral_response_only(site_data: dict[str, xr.Dataset]) -> dict[str, xr.Da
 def _native_source_sensitivity(
     site_data: dict[str, xr.Dataset], canonical: PreparedInputs, sources: Sequence[str],
 ) -> xr.DataArray:
-    """Gather each retained row's per-source ``fp_x_flux_sectoral`` in canonical order."""
+    """Gather each retained row's per-source ``fp_x_flux_sectoral`` in canonical order.
+
+    Merged-data validation has already checked that explicit response units
+    share the observation scale, so the gathered response takes the canonical
+    observation units; absent site units inherit them.
+    """
     index = cast(pd.MultiIndex, canonical.inv_inputs.indexes["nmeasure"])
     sites, times = index.get_level_values("site"), index.get_level_values("time")
     parts = []
@@ -348,18 +360,38 @@ def _native_source_sensitivity(
         raise ValueError("Canonical CO2 rows are not grouped by retained site.")
     return gathered.drop_vars("time").rename(time="observation", source=NATIVE_SOURCE_DIM).assign_coords(
         xr.Coordinates.from_pandas_multiindex(index, "observation")
-    )
+    ).assign_attrs(units=canonical.inv_inputs.mf.attrs["units"])
+
+
+def _utc_naive(value: str) -> pd.Timestamp:
+    """Parse a window date as a naive UTC timestamp, the convention of inventory time labels."""
+    timestamp = pd.Timestamp(value)
+    return timestamp.tz_convert("UTC").tz_localize(None) if timestamp.tzinfo is not None else timestamp
 
 
 def _source_flux(
     basis: FluxWeightedBasis, operator: MultiSourceBucketBasisOperator, grid: xr.Dataset,
+    *, start_date: str, end_date: str,
 ) -> xr.DataArray:
-    """Return the window-mean signed prior flux on ``(native_source, lat, lon)``."""
+    """Return the window-mean signed prior flux on ``(native_source, lat, lon)``.
+
+    The mean covers the inventory intervals labelled before the window end,
+    from the last label at or before the window start (the interval governing
+    the start) onwards. Earlier intervals acquired for transport support do
+    not enter it.
+    """
     flux = basis.flux
     if operator.source_dim not in flux.dims:
         raise ValueError("Per-source native priors require source-resolved basis flux.")
     if "time" in flux.dims:
-        flux = flux.mean("time", keep_attrs=True)
+        times = flux.indexes["time"]
+        start, end = _utc_naive(start_date), _utc_naive(end_date)
+        governing = times[times <= start]
+        first = governing.max() if len(governing) else times.min()
+        selected = np.flatnonzero((times >= first) & (times < end))
+        if not selected.size:
+            raise ValueError(f"No prior flux interval overlaps the inversion window {start_date} to {end_date}.")
+        flux = flux.isel(time=selected).mean("time", keep_attrs=True)
     flux = flux.rename({operator.source_dim: NATIVE_SOURCE_DIM}).sel({NATIVE_SOURCE_DIM: list(operator.source_labels)})
     return force_align(flux, grid, dims=("lat", "lon")).transpose(NATIVE_SOURCE_DIM, "lat", "lon").fillna(0.0)
 
@@ -422,14 +454,25 @@ def _source_sigmas(
         record["sources"][source] = {
             "sigma": sigmas[source],
             "fit_status": str(diagnostics["fit_status"].values),
-            "fit_max_abs_log_residual": float(diagnostics["fit_max_abs_log_residual"]),
-            "fit_rms_log_residual": float(diagnostics["fit_rms_log_residual"]),
+            "fit_max_abs_log_residual": _finite_or_none(diagnostics["fit_max_abs_log_residual"].values),
+            "fit_rms_log_residual": _finite_or_none(diagnostics["fit_rms_log_residual"].values),
             "functionals": [str(item) for item in diagnostics.indexes["functional"]],
+            "status": [str(item) for item in np.ravel(diagnostics["status"].values)],
             "achieved_to_target_ratio": [
-                float(item) for item in np.ravel(diagnostics["achieved_to_target_ratio"].values)
+                _finite_or_none(item) for item in np.ravel(diagnostics["achieved_to_target_ratio"].values)
             ],
         }
     return sigmas, record
+
+
+def _finite_or_none(value: object) -> float | None:
+    """Store a diagnostic as JSON: missing and impossible targets give NaN or infinity, recorded as null.
+
+    The per-functional ``status`` and the source ``fit_status`` saved beside
+    these values say which case each null is.
+    """
+    number = float(cast(Any, value))
+    return number if np.isfinite(number) else None
 
 
 def _unit_source_actions(
