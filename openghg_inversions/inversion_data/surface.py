@@ -26,6 +26,7 @@ from ._provenance import footprint_metadata, selected_provenance
 from ._units import mole_fraction_unit_scale
 from ._site_options import is_surface_platform
 from ._surface_schema import validate_surface_inputs
+from ._boundary import BOUNDARY_TIME_METHODS, BoundaryTimeMethod, mean_age_boundary_sensitivities
 from ._boundary import baseline_reference_sensitivities as _reference_sensitivities
 
 
@@ -270,6 +271,7 @@ def prepare_surface_site(
     output_units: str | None = None,
     observation_variable: str | None = None,
     retain_temporal_footprints: bool = False,
+    bc_time_method: BoundaryTimeMethod = "release_time",
 ) -> xr.Dataset:
     """Prepare supplied CO2/O2 observations and per-source responses for one site.
 
@@ -319,6 +321,11 @@ def prepare_surface_site(
             ``fp_temporal_aggregation(temporal_footprint, time, lat, lon, temporal_lag)``
             in ``s m2 / mol``, with a ``temporal_lag_count`` per footprint
             and ``temporal_source_footprint`` mapping sources to footprint positions.
+        bc_time_method: Boundary timing. ``"release_time"`` (default) uses each
+            curtain at the native release time. ``"mean_age"`` uses each curtain
+            cell at the release time minus its stored ``mean_age_particles_<d>``,
+            which site transport must then supply; ``boundary_data`` must cover
+            the largest positive-weight particle age before the first release.
 
     Returns:
         Dataset with aligned ``mf``, available errors/filter fields,
@@ -349,6 +356,7 @@ def prepare_surface_site(
         raise ValueError("boundary_representation must be 'ordinary' or 'centered'.")
     if boundary_representation == "centered" and boundary_data is None:
         raise ValueError("Centered preparation requires boundary_data.")
+    check_bc_time_method(bc_time_method, use_bc=boundary_data is not None)
     _validate_platform(obs_data)
     if not flux_data or set(flux_data) != set(transport):
         raise ValueError("transport must specify exactly one mode per flux source.")
@@ -393,6 +401,7 @@ def prepare_surface_site(
         species=species,
         boundary_data=boundary_view,
         observation_variable=primary,
+        particle_ages=bc_time_method == "mean_age",
     )
     aligned_obs, site_fp, native_site_fp = _resolve_surface_observations(
         obs, site_footprint_view, roles=roles, output_units=output_units,
@@ -407,6 +416,7 @@ def prepare_surface_site(
         boundary_representation=boundary_representation, boundary_reference=boundary_reference,
         boundary_reference_units=boundary_reference_units, boundary_mass_tolerance=boundary_mass_tolerance,
         retain_temporal_footprints=retain_temporal_footprints,
+        bc_time_method=bc_time_method,
     )
     return _attach_surface_provenance(
         site, site_footprint=site_footprint, source_footprints=source_footprints,
@@ -483,6 +493,7 @@ def _surface_site_responses(
     boundary_representation: Literal["ordinary", "centered"], boundary_reference: float | None,
     boundary_reference_units: str | None, boundary_mass_tolerance: float | None,
     retain_temporal_footprints: bool = False,
+    bc_time_method: BoundaryTimeMethod = "release_time",
 ) -> xr.Dataset:
     """Form native source products and boundary operands before observation averaging."""
     align, integrated, resolved = _surface_operations()
@@ -568,16 +579,24 @@ def _surface_site_responses(
     site["mf_mod"] = site.fp_x_flux.sum(["lat", "lon"], skipna=False, keep_attrs=True)
     if boundary_view is not None:
         # Boundary operands use the same retained native releases as source products.
+        site.attrs["bc_time_method"] = bc_time_method
+        if bc_time_method == "mean_age":
+            # Lagged times are looked up in the same interval-start BC support.
+            site.attrs["bc_time_policy"] = "interval_start"
+            site.attrs["bc_time_lag_source"] = "openghg#1806 helpers vendored in openghg_inversions"
         boundary_fp, assumed = _default_curtain_height_units(native_site_fp, boundary_view)
         if assumed is not None:
             site.attrs["boundary_footprint_height_units_assumed"] = assumed
 
         if boundary_representation == "ordinary":
-            from openghg.analyse._modelled_baseline import baseline_sensitivities
+            if bc_time_method == "mean_age":
+                absolute_operands = mean_age_boundary_sensitivities(boundary_view, boundary_fp)
+            else:
+                from openghg.analyse._modelled_baseline import baseline_sensitivities
 
-            absolute_operands = baseline_sensitivities(
-                boundary_view, boundary_fp, species=species, allow_climatology=False
-            )
+                absolute_operands = baseline_sensitivities(
+                    boundary_view, boundary_fp, species=species, allow_climatology=False
+                )
             absolute = {
                 str(name): value for name, value in observation_means(
                     xr.Dataset({name: _convert(value, units) for name, value in absolute_operands.data_vars.items()})
@@ -596,7 +615,7 @@ def _surface_site_responses(
             operands = _reference_sensitivities(
                 boundary_view, boundary_fp, species=species,
                 reference=boundary_reference, reference_units=boundary_reference_units,
-                mass_tolerance=boundary_mass_tolerance,
+                mass_tolerance=boundary_mass_tolerance, bc_time_method=bc_time_method,
             )
             reference = operands.bc_reference
             operands = observation_means(operands.drop_vars("bc_reference")).assign(bc_reference=reference)
@@ -618,6 +637,23 @@ def _surface_site_responses(
         ]
         site["bc_mod"] = sum(directional_totals[1:], start=directional_totals[0]).assign_attrs(units=units)
     return site.transpose(..., "time")
+
+
+def check_bc_time_method(bc_time_method: object, *, use_bc: bool) -> None:
+    """Validate the requested surface boundary timing.
+
+    Args:
+        bc_time_method: Timing to validate.
+        use_bc: Whether boundary conditions are part of the request.
+
+    Raises:
+        ValueError: If ``bc_time_method`` is not ``"release_time"`` or
+            ``"mean_age"``, or is ``"mean_age"`` without boundary conditions.
+    """
+    if bc_time_method not in BOUNDARY_TIME_METHODS:
+        raise ValueError(f"bc_time_method must be one of {BOUNDARY_TIME_METHODS!r}, got {bc_time_method!r}.")
+    if bc_time_method == "mean_age" and not use_bc:
+        raise ValueError("bc_time_method='mean_age' requires boundary conditions (use_bc=True).")
 
 
 def _attach_surface_provenance(

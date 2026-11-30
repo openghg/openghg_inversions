@@ -10,7 +10,7 @@ continue to use their existing owners.
 Dependency and precision
 ------------------------
 
-OpenGHG supplies ordinary boundary sensitivities, observation alignment and
+OpenGHG supplies ordinary release-time boundary sensitivities, observation alignment and
 flux convolution. OGI owns centered boundary normalization and anomaly/mass
 arithmetic. OGI requires OpenGHG 0.20.0 or newer. The lockfile uses the
 0.20.0 release, which provides the bounded Numba operator:
@@ -92,7 +92,7 @@ reference arguments to obtain absolute ``bc_n/e/s/w`` contributions. Supply
 ``boundary_representation="centered"`` plus the reference to retain accurate
 anomaly/mass operands instead. A reference alone never selects centered preparation.
 Centered preparation requires a justified mass tolerance. The ordinary
-producer uses OpenGHG’s existing baseline arithmetic without joint mass normalization.
+producer uses raw curtain weights without joint mass normalization.
 
 Configured CO₂ acquires centered operands when boundaries are enabled. During
 scientific preparation it can reuse those operands directly, or reconstruct
@@ -202,6 +202,25 @@ Older-inventory relabelling and climatological year reuse are disabled.
 
 When a boundary period is declared, both acquisition routes include the interval
 governing a mid-period start and preserve its native timestamp.
+
+Surface boundary timing defaults to ``bc_time_method="release_time"``. Set
+``bc_time_method="mean_age"`` in ``[data.acquisition]`` for configured CO₂,
+or pass it to ``MergedData.from_options``, ``acquire_surface_data`` or
+``prepare_surface_site``. With mean-age timing, each native curtain cell
+uses the boundary interval containing its release time minus its stored
+fractional ``mean_age_particles_<d>``. This works with ordinary and
+centered surface boundaries. Ages must carry duration units and the
+curtains must cover all positive-weight lagged times. Fresh acquisition
+extends boundary retrieval to cover the earliest such time. The
+``ModelScenario`` route supports release-time timing only.
+
+Surface products record ``bc_time_method`` and boundary projection copies it
+onto ``H_bc``, ``H_bc_anomaly`` and ``H_bc_mass``. Linked CO₂/O₂ preparation
+requires all channels' boundary inputs to declare the same timing, or none to
+declare it; supplied provenance must agree and cannot label undeclared inputs.
+Ordinary mean-age operands convert scaled particle weights, such as percent,
+to fractions, and accept sparse weights. Configured CO₂ preparation requires
+merged site data to record ``bc_time_method``; prepare older merged data again.
 
 For legacy footprints that lack height units, surface preparation assumes
 metres when the indexed height levels match a metre-labelled curtain grid

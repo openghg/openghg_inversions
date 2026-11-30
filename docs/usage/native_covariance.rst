@@ -3,13 +3,12 @@ Native Covariance Projection
 
 The native covariance projection API prepares labelled covariance and
 observation product blocks for reducing a gridded scaling state. It keeps basis
-geometry, native covariance, and retained-state semantics separate. Covariance
-actions apply :math:`B` and solve with it. Separable kernels and source
-combinations, including correlated sources, form no dense native-grid
-covariance matrix. Each dense geodesic class, however, holds an
-:math:`n \times n` block for its :math:`n` cells; when one class covers the
-grid, that block spans the whole native grid (see
-:ref:`geodesic-class-blocks`). The product blocks are inputs to the separate
+geometry, native covariance, and retained-state semantics separate. The
+projection itself never constructs a dense native-grid covariance matrix; the
+separable action stores only axis factors, while the class-mixed action holds
+a dense block for each class it is asked to make non-separable (see
+:ref:`geodesic-class-blocks`), which spans the whole grid if one such class
+covers it. Its product blocks are inputs to the separate
 :doc:`coherent_reduction` operation rather than a complete coherent-reduction
 result by themselves. Configured CO2 preparation
 (:ref:`co2-configured-preparation`) uses the covariance actions and product
@@ -334,7 +333,7 @@ classes stay uncorrelated:
        latitude_correlation_length=500 / 111,
        longitude_correlation_length=500 / (111 * np.cos(np.deg2rad(50))),
    )
-   ff = gpp.with_sigma(0.6)  # same kernel, shared dense factor
+   ter = gpp.with_sigma(0.6)  # same kernel, shared dense factor
 
 Per-source covariances compose through ``IndependentSourceCovariance``, which
 may mix separable and class-mixed sources with their own lengths.
@@ -350,14 +349,18 @@ estimate and ``minimum_eigenvalues()`` the smallest eigenvalue by Lanczos
 iterations on the cached factor. Apply costs :math:`2n^2` flops per right-hand
 side (``dsymm``); solve uses two triangular solves for dense classes and the
 matrix-free conjugate gradients of the class-blocked separable action,
-restricted to the separable classes. ``with_sigma`` changes the amplitude
+restricted to the separable classes. Apply and solve reject non-numeric,
+complex or non-finite right-hand sides with ``ValueError``, because the class masks would
+otherwise spread a non-finite value from one class into the others.
+``with_sigma`` changes the amplitude
 without rebuilding the block. ``to_dataset`` records the separable
 configuration, class labels and class kernels, keyed by the class labels found
 in the grid and ordered by class. ``same_unit_kernel`` (also a method) tells
 whether two actions have the same unit-variance kernel, ignoring ``sigma`` and
 class-label metadata. ``IndependentSourceCovariance`` writes schema version 2
 when any source is class-mixed (version 1, unchanged, otherwise), and on
-restore sources with the same unit kernel share one dense factor.
+restore sources with the same unit kernel share one dense factor while
+keeping their own separable configuration and class-label metadata.
 
 Units and persistence
 ---------------------
@@ -376,8 +379,11 @@ serialization concerns.
 Memory use and lazy inputs
 --------------------------
 
-The structured covariance action stores axis factors rather than dense native
-:math:`B`, but the product calculation is otherwise eager. Callers may pass a
+``SeparableExponentialCovariance`` stores axis factors rather than dense native
+:math:`B`. ``ClassMixedExponentialCovariance`` stores the same axis factors for
+its separable classes plus one dense :math:`8n^2`-byte block for each dense
+class of :math:`n` cells (see :ref:`geodesic-class-blocks`). The product
+calculation is otherwise eager. Callers may pass a
 sensitivity with sparse or Dask-backed data; ``project_native_covariance``
 densifies and computes it. The covariance action owns the native grid: each
 application of :math:`B` aligns its right-hand side exactly, so the

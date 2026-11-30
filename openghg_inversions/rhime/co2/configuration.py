@@ -75,7 +75,7 @@ _DATA_OPTION_NAMES = frozenset({
 _SITE_OPTION_NAMES = frozenset(field.name for field in fields(SiteOptions))
 _ACQUISITION_STRING_NAMES = frozenset({
     "bc_store", "obs_store", "footprint_store", "flux_store", "flux_domain", "fp_model", "fp_species",
-    "calibration_scale", "bc_input", "flux_non_finite_check", "boundary_reference_units",
+    "calibration_scale", "bc_input", "flux_non_finite_check", "boundary_reference_units", "bc_time_method",
 })
 _ACQUISITION_OPTION_NAMES = _SITE_OPTION_NAMES | _ACQUISITION_STRING_NAMES | {
     "surface_transport", "boundary_reference", "boundary_mass_tolerance",
@@ -798,6 +798,7 @@ def _acquisition(value: object, *, flux_sources: tuple[str, ...], use_bc: bool) 
         boundary_reference=result.get("boundary_reference"),
         boundary_reference_units=result.get("boundary_reference_units"),
         boundary_mass_tolerance=result.get("boundary_mass_tolerance"),
+        bc_time_method=result.get("bc_time_method", "release_time"),
     )
     for configured, producer in (
         ("boundary_reference", "reference"),
