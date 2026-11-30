@@ -140,6 +140,7 @@ def prepare_co2_from_merged_data(
             the request, or no usable observations remain.
     """
     basis = config.basis
+    prior = config.native_prior
     use_bc = config.use_bc
     representation = boundary_preparation(boundary, boundary_representation).representation
     basis_inputs = resources.basis_inputs
@@ -173,6 +174,7 @@ def prepare_co2_from_merged_data(
         )
     merged_data.validate_scientific_inputs(
         split_by_sectors=False, use_bc=use_bc, flux_sources=flux_sources,
+        require_sectoral_response=isinstance(prior, Co2MultiSourceNativePrior),
     )
     # Hourly operands are selected by the final retained labels after normal filtering.
     site_data = {
@@ -184,7 +186,6 @@ def prepare_co2_from_merged_data(
     filtered, site_options = filter_observations(site_data, merged_data.site_options, filters=config.filters)
     filtered = prepare_observation_errors(filtered, averaging_error=config.averaging_error)
 
-    prior = config.native_prior
     runtime_flux = resolve_runtime_flux(
         merged_data.flux_data, split_by_sectors=isinstance(prior, Co2MultiSourceNativePrior), explicit_surface=True,
     )
@@ -207,8 +208,13 @@ def prepare_co2_from_merged_data(
         operator = cast(MultiSourceBucketBasisOperator, basis_functions.operator)
         sensitivity = _native_source_sensitivity(filtered, canonical, operator.source_labels)
         temporal_stdev = config.temporal_aggregation_stdev
+        flux_time_periods = {
+            source: dataset.flux.attrs.get("time_period", dataset.attrs.get("time_period"))
+            for source, dataset in merged_data.flux_data.items()
+        }
         return prepare_multisource_native_co2_inputs(
             canonical, prior, native_sensitivity=sensitivity, start_date=start_date, end_date=end_date,
+            flux_time_periods=flux_time_periods,
             resources=resources.multisource,
             aggregation_error_rank=config.aggregation_error_rank,
             bc_centering_weights=resources.bc_centering_weights,

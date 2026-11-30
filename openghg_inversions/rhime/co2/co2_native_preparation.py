@@ -25,7 +25,6 @@ from openghg_inversions.basis.covariance_products import (
     RetainedProjectionStrategy,
     SuppliedRestriction,
     absolute_weighted_regional_mean_restriction,
-    covariance_natural_prolongation,
 )
 from openghg_inversions.basis.operators import MultiSourceBucketBasisOperator
 from openghg_inversions.coherent_reduction import reduce_native_gaussian
@@ -122,6 +121,7 @@ def prepare_multisource_native_co2_inputs(
     native_sensitivity: xr.DataArray,
     start_date: str,
     end_date: str,
+    flux_time_periods: Mapping[str, str | None] | None = None,
     resources: MultiSourceNativeResources | None = None,
     aggregation_error_rank: int | None = 512,
     bc_centering_weights: xr.DataArray | None = None,
@@ -158,6 +158,9 @@ def prepare_multisource_native_co2_inputs(
         end_date: Inversion window end (exclusive). For restriction and
             calibration, timed flux slices are weighted by their duration
             inside the window.
+        flux_time_periods: Optional inventory time periods keyed by source.
+            A source without an entry uses the basis flux's period metadata.
+            A source with value ``None`` infers its cadence from time labels.
         resources: Class labels, retained regions and calibration targets
             read from the configured files.
         aggregation_error_rank: LRPD rank, or ``None`` for exact storage.
@@ -197,7 +200,9 @@ def prepare_multisource_native_co2_inputs(
     latitude, longitude = sensitivity["lat"], sensitivity["lon"]
     grid = xr.Dataset(coords={"lat": latitude, "lon": longitude})
 
-    flux = _source_flux(basis, operator, grid, start_date=start_date, end_date=end_date)
+    flux = _source_flux(
+        basis, operator, grid, start_date=start_date, end_date=end_date, flux_time_periods=flux_time_periods,
+    )
     native_mean = xr.DataArray(
         np.stack([np.full((latitude.size, longitude.size), prior.sources[source].mean) for source in sources]),
         dims=(NATIVE_SOURCE_DIM, "lat", "lon"),
@@ -225,6 +230,7 @@ def prepare_multisource_native_co2_inputs(
         covariance=covariance, strategy=strategy, state_dim=state_dim, native_mean=native_mean,
         native_sensitivity=sensitivity, observation_dim="observation",
         observation_batch_size=observation_batch_size,
+        retain_prolongation=restriction is not None,
     )
     if restriction is not None:
         canonical = _retained_canonical(canonical, reduction.retained_mean.indexes[state_dim], state_dim)
@@ -260,10 +266,8 @@ def prepare_multisource_native_co2_inputs(
             prepared, native_mean, prepared_inputs_id="unsaved", source_provenance=source_provenance,
         )
     else:
-        lift = covariance_natural_prolongation(
-            covariance=covariance, restriction=restriction, state_dim=state_dim,
-            rhs_block_size=observation_batch_size,
-        )
+        lift = reduction.prolongation
+        assert lift is not None
         affine = import_explicit_affine_flux_map(
             prepared, native_mean, basis.flux, lift, prepared_inputs_id="unsaved",
             source_provenance=source_provenance,
@@ -302,13 +306,8 @@ def _multisource_basis(
             nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
             **{**basis_inputs, "basis_partition": layers},
         )
-    # Match the source selection used by the native reduction.
-    basis_sites = {
-        site: dataset.sel(source=sources) if "fp_x_flux_sectoral" in dataset else dataset
-        for site, dataset in site_data.items()
-    }
     generated = prepare_basis(
-        site_data=basis_sites, runtime_flux=sectoral_flux, multisector=True,
+        site_data=site_data, runtime_flux=sectoral_flux, multisector=True,
         domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
         nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
         **basis_inputs,
@@ -353,8 +352,9 @@ def _native_source_sensitivity(
     for site in pd.unique(sites):
         if "fp_x_flux_sectoral" not in site_data[site]:
             raise ValueError(f"Site {site!r} lacks fp_x_flux_sectoral, which per-source native priors need.")
-        parts.append(site_data[site]["fp_x_flux_sectoral"].sel(time=times[sites == site]).reset_coords(drop=True))
-    gathered = xr.concat(parts, dim="time", join="exact").sel(source=list(sources))
+        response = site_data[site]["fp_x_flux_sectoral"].sel(time=times[sites == site], source=list(sources))
+        parts.append(response.reset_coords(drop=True))
+    gathered = xr.concat(parts, dim="time", join="exact")
     gathered = gathered.transpose("time", "source", "lat", "lon")
     if not pd.MultiIndex.from_arrays([np.repeat(pd.unique(sites), [len(p.time) for p in parts]),
                                       gathered.indexes["time"]]).equals(index):
@@ -370,9 +370,23 @@ def _utc_naive(value: str) -> pd.Timestamp:
     return timestamp.tz_convert("UTC").tz_localize(None) if timestamp.tzinfo is not None else timestamp
 
 
+def _inventory_overlap_seconds(
+    times: pd.DatetimeIndex, start: pd.Timestamp, end: pd.Timestamp, period: str | None, *, source: str,
+) -> np.ndarray:
+    """Clip each source's inventory interval to the request and the next inventory label."""
+    interval_end = times[1:].append(pd.DatetimeIndex([end]))
+    offset = _flux_interval_offset(times, period, name=f"Prior flux for source {source!r}")
+    if offset is not None:
+        nominal_end = pd.DatetimeIndex([time + offset for time in times])
+        interval_end = interval_end.where(interval_end <= nominal_end, nominal_end)
+    clipped_start = times.where(times >= start, start).to_numpy()
+    clipped_end = interval_end.where(interval_end <= end, end).to_numpy()
+    return np.maximum((clipped_end - clipped_start) / np.timedelta64(1, "s"), 0.0)
+
+
 def _source_flux(
     basis: FluxWeightedBasis, operator: MultiSourceBucketBasisOperator, grid: xr.Dataset,
-    *, start_date: str, end_date: str,
+    *, start_date: str, end_date: str, flux_time_periods: Mapping[str, str | None] | None,
 ) -> xr.DataArray:
     """Return the window-mean signed prior flux on ``(native_source, lat, lon)``.
 
@@ -383,6 +397,8 @@ def _source_flux(
     flux = basis.flux
     if operator.source_dim not in flux.dims:
         raise ValueError("Per-source native priors require source-resolved basis flux.")
+    sources = list(operator.source_labels)
+    flux = flux.rename({operator.source_dim: NATIVE_SOURCE_DIM}).sel({NATIVE_SOURCE_DIM: sources})
     if "time" in flux.dims:
         if not flux.get_index("time").is_monotonic_increasing:
             flux = flux.sortby("time")
@@ -390,21 +406,25 @@ def _source_flux(
         if times.tz is not None:
             times = times.tz_convert(None)
         start, end = _utc_naive(start_date), _utc_naive(end_date)
-        interval_end = times[1:].append(pd.DatetimeIndex([end]))
-        offset = _flux_interval_offset(times, flux.attrs.get("time_period"), name="Prior flux")
-        if offset is not None:
-            nominal_end = pd.DatetimeIndex([time + offset for time in times])
-            interval_end = interval_end.where(interval_end <= nominal_end, nominal_end)
-        clipped_start = times.where(times >= start, start).to_numpy()
-        clipped_end = interval_end.where(interval_end <= end, end).to_numpy()
-        seconds = (clipped_end - clipped_start) / np.timedelta64(1, "s")
-        selected = np.flatnonzero(seconds > 0)
-        if not selected.size:
-            raise ValueError(f"No prior flux interval overlaps the inversion window {start_date} to {end_date}.")
+        periods = flux_time_periods or {}
+        default_period = flux.attrs.get("time_period")
+        seconds = np.stack([
+            _inventory_overlap_seconds(times, start, end, periods.get(source, default_period), source=source)
+            for source in sources
+        ])
+        missing = [source for source, durations in zip(sources, seconds, strict=True) if not durations.any()]
+        if missing:
+            raise ValueError(
+                f"No prior flux interval overlaps the inversion window {start_date} to {end_date} "
+                f"for source(s) {missing!r}."
+            )
+        selected = np.flatnonzero(seconds.any(axis=0))
         flux = flux.isel(time=selected)
-        weights = xr.DataArray(seconds[selected], dims="time", coords={"time": flux.time})
+        weights = xr.DataArray(
+            seconds[:, selected], dims=(NATIVE_SOURCE_DIM, "time"),
+            coords={NATIVE_SOURCE_DIM: sources, "time": flux.time},
+        )
         flux = flux.weighted(weights).mean("time", keep_attrs=True)
-    flux = flux.rename({operator.source_dim: NATIVE_SOURCE_DIM}).sel({NATIVE_SOURCE_DIM: list(operator.source_labels)})
     return force_align(flux, grid, dims=("lat", "lon")).transpose(NATIVE_SOURCE_DIM, "lat", "lon").fillna(0.0)
 
 

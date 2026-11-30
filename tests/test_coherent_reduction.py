@@ -127,7 +127,10 @@ def test_exact_reduction_matches_dense_nonzero_mean_oracle() -> None:
         native_mean=native_mean,
         native_sensitivity=sensitivity,
         observation_dim="observation",
+        retain_prolongation=True,
     )
+    assert result.prolongation is not None
+    xr.testing.assert_allclose(result.prolongation, products.prolongation)
 
     restriction = products.restriction.values.reshape(2, 4)
     h_matrix = sensitivity.values.reshape(3, 4)
@@ -164,7 +167,7 @@ def test_exact_reduction_matches_dense_nonzero_mean_oracle() -> None:
     assert result.unresolved_observation_covariance.attrs["units"] == "(ppt)^2"
     assert result.projection_strategy == "preserve_bucket_prolongation"
     assert result == result
-    assert result != reduce_native_gaussian(
+    default = reduce_native_gaussian(
         covariance=covariance,
         strategy=PreserveBucketProlongation(prolongation),
         state_dim="state",
@@ -172,6 +175,8 @@ def test_exact_reduction_matches_dense_nonzero_mean_oracle() -> None:
         native_sensitivity=sensitivity,
         observation_dim="observation",
     )
+    assert result != default
+    assert default.prolongation is None
 
 
 def test_centered_form_and_prior_predictive_covariance_are_coherent() -> None:

@@ -612,6 +612,25 @@ def test_partial_inventory_intervals_are_weighted_by_overlap(
     np.testing.assert_allclose(covariances[0], covariances[1], rtol=1e-12, atol=0)
 
 
+def test_inventory_dataset_cadence_prevents_extrapolation_across_a_gap(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    """A source's dataset-level monthly cadence leaves a missing month uncovered."""
+    times = pd.to_datetime(["2020-01-01", "2020-03-01"])
+    fluxes = {
+        source: ds.isel(time=slice(0, 2)).assign_coords(time=times)
+        for source, ds in merged.flux_data.items()
+    }
+    fluxes["gpp"] = fluxes["gpp"].assign_attrs(time_period="monthly")
+    site = merged.site_data["TOY"]
+    site = site.assign_coords(time=site.time + np.timedelta64(31, "D"))
+    candidate = dataclasses.replace(merged, site_data={"TOY": site}, flux_data=fluxes)
+    config = _request(files, _native_prior(files, "absolute_flux_weighted_mean"))
+    config["data"].update(start_date="2020-02-01", end_date="2020-03-01")
+    with pytest.raises(ValueError, match=r"No prior flux interval overlaps.*source\(s\) \['gpp'\]"):
+        _prepare(tmp_path, config, candidate, "missing-month")
+
+
 @pytest.mark.parametrize("geodesic", [False, True])
 def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
     tmp_path: Path, merged: MergedData, files: dict[str, Path], geodesic: bool,
@@ -685,8 +704,8 @@ def test_multisource_preparation_samples_through_the_runner(
     assert posterior[state].sizes["region"] == 7
 
 
-def test_single_field_route_is_bit_identical_to_the_direct_reduction(tmp_path: Path) -> None:
-    """The default single shared field still reduces exactly as the public recipe does."""
+def test_single_field_route_matches_the_direct_reduction(tmp_path: Path) -> None:
+    """The shared prior agrees with direct reduction to floating-point precision."""
     from examples.surface_centered_pilot import surface_inputs
     from openghg_inversions.basis import PreserveBucketProlongation, prepare_basis
     from openghg_inversions.coherent_reduction import reduce_native_gaussian
@@ -743,7 +762,11 @@ def test_single_field_route_is_bit_identical_to_the_direct_reduction(tmp_path: P
     )
     direct = prepare_co2_inputs(canonical, reduction, aggregation_error_rank=None)
     for name in ("H", "alpha_prior_mean", "alpha_prior_covariance", "fixed_prior_contribution",
-                 "aggregation_error_covariance", "mf", "mf_error", "H_bc"):
+                 "aggregation_error_covariance"):
+        np.testing.assert_allclose(
+            prepared.inv_inputs[name].values, direct.inv_inputs[name].values, rtol=1e-14, atol=1e-15,
+        )
+    for name in ("mf", "mf_error", "H_bc"):
         np.testing.assert_array_equal(prepared.inv_inputs[name].values, direct.inv_inputs[name].values)
     assert prepared.provenance["native_preparation"]["native_prior"] == {
         "stdev": 0.2, "mean": 1.1, "correlation_length": 1.0,

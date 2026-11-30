@@ -162,6 +162,7 @@ class MergedData:
     def validate_scientific_inputs(
         self, *, split_by_sectors: bool,
         use_bc: bool, flux_sources: Sequence[str], grid_dims: tuple[str, str] = ("lat", "lon"),
+        require_sectoral_response: bool = False,
     ) -> None:
         """Validate acquired arrays for selected preparation without execution.
 
@@ -192,6 +193,8 @@ class MergedData:
             flux_sources: Selected source identities. All retained inventories
                 are checked.
             grid_dims: Native spatial axis names, latitude then longitude.
+            require_sectoral_response: Also validate the sectoral response for
+                a total layout whose preparation consumes it.
 
         Raises:
             ValueError: If the requested layout or a site's/source's scientific
@@ -211,6 +214,7 @@ class MergedData:
             dataset = self.site_data[site]
             schema = self.site_schema(
                 split_by_sectors=split_by_sectors,
+                require_sectoral_response=require_sectoral_response,
                 use_bc=use_bc, grid_dims=grid_dims,
                 concentration_units=reference_units, flux_sources=flux_sources,
                 boundary_representation=dataset.attrs.get("boundary_representation"),
