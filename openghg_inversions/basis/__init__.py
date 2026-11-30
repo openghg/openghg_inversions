@@ -32,12 +32,6 @@ from ._functions import (
 )
 from .support import packaged_basis_support_path, load_basis_support_map, load_basis_partition
 from ._wrapper import prepare_basis
-from .compatibility import (
-    load_country_region_classes,
-    load_intem_outer_regions,
-    load_basis_functions,
-    make_basis_functions,
-)
 from .basis_functions import BasisFunctions, basis_functions_from_flat_basis
 from .affine_flux_map import AffineFluxMap
 from .affine_flux_map_io import (
@@ -74,10 +68,7 @@ __all__ = [
     "BasisFunctions",
     "bucket_basis_from_weights",
     "fixed_outer_regions_basis_from_data",
-    "load_basis_functions",
     "load_affine_flux_map",
-    "load_country_region_classes",
-    "load_intem_outer_regions",
     "MEAN_TOTAL_TARGET_STATISTIC",
     "MEDIAN_RELATIVE_TARGET_STATISTIC",
     "NativeCovarianceProducts",
@@ -86,7 +77,6 @@ __all__ = [
     "RetainedProjectionStrategy",
     "SuppliedRestriction",
     "absolute_weighted_regional_mean_restriction",
-    "make_basis_functions",
     "prepare_basis",
     "packaged_basis_support_path",
     "load_basis_support_map",

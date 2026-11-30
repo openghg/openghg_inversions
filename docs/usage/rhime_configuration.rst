@@ -242,23 +242,15 @@ requiring a written-product destination. Preparation-only workflows do not
 require reporting resources. Packaged tutorial fixtures remain usable when
 explicitly selected.
 
-For devel/0.8, saving a basis uses the retained modern artifact by default.
-For historical callers, ``basis.compatibility.make_basis_functions`` accepts
-``basis_output_format="legacy"`` as explicit opt-in. This is an adapter option,
-not a canonical ``RhimeConfig`` field.
-Its independent retention/deprecation decisions remain with #951; the
-:doc:`development boundary <legacy_and_migration>` does not remove this
-capability. Basis artifacts are independent of the final inversion product's
-``output_format``.
+Saving a basis writes the retained modern artifact. Basis artifacts are
+independent of the final inversion product's ``output_format``.
 
 Historical ``fp_basis_case`` / ``basis_directory`` discovery, directory-style
-basis outputs and legacy artifact adaptation belong to the compatibility
-boundary. The adapter no longer accepts ``flux_sources`` or ``emissions_name``;
-see :ref:`generated-basis-weights`. Deprecated public
-``make_basis_functions`` and ``load_basis_functions`` adapters live in
-``basis.compatibility`` and invoke canonical modern operations. Their independent
-dispositions remain with #951; HBMCMC retirement does not authorize their removal. Migrate a
-case/directory pair to an explicit artifact and output destination::
+basis outputs and flat basis writing are not supported. The
+``basis.compatibility`` module and its ``make_basis_functions`` and
+``load_basis_functions`` adapters have been removed; call ``prepare_basis``
+with exact paths and resolved maps. Migrate a case/directory pair to an
+explicit artifact and output destination::
 
    # Before: fp_basis_case="monthly", basis_directory="/data/bases"
    #         basis_output_path="/data/generated" (historical directory)

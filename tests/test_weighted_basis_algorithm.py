@@ -3,7 +3,6 @@ import pytest
 import xarray as xr
 
 from openghg_inversions.basis.algorithms._weighted import bucket_split_landsea_basis
-from openghg_inversions.basis.compatibility import load_landsea_indices
 from openghg_inversions.basis.support import (
     load_basis_support_map,
     packaged_basis_support_path,
@@ -96,12 +95,3 @@ def test_weighted_basis_accepts_pre_aligned_subdomain_landsea_mask(monkeypatch) 
 
     assert labels.shape == grid.shape
     _assert_labels_do_not_cross_classes(labels, landsea)
-
-
-def test_compatibility_landsea_reader_preserves_selected_directory(tmp_path) -> None:
-    """Historical directory selection resolves the same class values."""
-    classes = np.array([[0, 1], [1, 0]])
-    xr.Dataset({"country": (("lat", "lon"), classes)}).to_netcdf(
-        tmp_path / "country-land-sea_TEST.nc"
-    )
-    np.testing.assert_array_equal(load_landsea_indices("TEST", str(tmp_path)), classes)

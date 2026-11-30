@@ -823,11 +823,8 @@ error otherwise. API changes:
 * ``paired_abs_response_weights`` is removed; use ``basis_weights_from_data``.
 * ``MergedData.validate_scientific_inputs`` and ``merged_site_schema`` no longer
   accept ``require_footprints``.
-* The deprecated ``basis.compatibility.make_basis_functions`` adapter no longer
-  accepts ``flux_sources`` or its ``emissions_name`` alias. They only chose the
-  weighting source, and every retained source in ``flux_data`` now contributes;
-  drop the argument, or pass only the wanted sources in ``flux_data`` and the
-  matching responses in ``site_data``.
+
+.. _retained-basis-migration:
 
 Retained basis and prepared-input capabilities
 -----------------------------------------------
@@ -841,15 +838,40 @@ and resolved scientific map arrays. The ``output_path`` argument has been
 removed: call ``basis.save(selected_path)`` on the returned object to export
 it. Configured runners own ``basis_output_path`` and preserve export metadata.
 Historical run selectors are unsupported in modern runners.
-Flat-file adaptation and explicit legacy writing remain in
-``basis.compatibility`` pending the independent #951 dispositions; removing HBMCMC
-does not authorize removing these adapters. See :doc:`rhime_configuration` for the
-modern basis artifact default, explicit legacy opt-in, and migration examples. For reusable
+
+The ``basis.compatibility`` module has been removed, together with its
+``make_basis_functions``, ``load_basis_functions``,
+``load_country_region_classes`` and ``load_intem_outer_regions`` exports.
+Replace them as follows:
+
+* ``make_basis_functions`` without ``fp_basis_case``: call ``prepare_basis``
+  with ``runtime_flux=resolve_runtime_flux(flux_data, split_by_sectors=...)``,
+  ``multisector=split_by_sectors`` and resolved ``landsea_classes`` /
+  ``outer_regions`` maps, then ``basis.save(path)`` to export it.
+* ``fp_basis_case`` + ``basis_directory`` or ``load_basis_functions``: pass the
+  exact retained artifact as ``prepare_basis(basis_path=...)``, or a flat
+  partition read with ``load_basis_partition`` as ``basis_partition``.
+* ``load_country_region_classes`` / ``load_intem_outer_regions``: call
+  ``load_basis_support_map(path, "country")`` or
+  ``load_basis_support_map(path, "region")``; ``packaged_basis_support_path``
+  selects a packaged map for a domain.
+* For an export that used ``basis_output_format="legacy"``, restore the
+  singleton ``time`` coordinate using the inversion start date.
+  ``flat_basis()`` supplies the ``basis`` variable for a single partition.
+
+  .. code-block:: python
+
+     import pandas as pd
+
+     flat = basis.flat_basis()
+     flat.expand_dims(time=[pd.Timestamp(start_date)]).to_netcdf(path)
+
+See :doc:`rhime_configuration` for the modern basis artifact default and
+migration examples. For reusable
 RHIME runs, save ``PreparedInputs``; historical merged-data files require
 matching older software.
 
-Independent flat-partition basis adapters resolve native flux once at their
-compatibility boundary. ``basis_functions_from_flat_basis`` now accepts
+``basis_functions_from_flat_basis`` now accepts
 ``flux=`` rather than source datasets and a combination flag. Weight builders
 no longer accept a weighting flux; see :ref:`generated-basis-weights`.
 
