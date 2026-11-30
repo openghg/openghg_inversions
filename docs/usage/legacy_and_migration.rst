@@ -824,6 +824,8 @@ error otherwise. API changes:
 * ``MergedData.validate_scientific_inputs`` and ``merged_site_schema`` no longer
   accept ``require_footprints``.
 
+.. _retained-basis-migration:
+
 Retained basis and prepared-input capabilities
 -----------------------------------------------
 
@@ -853,8 +855,16 @@ Replace them as follows:
   ``load_basis_support_map(path, "country")`` or
   ``load_basis_support_map(path, "region")``; ``packaged_basis_support_path``
   selects a packaged map for a domain.
-* ``basis_output_format="legacy"``: write
-  ``basis.flat_basis().to_netcdf(path)`` yourself if a flat file is required.
+* ``basis_output_format="legacy"``: to export one partition in the historical
+  NetCDF layout, restore the singleton ``time`` coordinate using the inversion
+  start date. ``flat_basis()`` supplies the ``basis`` variable.
+
+  .. code-block:: python
+
+     import pandas as pd
+
+     flat = basis.flat_basis()
+     flat.expand_dims(time=[pd.Timestamp(start_date)]).to_netcdf(path)
 
 See :doc:`rhime_configuration` for the modern basis artifact default and
 migration examples. For reusable
