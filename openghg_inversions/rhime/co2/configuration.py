@@ -83,7 +83,7 @@ _ACQUISITION_OPTION_NAMES = _SITE_OPTION_NAMES | _ACQUISITION_STRING_NAMES | {
 _BASIS_FILE_FIELDS = {"path": "basis_path", "partition_path": "basis_partition_path"}
 _BASIS_OPTION_NAMES = frozenset({
     "algorithm", "nbasis", "landsea_path", "outer_regions_path",
-    "fix_outer_regions",
+    "fix_outer_regions", "seed",
 }) | frozenset(_BASIS_FILE_FIELDS)
 _NATIVE_PRIOR_OPTION_NAMES = frozenset({
     "mean", "stdev", "correlation_length", "latitude_correlation_length", "longitude_correlation_length",
@@ -294,6 +294,13 @@ def _positive_int(value: object, path: str) -> int:
     return value
 
 
+def _basis_seed(value: object, path: str) -> int:
+    """Check a quadtree basis seed; SciPy's legacy RandomState takes [0, 2**32)."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value < 2**32:
+        raise ValueError(f"{path} must be an integer in [0, 2**32).")
+    return value
+
+
 def _validate_basis_file_selection(options: Mapping[str, object]) -> None:
     """Require at most one selected flux basis file."""
     if sum(options.get(name) is not None for name in _BASIS_FILE_FIELDS) > 1:
@@ -319,6 +326,8 @@ def _basis_options(value: object, *, domain: str) -> FluxBasisOptions:
             flux[name] = _path(options.pop(name), f"{path}.{name}")
     if "fix_outer_regions" in options:
         flux["fix_basis_outer_regions"] = _bool(options.pop("fix_outer_regions"), f"{path}.fix_outer_regions")
+    if "seed" in options:
+        flux["basis_seed"] = _basis_seed(options.pop("seed"), f"{path}.seed")
     _reject_unknown(options, path)
 
     flux_basis = FluxBasisOptions(domain=domain, **flux)
@@ -328,6 +337,9 @@ def _basis_options(value: object, *, domain: str) -> FluxBasisOptions:
         flux_basis.basis_algorithm not in algorithms
     ):
         raise ValueError(f"{path}.algorithm must be one of {algorithms!r}.")
+    generated = flux_basis.basis_path is None and flux_basis.basis_partition_path is None
+    if flux_basis.basis_seed is not None and generated and flux_basis.basis_algorithm != "quadtree":
+        raise ValueError(f'{path}.seed applies only to algorithm = "quadtree".')
     return flux_basis
 
 
@@ -732,11 +744,6 @@ class Co2NativePreparationConfig:
                 raise ValueError(
                     f"{path}.basis.path cannot serve per-source native priors; use partition_path "
                     "(optionally with a source dimension) or a basis algorithm."
-                )
-            if basis.basis_partition_path is None and basis.fix_basis_outer_regions:
-                raise ValueError(
-                    f"{path}.basis.fix_outer_regions cannot serve per-source native priors. "
-                    "Save the fixed-outer partition and pass it as partition_path instead."
                 )
         if "filters" in preparation:
             filters = preparation.pop("filters")

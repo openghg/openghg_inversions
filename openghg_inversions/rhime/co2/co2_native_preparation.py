@@ -568,7 +568,8 @@ def _flux_weighted_restriction(
     """Build ``Pi`` from ``|flux| * cell area`` regional means on the basis's own state labels.
 
     Regions outside ``retained`` are inactive: they get no retained state and
-    are marginalized into the unresolved covariance.
+    are marginalized into the unresolved covariance. Retained states keep the
+    basis state labels, such as ``basis_group``.
     """
     state_dim = operator.meta.state_dim
     states = operator.basis_matrix.indexes[state_dim]
@@ -624,7 +625,14 @@ def _flux_weighted_restriction(
     # so the retained bucket-state labels replace those positions one for one.
     index = pd.MultiIndex.from_tuples(labels, names=(operator.source_dim, operator.region_in_source_dim))
     restriction = restriction.drop_vars([state_dim, operator.source_dim, operator.region_in_source_dim])
-    return restriction.assign_coords(xr.Coordinates.from_pandas_multiindex(index, state_dim)).assign_attrs(
+    positions = states.get_indexer(index)
+    state_labels = {
+        name: (state_dim, np.asarray(coordinate.values)[positions])
+        for name, coordinate in operator.basis_matrix.coords.items()
+        if coordinate.dims == (state_dim,) and name not in index.names and name != state_dim
+    }
+    restriction = restriction.assign_coords(xr.Coordinates.from_pandas_multiindex(index, state_dim))
+    return restriction.assign_coords(state_labels).assign_attrs(
         definition="|flux_si| * area_i / sum_(j in r) |flux_sj| * area_j within one source and region",
         policy="absolute-flux-weighted regional mean",
     )

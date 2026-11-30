@@ -18,9 +18,10 @@ from ._functions import (
     BasisWeightRule,
     _resolve_weight_rule,
     basis_from_weights,
+    _fit_fixed_outer_regions,
+    _fixed_outer_layout,
     _validate_basis_algorithm,
     basis_weights_from_data,
-    fixed_outer_regions_basis_from_data,
 )
 
 
@@ -85,15 +86,17 @@ def prepare_basis(
             response magnitudes. The default uses the magnitude of the total
             response.
         separate_source_states: Bind a shared partition separately to each
-            source of ``runtime_flux``. Use with a supplied partition or
-            with generation without fixed outer regions.
+            source of ``runtime_flux``, repeating any fixed-outer state labels.
+            Not used with a saved artifact.
         weight_rule: Override the layout's sector reduction with
             ``"abs_of_sum"`` (``mean_o(abs(sum_s R_s))``) or ``"sum_of_abs"``
             (``sum_s mean_o(abs(R_s))``, multisector only). None keeps the
             layout default. Unused when an artifact or partition is selected.
         basis_algorithm: Generation algorithm: ``"quadtree"``, ``"weighted"``
             or ``"region_constrained"``. Required only without a saved input.
-        fix_outer_regions: Fit only the inner region of ``outer_regions``.
+        fix_outer_regions: Fit only the inner region of ``outer_regions``. The
+            retained states then carry ``basis_group`` labels ``"outer"`` and
+            ``"inner"`` (see :func:`~openghg_inversions.basis.fixed_outer_regions_basis_from_data`).
         basis_path: Exact retained .nc or .zarr artifact to load. Mutually
             exclusive with ``basis_partition``; either bypasses generation.
         basis_partition: Labelled partition, optionally with a ``source``
@@ -134,12 +137,13 @@ def prepare_basis(
     """
     if basis_path is not None and basis_partition is not None:
         raise ValueError("Supply either basis_path or basis_partition.")
-    if separate_source_states and (basis_path is not None or (basis_partition is None and fix_outer_regions)):
-        raise ValueError("Separate source states require a supplied partition or generation without fixed outer regions.")
+    if separate_source_states and basis_path is not None:
+        raise ValueError("Separate source states require a supplied or generated partition.")
     if basis_path is None and basis_partition is None and basis_algorithm is not None:
         _validate_basis_algorithm(basis_algorithm)
         _resolve_weight_rule(weight_rule, multisector=multisector)
     flat_partition: xr.DataArray | Mapping[str, xr.DataArray] | None = None
+    state_metadata: xr.Dataset | None = None
     basis_start = time()
 
     if basis_path is not None:
@@ -158,7 +162,7 @@ def prepare_basis(
         if outer_regions is None:
             raise ValueError("outer_regions must be resolved before fixed-outer basis construction.")
         print("Using fixed outer regions for basis functions.")
-        flat_partition = fixed_outer_regions_basis_from_data(
+        fixed_labels, inner_mask, fitted, _ = _fit_fixed_outer_regions(
             site_data,
             runtime_flux,
             start_date,
@@ -183,6 +187,9 @@ def prepare_basis(
             allow_empty_inner_region=allow_empty_inner_region,
             seed=seed,
         )
+        layout = _fixed_outer_layout(fixed_labels, inner_mask, fitted, start_date)
+        # The layout's inner/outer groups label the retained states.
+        flat_partition, state_metadata = layout.basis_flat, layout.state_metadata
         print(f"Using InTEM regions with {basis_algorithm} to derive basis functions for inner region.")
         print("Using generated in-memory basis artifact.")
     else:
@@ -221,6 +228,7 @@ def prepare_basis(
             flux=runtime_flux,
             basis_flat=flat_partition,
             metadata={BASIS_ARTIFACT_SOURCE_ATTR: "partition" if basis_partition is not None else "generated"},
+            state_metadata=state_metadata,
             separate_source_states=separate_source_states,
         )
 

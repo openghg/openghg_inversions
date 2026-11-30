@@ -614,6 +614,7 @@ def basis_functions_from_flat_basis(
     flux: xr.DataArray,
     basis_flat: xr.DataArray | Mapping[str, xr.DataArray],
     metadata: Mapping[str, Any] | None = None,
+    state_metadata: xr.Dataset | Mapping[str, xr.Dataset] | None = None,
     separate_source_states: bool = False,
 ) -> FluxWeightedBasis:
     """Attach resolved native flux to shared or source-specific flat labels.
@@ -633,8 +634,14 @@ def basis_functions_from_flat_basis(
             extra partitions are omitted and runtime source order is retained.
             A flux without ``source`` is shared across all supplied partitions.
         metadata: Optional namespaced metadata retained with the basis object.
+        state_metadata: Optional ``basis_group``, ``basis_partition`` and
+            ``region_in_partition`` labels, indexed by ``basis_label`` (see
+            ``openghg_inversions.basis.layout``): one dataset for shared
+            labels, or a source-keyed mapping for source-specific partitions.
+            They become coordinates on the retained state axis.
         separate_source_states: When given one shared partition, bind it
-            separately to every labelled source of ``flux``.
+            separately to every labelled source of ``flux``. Shared state
+            metadata is repeated for every source.
 
     Returns:
         Operator paired with the current native prior, ready for projection
@@ -642,7 +649,8 @@ def basis_functions_from_flat_basis(
 
     Raises:
         ValueError: If source labels are invalid, a runtime source partition is
-            missing, or partition geometry cannot form a valid operator.
+            missing, partition geometry cannot form a valid operator, or
+            state metadata does not match the partitions.
     """
     if isinstance(basis_flat, xr.DataArray):
         if "source" in basis_flat.dims:
@@ -650,6 +658,10 @@ def basis_functions_from_flat_basis(
             basis_flat = {source: basis_flat.sel(source=source, drop=True) for source in layers}
         elif separate_source_states:
             basis_flat = dict.fromkeys(_validated_source_labels(flux), basis_flat)
+            if isinstance(state_metadata, xr.Dataset):
+                state_metadata = dict.fromkeys(basis_flat, state_metadata)
+    if state_metadata is not None and isinstance(basis_flat, Mapping) == isinstance(state_metadata, xr.Dataset):
+        raise ValueError("Source-specific partitions need source-keyed state metadata, and shared ones one dataset.")
     if isinstance(basis_flat, Mapping):
         selected_basis = dict(basis_flat)
         if "source" in flux.dims:
@@ -658,17 +670,20 @@ def basis_functions_from_flat_basis(
             if missing_sources:
                 raise ValueError(f"Multi-source basis is missing runtime flux sources: {missing_sources!r}.")
             selected_basis = {source: selected_basis[source] for source in selected_sources}
+        source_metadata = None
+        if state_metadata is not None:
+            source_metadata = {source: cast(Mapping, state_metadata)[source] for source in selected_basis}
         return FluxWeightedBasis.from_multi_source_flat_basis(
             basis_flat=selected_basis,
             flux=flux,
-            operator_kwargs={"state_dim": "region"},
+            operator_kwargs={"state_dim": "region", "state_metadata": source_metadata},
             metadata=metadata,
         )
 
     return FluxWeightedBasis.from_flat_basis(
         basis_flat=basis_flat,
         flux=flux,
-        operator_kwargs={"state_dim": "region"},
+        operator_kwargs={"state_dim": "region", "state_metadata": state_metadata},
         metadata=metadata,
     )
 
@@ -819,15 +834,21 @@ def _basis_artifact_metadata(dt: xr.DataTree) -> dict[str, Any]:
 
 
 def _select_operator_sources(operator: BasisOperator, sources: Sequence[str]) -> BasisOperator:
-    """Select source-specific partitions while preserving scientific dimensions."""
+    """Select source-specific partitions with their dimensions and state metadata."""
     if not isinstance(operator, MultiSourceBucketBasisOperator):
         return operator
     missing = [source for source in sources if source not in operator.basis_flat]
     if missing:
         raise ValueError(f"BasisFunctions object is missing sources required by this run: {missing}")
+    state_metadata = {
+        source: metadata
+        for source in sources
+        if (metadata := operator._state_metadata_for_source(source)) is not None
+    }
     return MultiSourceBucketBasisOperator(
         basis_flat={source: operator.basis_flat[source] for source in sources},
         meta=operator.meta,
         source_dim=operator.source_dim,
         region_in_source_dim=operator.region_in_source_dim,
+        state_metadata=state_metadata or None,
     )

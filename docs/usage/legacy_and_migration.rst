@@ -655,6 +655,42 @@ boundary conditions are enabled, it also includes ``bctrace`` and the
 formatting compatibility promise, not a promise to reproduce the removed
 executor's exact trace or all its historical attributes.
 
+Fixed-outer basis label numbering
+---------------------------------
+
+Since `#1094 <https://github.com/openghg/openghg_inversions/issues/1094>`_, a
+basis prepared with fixed outer regions (``fix_basis_outer_regions`` in
+standard RHIME, ``fix_outer_regions`` for configured CO2) numbers its labels
+contiguously from one: outer regions first, in map-label order, then the
+generated inner regions. Earlier versions used the outer-region map label plus
+one for outer regions and placed inner regions above the largest outer label,
+so labels could have gaps.
+
+In most runs only the label values change. The states, their order and the
+PARIS outputs are the same. The values differ only in the flat basis map written to
+``basic`` and ``legacy`` outputs (and in a saved basis), and only for
+outer-region maps whose labels have gaps or whose inner label is not the
+largest, such as EUHROB. The standard EUROPE map gives the same values as
+before.
+
+If you compare new runs with earlier outputs or look up regions by basis
+label value, match states by position instead: the ``n``-th sorted label of the
+new map is the same region as the ``n``-th sorted label of the old one. (The
+exception is an inner region kept unsplit by ``allow_empty_inner_region``: it
+is now the last state, whatever its map label.) New
+prepared states also carry ``basis_group`` and ``region_in_partition``; for an
+outer state, ``region_in_partition`` is the old label value.
+:func:`~openghg_inversions.basis.fixed_outer_regions_basis_from_data` still
+returns the earlier numbering if you need the old map itself.
+
+Two rarer cases also change which cells belong to which state, not just the
+label values. If the map's inner region is not a rectangle, outer cells inside
+its bounding rectangle used to take inner labels; they now stay in their outer
+region. With ``basis_algorithm = "region_constrained"``, inner cells with no
+region class used to share a label with the largest outer region; they now
+form one extra inner state. Runs in either case have different states from
+earlier versions, so compare them by region rather than by state.
+
 Removed Python helper APIs
 --------------------------
 
