@@ -780,7 +780,9 @@ Under ``[data.preparation]``, ``filters`` selects observations and
 observation errors. Set ``use_bc = false`` for a preparation without boundary
 inputs. ``basis`` takes ``algorithm`` (``"weighted"`` or ``"quadtree"``), ``nbasis``,
 ``path``, ``partition_path``, ``landsea_path``, ``outer_regions_path``,
-``fix_outer_regions``. The separate ``bc_basis`` table accepts ``paths`` for
+``fix_outer_regions`` and ``seed``. ``seed`` makes a generated quadtree basis
+reproducible, including the inner regions of a fixed-outer basis; saved basis
+and partition files ignore it. The separate ``bc_basis`` table accepts ``paths`` for
 exact boundary basis files, or ``algorithm`` and ``split_height`` for the
 built-in bases. Exact files take precedence.
 ``"region_constrained"`` is not available here yet because it needs a
