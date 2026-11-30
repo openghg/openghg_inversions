@@ -406,11 +406,71 @@ such as ``SuppliedRestriction`` with ``require_positivity_preserving=True``. The
 bucket-compatible restriction derived by ``PreserveBucketProlongation`` is not
 guaranteed to preserve positivity.
 
-The function does not construct a likelihood, approximate :math:`A`, or
-serialize the result. It reconstructs native quantities only as the
-linear functionals requested through ``functionals``. Do not add another
+The function does not construct a likelihood or approximate :math:`A`. It
+reconstructs native quantities only as the linear functionals requested
+through ``functionals``. Do not add another
 error term representing the same unresolved flux. Adding covariance components
 also assumes that their errors are independent unless their cross-covariances
 are included explicitly.
 
-See :mod:`openghg_inversions.coherent_reduction` for the public interface.
+Saving products and reductions
+------------------------------
+
+:mod:`openghg_inversions.covariance_artifacts` saves a reduction, or the
+products from ``project_native_covariance``, as a versioned NetCDF or Zarr
+artifact. Each artifact embeds the covariance configuration. It also records
+``inputs_id``, a caller-supplied identifier for the sensitivity :math:`H` and
+mean :math:`m`, which are not stored:
+
+.. code-block:: python
+
+   from openghg_inversions.covariance_artifacts import CoherentReductionArtifact
+
+   artifact = CoherentReductionArtifact(
+       reduction=reduction,
+       covariance=covariance,
+       inputs_id=prepared_inputs_id,
+   )
+   artifact.save("reduction.nc")
+   restored = CoherentReductionArtifact.load("reduction.nc").reduction
+
+``NativeCovarianceProductsArtifact`` works the same way for the products of
+``project_native_covariance``. Both classes also convert to and from an
+in-memory :class:`xarray.DataTree` with ``to_datatree()`` and
+``from_datatree()``.
+
+The reduction stores :math:`\Pi`, which defines :math:`\alpha`, with its
+projection provenance. It also stores ``native_identity``, so
+``reduction.identity`` is the same after loading. Functional products are not
+yet persisted: saving a reduction that carries ``functional_products`` raises
+an error rather than dropping them. A sparse :math:`\Pi` stays sparse on disk and in
+memory. Products keep their typed labels, including MultiIndex and datetime
+levels, and their units.
+
+A products artifact may omit the dense :math:`U_*` with
+``artifact.save(path, include_prolongation=False)``.
+``artifact.with_prolongation()`` then rebuilds it from the embedded covariance,
+:math:`\Pi` and :math:`C_\alpha`. Alternatively, ``prolongation_dtype="float32"``
+halves its size. :math:`U_*` only lifts retained values into native space,
+and :math:`H_\alpha` is stored separately. Every other product stays float64:
+:math:`C_\alpha` is factorized, and :math:`A` involves cancellation. Loading
+refuses any other single-precision product.
+
+Loading is lazy: :math:`\Pi`, :math:`C_\alpha` and the vectors are read at
+once, while :math:`U_*` and the observation-sized matrices stay Dask-backed
+until used. The layout is declared with ``xarray-validate`` schemas, checked
+from metadata on save and on load. Readers require what the layout declares
+and ignore other attributes, variables and groups, such as a NetCDF
+``history`` attribute.
+
+``artifact.source_id`` identifies the covariance, the logical :math:`\Pi`
+(dense and sparse storage of equal values agree) and ``inputs_id``. Dense and
+diagonal products and the reduction built from the same inputs share it.
+Loading recomputes it and refuses a file whose covariance, :math:`\Pi` or
+``inputs_id`` no longer match. Other products are not covered by a stored
+digest, and loading does not re-derive the numerical relationships between
+products; ``reduction.identity`` covers :math:`C_\alpha`, :math:`H_\alpha`
+and :math:`A` when it is computed.
+
+See :mod:`openghg_inversions.coherent_reduction` and
+:mod:`openghg_inversions.covariance_artifacts` for the public interfaces.
