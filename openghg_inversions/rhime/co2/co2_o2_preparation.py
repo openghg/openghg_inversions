@@ -1015,11 +1015,11 @@ def prepare_co2_o2_inputs(
     boundary_sensitivity = dict(boundary_sensitivity or {})
     # Surface products and their projections carry bc_time_method; every input
     # must declare it, or none may, and provenance cannot label undeclared inputs.
-    declared = [
-        values.attrs.get("bc_time_method")
-        for values in (*boundary_sensitivity.values(), *(boundary_operands or {}).values())
+    linked_inputs: list[xr.DataArray | xr.Dataset] = [
+        *boundary_sensitivity.values(), *(boundary_operands or {}).values()
     ]
-    boundary_timing = set(declared) - {None}
+    declared = [_declared_bc_time_method(values) for values in linked_inputs]
+    boundary_timing = {timing for timing in declared if timing is not None}
     if boundary_timing and None in declared:
         raise ValueError("Every linked boundary input must declare bc_time_method when any does.")
     if "bc_time_method" in prepared_provenance:
@@ -1189,6 +1189,24 @@ def prepare_co2_o2_inputs(
         boundary_operands=raw_operands,
         independent_error_sd=independent_error_sd,
     )
+
+
+def _declared_bc_time_method(values: xr.DataArray | xr.Dataset) -> str | None:
+    """Return one input's declared boundary timing from its own or its variables' attributes.
+
+    Projected centered operands carry the timing on ``H_bc_anomaly`` and
+    ``H_bc_mass`` rather than on an assembled dataset.
+
+    Raises:
+        ValueError: If one input declares conflicting timings.
+    """
+    sources = [values.attrs]
+    if isinstance(values, xr.Dataset):
+        sources += [variable.attrs for variable in values.data_vars.values()]
+    timings = {attrs["bc_time_method"] for attrs in sources if "bc_time_method" in attrs}
+    if len(timings) > 1:
+        raise ValueError(f"A linked boundary input declares conflicting bc_time_method values {sorted(timings)}.")
+    return next(iter(timings), None)
 
 
 def _raw_centered_channels(

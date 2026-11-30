@@ -1009,3 +1009,32 @@ def test_linked_rejects_old_prepared_formats_with_repreparation_message(version)
     tree.attrs["schema_version"] = version
     with pytest.raises(ValueError, match="[Pp]repare.*again"):
         Co2O2PreparedInputs.from_datatree(tree)
+
+
+def test_linked_centered_timing_is_read_from_projected_variables():
+    """Projection labels H_bc_anomaly/H_bc_mass, not an assembled centered dataset."""
+    inputs = _inputs()
+    inputs["o2_units"] = inputs["co2_units"]
+
+    def operands(channel: str, method: str) -> xr.Dataset:
+        measure = inputs[f"{channel}_observations"][f"{channel}_measure"].values
+        mass = xr.DataArray(
+            np.vstack([np.full(len(measure), 0.7), np.full(len(measure), 0.3)]), dims=("bc_region", "nmeasure"),
+            coords={"bc_region": ["north", "east"], "nmeasure": measure},
+            attrs={"units": "1", "bc_time_method": method},
+        )
+        anomaly = (mass * 2).assign_attrs(units=inputs["co2_units"], bc_time_method=method)
+        return xr.Dataset(
+            {"H_bc_anomaly": anomaly, "H_bc_mass": mass,
+             "bc_reference": xr.DataArray(400., attrs={"units": inputs["co2_units"]})},
+            attrs={"boundary_representation": "centered-v1"},
+        )
+
+    mixed = {"co2": operands("co2", "release_time"), "o2": operands("o2", "mean_age")}
+    with pytest.raises(ValueError, match="one boundary timing"):
+        prepare_co2_o2_inputs(**inputs, boundary_operands=mixed)
+    matched = {"co2": operands("co2", "mean_age"), "o2": operands("o2", "mean_age")}
+    assert prepare_co2_o2_inputs(**inputs, boundary_operands=matched).provenance["bc_time_method"] == "mean_age"
+    conflicting = matched["o2"].assign(H_bc_mass=matched["o2"].H_bc_mass.assign_attrs(bc_time_method="release_time"))
+    with pytest.raises(ValueError, match="conflicting bc_time_method"):
+        prepare_co2_o2_inputs(**inputs, boundary_operands={**matched, "o2": conflicting})
