@@ -14,6 +14,7 @@ TransportMode = Literal["integrated", "time_resolved"]
 
 
 def _time_index(dataset: xr.Dataset | xr.DataArray, name: str) -> pd.DatetimeIndex:
+    """Require indexed, strictly increasing times without reading the data payload."""
     times = dataset.indexes.get("time")
     if (
         not isinstance(times, pd.DatetimeIndex)

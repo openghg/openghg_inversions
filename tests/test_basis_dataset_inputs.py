@@ -94,6 +94,24 @@ def test_dataset_saved_basis_uses_runtime_flux_and_source_order(tmp_path):
     assert isinstance(loaded.flux.data, da.Array)
 
 
+def test_prepare_basis_binds_labelled_partition_layers_in_flux_source_order():
+    """Select supplied layers by label and keep the runtime source order."""
+    _, sources = _inputs()
+    flux = resolve_runtime_flux(sources, split_by_sectors=True)
+    first = xr.ones_like(flux.isel(source=0, time=0, drop=True), dtype=int).compute()
+    second = first.where(first.lon < 2, 2)
+    partition = xr.concat([second, first, first], dim=xr.IndexVariable("source", ["b", "a", "extra"]))
+    prepared = prepare_basis(
+        site_data={}, runtime_flux=flux, domain="TEST", start_date="2020-01-01",
+        nbasis=2, basis_partition=partition,
+    )
+    assert list(prepared.operator.basis_matrix.indexes["region"]) == [("a", 0), ("b", 0), ("b", 1)]
+    assert isinstance(prepared.flux.data, da.Array)
+
+    with pytest.raises(ValueError, match=r"missing runtime flux sources: \['b'\]"):
+        basis_functions_from_flat_basis(flux=flux, basis_flat=partition.sel(source=["a", "extra"]))
+
+
 @pytest.mark.parametrize("empty_inner", [False, True])
 def test_dataset_fixed_outer_matches_label_composition(empty_inner):
     sites, sources = _inputs()

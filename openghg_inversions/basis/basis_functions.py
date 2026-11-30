@@ -101,7 +101,7 @@ class FluxWeightedBasis:
         """Validate flux source labels and normalize source-specific order."""
         if "source" not in self.flux.dims:
             return
-        _validated_flux_source_labels(self.flux)
+        _validated_source_labels(self.flux)
         if isinstance(self.operator, MultiSourceBucketBasisOperator):
             object.__setattr__(
                 self,
@@ -124,7 +124,7 @@ class FluxWeightedBasis:
         if isinstance(self.operator, MultiSourceBucketBasisOperator):
             return self.operator.source_labels
         if "source" in self.flux.dims:
-            return _validated_flux_source_labels(self.flux)
+            return _validated_source_labels(self.flux)
         return None
 
     @classmethod
@@ -479,7 +479,7 @@ class FluxWeightedBasis:
             dt["basis"].load()
             operator = BasisOperator.decode_datatree(cast(xr.DataTree, dt["basis"]))
         if "source" in flux.dims:
-            operator = _select_operator_sources(operator, _validated_flux_source_labels(flux))
+            operator = _select_operator_sources(operator, _validated_source_labels(flux))
         flux = force_align(
             flux,
             reference=operator.basis_matrix.reset_coords(drop=True),
@@ -615,6 +615,7 @@ def basis_functions_from_flat_basis(
     basis_flat: xr.DataArray | Mapping[str, xr.DataArray],
     metadata: Mapping[str, Any] | None = None,
     state_metadata: xr.Dataset | Mapping[str, xr.Dataset] | None = None,
+    separate_source_states: bool = False,
 ) -> FluxWeightedBasis:
     """Attach resolved native flux to shared or source-specific flat labels.
 
@@ -627,7 +628,8 @@ def basis_functions_from_flat_basis(
     Args:
         flux: Resolved native prior on the partition grid, optionally with
             ``time`` and ``source``. Non-finite values are replaced with zero.
-        basis_flat: Shared spatial region labels, or source-keyed partitions.
+        basis_flat: Shared spatial region labels, partitions on a labelled
+            ``source`` axis, or source-keyed partitions.
             For source-indexed flux, every runtime source must have a partition;
             extra partitions are omitted and runtime source order is retained.
             A flux without ``source`` is shared across all supplied partitions.
@@ -637,6 +639,9 @@ def basis_functions_from_flat_basis(
             ``openghg_inversions.basis.layout``): one dataset for shared
             labels, or a source-keyed mapping for source-specific partitions.
             They become coordinates on the retained state axis.
+        separate_source_states: When given one shared partition, bind it
+            separately to every labelled source of ``flux``. Shared state
+            metadata is repeated for every source.
 
     Returns:
         Operator paired with the current native prior, ready for projection
@@ -647,12 +652,20 @@ def basis_functions_from_flat_basis(
             missing, partition geometry cannot form a valid operator, or
             state metadata does not match the partitions.
     """
+    if isinstance(basis_flat, xr.DataArray):
+        if "source" in basis_flat.dims:
+            layers = _validated_source_labels(basis_flat, name="Multi-source partition")
+            basis_flat = {source: basis_flat.sel(source=source, drop=True) for source in layers}
+        elif separate_source_states:
+            basis_flat = dict.fromkeys(_validated_source_labels(flux), basis_flat)
+            if isinstance(state_metadata, xr.Dataset):
+                state_metadata = dict.fromkeys(basis_flat, state_metadata)
     if state_metadata is not None and isinstance(basis_flat, Mapping) == isinstance(state_metadata, xr.Dataset):
         raise ValueError("Source-specific partitions need source-keyed state metadata, and shared ones one dataset.")
     if isinstance(basis_flat, Mapping):
         selected_basis = dict(basis_flat)
         if "source" in flux.dims:
-            selected_sources = _validated_flux_source_labels(flux)
+            selected_sources = _validated_source_labels(flux)
             missing_sources = [source for source in selected_sources if source not in selected_basis]
             if missing_sources:
                 raise ValueError(f"Multi-source basis is missing runtime flux sources: {missing_sources!r}.")
@@ -701,11 +714,12 @@ def _serialisable_basis_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _validated_flux_source_labels(flux: xr.DataArray) -> tuple[str, ...]:
-    """Return unique string source labels from a source-indexed flux.
+def _validated_source_labels(array: xr.DataArray, *, name: str = "Multi-source flux") -> tuple[str, ...]:
+    """Return unique string source labels from a source-indexed array.
 
     Args:
-        flux: Flux expected to have a labelled ``source`` dimension.
+        array: Array expected to have a labelled ``source`` dimension.
+        name: Context for errors about the source dimension or its labels.
 
     Returns:
         Source coordinate labels in stored order.
@@ -714,14 +728,14 @@ def _validated_flux_source_labels(flux: xr.DataArray) -> tuple[str, ...]:
         ValueError: If the source dimension is absent or its labels are not
             unique strings.
     """
-    if "source" not in flux.dims:
-        raise ValueError("Multi-source flux must have a 'source' dimension.")
+    if "source" not in array.dims:
+        raise ValueError(f"{name} must have a 'source' dimension.")
 
-    source_labels = tuple(flux["source"].values.tolist())
+    source_labels = tuple(array["source"].values.tolist())
     if not all(isinstance(source, str) for source in source_labels):
-        raise ValueError("Multi-source flux labels must all be strings.")
+        raise ValueError(f"{name} labels must all be strings.")
     if len(set(source_labels)) != len(source_labels):
-        raise ValueError("Multi-source flux labels must be unique.")
+        raise ValueError(f"{name} labels must be unique.")
     return source_labels
 
 
@@ -740,7 +754,7 @@ def _reorder_flux_to_operator_sources(flux: xr.DataArray, operator_sources: tupl
         ValueError: If flux source labels do not exactly match the operator
             source set.
     """
-    flux_sources = _validated_flux_source_labels(flux)
+    flux_sources = _validated_source_labels(flux)
     if set(flux_sources) != set(operator_sources):
         raise ValueError(
             "Multi-source flux labels must exactly match basis source labels; "

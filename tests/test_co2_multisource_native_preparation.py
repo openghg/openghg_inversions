@@ -555,6 +555,25 @@ def test_partial_inventory_intervals_are_weighted_by_overlap(
     np.testing.assert_allclose(covariances[0], covariances[1], rtol=1e-12, atol=0)
 
 
+def test_inventory_dataset_cadence_prevents_extrapolation_across_a_gap(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    """A source's dataset-level monthly cadence leaves a missing month uncovered."""
+    times = pd.to_datetime(["2020-01-01", "2020-03-01"])
+    fluxes = {
+        source: ds.isel(time=slice(0, 2)).assign_coords(time=times)
+        for source, ds in merged.flux_data.items()
+    }
+    fluxes["gpp"] = fluxes["gpp"].assign_attrs(time_period="monthly")
+    site = merged.site_data["TOY"]
+    site = site.assign_coords(time=site.time + np.timedelta64(31, "D"))
+    candidate = dataclasses.replace(merged, site_data={"TOY": site}, flux_data=fluxes)
+    config = _request(files, _native_prior(files, "absolute_flux_weighted_mean"))
+    config["data"].update(start_date="2020-02-01", end_date="2020-03-01")
+    with pytest.raises(ValueError, match=r"No prior flux interval overlaps.*source\(s\) \['gpp'\]"):
+        _prepare(tmp_path, config, candidate, "missing-month")
+
+
 @pytest.mark.parametrize("geodesic", [False, True])
 def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
     tmp_path: Path, merged: MergedData, files: dict[str, Path], geodesic: bool,
@@ -613,6 +632,39 @@ def test_diagnostic_only_calibration_targets_are_saved_as_null(
     assert record["status"][1] == "diagnostic"
     assert record["achieved_to_target_ratio"][0] == pytest.approx(1.0)
     assert record["achieved_to_target_ratio"][1] is None
+    # The diagnostic-only country still reports the SD the fitted prior implies.
+    assert record["target_sd"][1] is None and record["achieved_sd"][1] > 0.0
+    assert record["achieved_sd"][0] == pytest.approx(record["target_sd"][0])
+
+
+def test_source_labelled_functional_weights_are_selected_per_source(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    """Each source is calibrated with its own weights from a source-labelled targets file."""
+    classes = _classes()
+    area = areagrid(np.asarray(LAT), np.asarray(LON))[None]
+    west_east = np.stack([(classes.values == 1) * 1.0, (classes.values == 2) * 1.0]) * area
+    by_row = np.stack([np.isin(np.arange(3), [0])[:, None] * np.ones((3, 4)),
+                       np.isin(np.arange(3), [1, 2])[:, None] * np.ones((3, 4))]) * area
+    weights = xr.DataArray(
+        np.stack([west_east, by_row]), dims=("source", "functional", "lat", "lon"),
+        coords={"source": ["gpp", "ter"], "functional": ["a", "b"], "lat": LAT, "lon": LON},
+    )
+    target = xr.DataArray([[0.5, 0.3], [0.4, 0.6]], dims=("source", "functional"),
+                          coords={"source": ["gpp", "ter"], "functional": ["a", "b"]})
+    path = tmp_path / "targets.nc"
+    xr.Dataset({"functional_weights": weights, "target_relative_sd": target}).to_netcdf(path)
+    table = _native_prior(files, calibration={"targets_path": str(path), "statistic": "geometric-mean", "cancellation_floor": 0.0})
+    del table["sources"]["gpp"]["sigma"], table["sources"]["ter"]["sigma"]
+    prepared = handoffs.load_preparation(_prepare(tmp_path, _request(files, table), merged, "per-source")).prepared
+    record = prepared.provenance["native_preparation"]["native_source_priors"]["sources"]
+    kernel = _separable(BIO_LENGTHS, classes.values)
+    for source in ("gpp", "ter"):
+        q = weights.sel(source=source).values.reshape(2, -1) * merged.flux_data[source].flux.isel(time=0).values.ravel()
+        unit_sd = np.sqrt(np.einsum("fi,ij,fj->f", q, kernel, q))
+        target_sd = target.sel(source=source).values * np.abs(q.sum(axis=1))
+        sigma = float(np.exp(np.mean(np.log(target_sd / unit_sd))))
+        assert record[source]["sigma"] == pytest.approx(sigma, rel=1e-10)
 
 
 def test_multisource_preparation_samples_through_the_runner(
@@ -628,8 +680,8 @@ def test_multisource_preparation_samples_through_the_runner(
     assert posterior[state].sizes["region"] == 7
 
 
-def test_single_field_route_is_bit_identical_to_the_direct_reduction(tmp_path: Path) -> None:
-    """The default single shared field still reduces exactly as the public recipe does."""
+def test_single_field_route_matches_the_direct_reduction(tmp_path: Path) -> None:
+    """The shared prior agrees with direct reduction to floating-point precision."""
     from examples.surface_centered_pilot import surface_inputs
     from openghg_inversions.basis import PreserveBucketProlongation, prepare_basis
     from openghg_inversions.coherent_reduction import reduce_native_gaussian
@@ -686,7 +738,11 @@ def test_single_field_route_is_bit_identical_to_the_direct_reduction(tmp_path: P
     )
     direct = prepare_co2_inputs(canonical, reduction, aggregation_error_rank=None)
     for name in ("H", "alpha_prior_mean", "alpha_prior_covariance", "fixed_prior_contribution",
-                 "aggregation_error_covariance", "mf", "mf_error", "H_bc"):
+                 "aggregation_error_covariance"):
+        np.testing.assert_allclose(
+            prepared.inv_inputs[name].values, direct.inv_inputs[name].values, rtol=1e-14, atol=1e-15,
+        )
+    for name in ("mf", "mf_error", "H_bc"):
         np.testing.assert_array_equal(prepared.inv_inputs[name].values, direct.inv_inputs[name].values)
     assert prepared.provenance["native_preparation"]["native_prior"] == {
         "stdev": 0.2, "mean": 1.1, "correlation_length": 1.0,

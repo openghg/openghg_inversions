@@ -35,7 +35,6 @@ from .co2_affine_output import produce_bucket_affine_flux_map
 from .co2_preparation import Co2PreparedInputs, prepare_co2_inputs
 from .co2_native_preparation import (
     MultiSourceNativeResources,
-    _multisource_basis,
     _native_source_sensitivity,
     _sectoral_response_only,
     prepare_multisource_native_co2_inputs,
@@ -139,6 +138,8 @@ def prepare_co2_from_merged_data(
             the request, or no usable observations remain.
     """
     basis = config.basis
+    prior = config.native_prior
+    per_source = isinstance(prior, Co2MultiSourceNativePrior)
     use_bc = config.use_bc
     representation = boundary_preparation(boundary, boundary_representation).representation
     basis_inputs = resources.basis_inputs
@@ -172,6 +173,7 @@ def prepare_co2_from_merged_data(
         )
     merged_data.validate_scientific_inputs(
         split_by_sectors=False, use_bc=use_bc, flux_sources=flux_sources,
+        require_sectoral_response=per_source,
     )
     # Hourly operands are selected by the final retained labels after normal filtering.
     site_data = {
@@ -183,14 +185,15 @@ def prepare_co2_from_merged_data(
     filtered, site_options = filter_observations(site_data, merged_data.site_options, filters=config.filters)
     filtered = prepare_observation_errors(filtered, averaging_error=config.averaging_error)
 
-    prior = config.native_prior
-    runtime_flux = resolve_runtime_flux(
-        merged_data.flux_data, split_by_sectors=isinstance(prior, Co2MultiSourceNativePrior), explicit_surface=True,
+    runtime_flux = resolve_runtime_flux(merged_data.flux_data, split_by_sectors=per_source, explicit_surface=True)
+    basis_functions = prepare_basis(
+        site_data=filtered, runtime_flux=runtime_flux,
+        domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
+        nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
+        multisector=per_source, separate_source_states=per_source,
+        **basis_inputs,
     )
     if isinstance(prior, Co2MultiSourceNativePrior):
-        basis_functions = _multisource_basis(
-            basis, basis_inputs, filtered, runtime_flux, domain=domain, start_date=start_date,
-        )
         sensitivities = build_sensitivities(
             _sectoral_response_only(filtered), basis_functions, flux_sources=flux_sources,
             use_bc=use_bc, bc_basis=resources.bc_basis, multisector=True,
@@ -205,8 +208,13 @@ def prepare_co2_from_merged_data(
             raise ValueError("No usable observations remain for coherent CO2 reduction.")
         operator = cast(MultiSourceBucketBasisOperator, basis_functions.operator)
         sensitivity = _native_source_sensitivity(filtered, canonical, operator.source_labels)
+        flux_time_periods = {
+            source: dataset.flux.attrs.get("time_period", dataset.attrs.get("time_period"))
+            for source, dataset in merged_data.flux_data.items()
+        }
         return prepare_multisource_native_co2_inputs(
             canonical, prior, native_sensitivity=sensitivity, start_date=start_date, end_date=end_date,
+            flux_time_periods=flux_time_periods,
             resources=resources.multisource,
             aggregation_error_rank=config.aggregation_error_rank,
             bc_centering_weights=resources.bc_centering_weights,
@@ -218,12 +226,6 @@ def prepare_co2_from_merged_data(
                 },
             },
         )
-    basis_functions = prepare_basis(
-        site_data=filtered, runtime_flux=runtime_flux,
-        domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
-        nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
-        **basis_inputs,
-    )
     sensitivities = {}
     for site, dataset in filtered.items():
         # Avoid gathering unused grid diagnostics with the native response.
