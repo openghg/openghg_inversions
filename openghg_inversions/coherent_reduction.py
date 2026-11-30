@@ -283,7 +283,7 @@ def _require_prolongation(products: NativeCovarianceProducts) -> xr.DataArray:
     if products.prolongation is None:
         raise ValueError(
             "These covariance products have no U_*; rebuild it with "
-            "covariance_artifacts.with_prolongation or basis.covariance_natural_prolongation"
+            "NativeCovarianceProductsArtifact.with_prolongation() or basis.covariance_natural_prolongation"
         )
     return products.prolongation
 

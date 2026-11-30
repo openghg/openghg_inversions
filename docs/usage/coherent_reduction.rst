@@ -424,19 +424,20 @@ mean :math:`m`, which are not stored:
 
 .. code-block:: python
 
-   from openghg_inversions.covariance_artifacts import (
-       CoherentReductionArtifact,
-       load_coherent_reduction,
-       save_coherent_reduction,
-   )
+   from openghg_inversions.covariance_artifacts import CoherentReductionArtifact
 
    artifact = CoherentReductionArtifact(
        reduction=reduction,
        covariance=covariance,
        inputs_id=prepared_inputs_id,
    )
-   save_coherent_reduction(artifact, "reduction.nc")
-   restored = load_coherent_reduction("reduction.nc").reduction
+   artifact.save("reduction.nc")
+   restored = CoherentReductionArtifact.load("reduction.nc").reduction
+
+``NativeCovarianceProductsArtifact`` works the same way for the products of
+``project_native_covariance``. Both classes also convert to and from an
+in-memory :class:`xarray.DataTree` with ``to_datatree()`` and
+``from_datatree()``.
 
 The reduction stores :math:`\Pi`, which defines :math:`\alpha`, with its
 projection provenance. It also stores ``native_identity``, so
@@ -447,19 +448,29 @@ memory. Products keep their typed labels, including MultiIndex and datetime
 levels, and their units.
 
 A products artifact may omit the dense :math:`U_*` with
-``save_products(..., include_prolongation=False)``.
-``with_prolongation`` then rebuilds it from the embedded covariance,
+``artifact.save(path, include_prolongation=False)``.
+``artifact.with_prolongation()`` then rebuilds it from the embedded covariance,
 :math:`\Pi` and :math:`C_\alpha`. Alternatively, ``prolongation_dtype="float32"``
 halves its size. :math:`U_*` only lifts retained values into native space,
 and :math:`H_\alpha` is stored separately. Every other product stays float64:
 :math:`C_\alpha` is factorized, and :math:`A` involves cancellation. Loading
 refuses any other single-precision product.
 
-``source_id`` identifies the covariance, :math:`\Pi` and ``inputs_id``. Dense
-and diagonal products and the reduction built from the same inputs share it.
-``content_id`` is a SHA-256 digest of everything stored. Loading recomputes
-both and refuses an altered file. The digest is not a signature, and loading
-does not re-derive the numerical relationships between products.
+Loading is lazy: :math:`\Pi`, :math:`C_\alpha` and the vectors are read at
+once, while :math:`U_*` and the observation-sized matrices stay Dask-backed
+until used. The layout is declared with ``xarray-validate`` schemas, checked
+from metadata on save and on load. Readers require what the layout declares
+and ignore other attributes, variables and groups, such as a NetCDF
+``history`` attribute.
+
+``artifact.source_id`` identifies the covariance, the logical :math:`\Pi`
+(dense and sparse storage of equal values agree) and ``inputs_id``. Dense and
+diagonal products and the reduction built from the same inputs share it.
+Loading recomputes it and refuses a file whose covariance, :math:`\Pi` or
+``inputs_id`` no longer match. Other products are not covered by a stored
+digest, and loading does not re-derive the numerical relationships between
+products; ``reduction.identity`` covers :math:`C_\alpha`, :math:`H_\alpha`
+and :math:`A` when it is computed.
 
 See :mod:`openghg_inversions.coherent_reduction` and
 :mod:`openghg_inversions.covariance_artifacts` for the public interfaces.

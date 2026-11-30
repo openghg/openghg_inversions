@@ -1,18 +1,23 @@
 """Versioned persistence for labelled covariance products and coherent reductions.
 
-Two artifacts share one layout and one identity convention:
+Two artifact classes share one layout and one identity convention:
 
-* a **products artifact** persists
+* :class:`NativeCovarianceProductsArtifact` persists
   :class:`~openghg_inversions.basis.covariance_products.NativeCovarianceProducts`
   in either observation-covariance view, optionally without the dense
   prolongation ``U_*``;
-* a **coherent artifact** persists
+* :class:`CoherentReductionArtifact` persists
   :class:`~openghg_inversions.coherent_reduction.CoherentGaussianReduction`.
   It omits ``U_*``, ``H B Pi.T`` and ``H B H.T``, which its stored blocks
   already determine. It records the reduction's ``native_identity``, so
   ``reduction.identity`` survives a round trip. Schema version 1 does not
   persist ``functional_products``; saving a reduction that has them fails
   instead of dropping them.
+
+Each class saves with ``save(path)`` and loads with ``load(path)``, and
+converts to and from an in-memory :class:`xarray.DataTree` with
+``to_datatree()`` and ``from_datatree(tree)``, for example to nest an
+artifact in a larger tree.
 
 Layout
 ------
@@ -21,7 +26,7 @@ Each artifact is a :class:`xarray.DataTree`::
     /               header attributes only
     /covariance     the covariance action's own ``to_dataset()`` configuration
     /<axes node>    every logical-axis coordinate, stored once
-      /<product>    one float64 variable named after the group, without
+      /<product>    one variable named after the group, without
                     coordinates of its own
 
 The axes node is ``products`` or ``reduction``. Product groups inherit its
@@ -30,6 +35,16 @@ by several products must have equal labels in each. It is stored once, with
 the union of the attributes the products give it; conflicting attribute
 values are refused. MultiIndexes are
 expanded with :func:`~openghg_inversions.serialization.encode_multiindexes_for_storage`.
+
+The layout is declared as ``xarray_validate`` schemas in this module: the
+required header attributes of each artifact (``_root_schema``), the axes
+node (``_axes_schema``) and each product group with its dtype,
+dimensions and storage attributes (``_product_schema``). The same
+schemas check a tree when it is built and when it is read. Relationships
+that a per-node schema cannot state are checked alongside them: the
+logical-axis declaration, mirrored column axes, the gathered indices of
+``Pi``, units across products, the embedded covariance's native axes,
+``C_alpha`` and ``source_id``.
 
 Logical axes
 ------------
@@ -41,7 +56,8 @@ explicit map from each row coordinate name (index, MultiIndex levels and
 auxiliary coordinates) to its column counterpart. The map is read from the
 column naming of :mod:`openghg_inversions._labelled_matrices` when saving and
 used, never re-derived, when loading. Both save and load require each column
-axis to be an exact copy of its row axis.
+axis to have exactly the labels of its row axis, and the attributes they
+share to be equal.
 
 Values and attributes
 ---------------------
@@ -49,42 +65,55 @@ Products are stored as float64, except that ``U_*`` may be stored as float32
 (``prolongation_dtype="float32"``). ``U_*`` only lifts retained values into
 native space, and ``H_alpha`` is stored separately. ``C_alpha`` is factorized,
 ``A`` involves cancellation and the observation-side products feed ``A``, so
-they stay float64, as does the sparse ``Pi``. Loading checks each product's
-dtype against this rule. A sparse restriction ``Pi`` is stored with
-CF compression by gathering: a ``restriction_entry`` dimension, an integer
-coordinate of flat indices with a ``compress`` attribute, and the stored
-values. It loads back as a zero-fill :class:`sparse.COO` without being
-densified. A product's ``units`` stay a plain CF attribute. Its other
-attributes are kept as one JSON string, so Booleans and floats round-trip
-as JSON values; tuples become lists.
+they stay float64, as does the sparse ``Pi``. A sparse restriction ``Pi``
+of any dimensionality is stored with CF compression by gathering: a
+``restriction_entry`` dimension, an integer coordinate of flat indices with
+a ``compress`` attribute, and the stored values. It loads back as a
+zero-fill :class:`sparse.COO` without being densified. A product's ``units``
+stay a plain CF attribute. Its other attributes are kept as one JSON string,
+so Booleans and floats round-trip as JSON values; tuples become lists.
 
-Identities
-----------
+Reading
+-------
+``load`` opens the file lazily and checks the layout from metadata.
+``Pi``, ``C_alpha`` and the state- and observation-length vectors are read
+at once, because they are small and the checks need them. ``U_*`` and the
+observation-by-state and observation-by-observation matrices stay
+Dask-backed until they are used. The file stays open while they are, so do
+not overwrite it in the meantime.
+
+Readers require the attributes, groups and variables the layout declares
+and ignore any others, such as a NetCDF ``history`` attribute added later.
+Unknown metadata is not carried into the loaded objects.
+
+Loading checks that values read at once are finite, that ``C_alpha`` is
+symmetric and positive definite, and that a diagonal observation covariance
+is nonnegative. It does not re-derive relationships between products, such
+as ``H_alpha C_alpha = H B Pi.T`` or positive semidefiniteness of ``A``;
+those hold by construction in the kernel.
+
+Identity
+--------
 ``source_id`` identifies the inputs: the covariance configuration, the
-restriction including its labels and provenance, the caller's ``inputs_id``
-for the sensitivity ``H`` and native mean ``m``, and the state and
-observation dimensions. It does not depend on the observation view or on
-whether ``U_*`` is stored. Dense and diagonal products and the coherent
-artifact from the same inputs therefore share it.
-
-``content_id`` is a SHA-256 digest of everything stored except itself. It is
-the one root identity that binds the constituent products. Both identities
-are computed from current content, never cached: editing a loaded object and
-saving it gives a new ``content_id``. Loading recomputes both and fails if
-the file was altered. The digest detects accidental modification, truncation
-and groups mixed from different artifacts. It is not a signature, and
-loading does not re-derive numerical relationships between products, such as
-``H_alpha C_alpha = H B Pi.T`` or positive semidefiniteness of ``A``. Those
-hold by construction in the kernel. Loading checks only that values are
-finite, ``C_alpha`` is symmetric and positive definite, and a diagonal view
-is nonnegative.
+logical restriction ``Pi`` (its dimensions, shape, labels, own attributes and
+nonzero entries, so dense and sparse storage of equal values agree), the
+caller's ``inputs_id`` for the sensitivity ``H`` and native mean ``m``, and
+the state and observation dimensions. It does not depend on the observation
+view or on whether ``U_*`` is stored, so dense, diagonal and coherent
+artifacts built from the same inputs share it. It is stored in the header
+and recomputed on load, which needs only ``Pi`` and the covariance
+configuration. There is no digest of the whole file: products other than
+``Pi`` are not covered by an identity check, and the identity is only as
+trustworthy as the caller's ``inputs_id``. The coherent reduction's own
+``reduction.identity`` covers ``C_alpha``, ``H_alpha`` and ``A`` when it is
+computed.
 
 Schema evolution
 ----------------
-These are internal artifacts with no compatibility guarantee. Any change to
-the layout, required content, meaning or digest canonicalization increments
-``schema_version``; strict validation makes even additive metadata a version
-change. Readers accept only the current version and keep no readers for
+These are internal artifacts with no compatibility guarantee. A change to
+the required layout, its meaning or the ``source_id`` canonicalization
+increments ``schema_version``; optional metadata that readers may ignore
+does not. Readers accept only the current version and keep no readers for
 earlier ones: an artifact from another version fails with an instruction to
 save it again. The embedded covariance configuration and the MultiIndex
 metadata keep their own independent versions.
@@ -101,11 +130,20 @@ import re
 from types import MappingProxyType
 from typing import Any, Literal, get_args
 
-from dask.base import compute
+from dask.base import compute, is_dask_collection
 import numpy as np
 import pandas as pd
 from sparse import COO, SparseArray  # type: ignore[import-untyped]
 import xarray as xr
+from xarray_validate import (
+    AttrSchema,
+    AttrsSchema,
+    CoordsSchema,
+    DataArraySchema,
+    DatasetSchema,
+    SchemaError,
+    ValidationContext,
+)
 
 from openghg_inversions._serialization_codecs import _copy_json_mapping, _json_value
 from openghg_inversions.array_ops import materialize_together
@@ -118,30 +156,13 @@ from openghg_inversions.native_covariance import SeparableExponentialCovariance
 from openghg_inversions.serialization import (
     MULTIINDEX_DIMS_ATTR,
     encode_multiindexes_for_storage,
-    open_datatree_loaded,
+    open_datatree_lazy,
     restore_declared_multiindexes,
     save_datatree,
 )
 from openghg_inversions.source_covariance import IndependentSourceCovariance
 
-__all__ = [
-    "COHERENT_SCHEMA",
-    "CoherentReductionArtifact",
-    "NativeCovarianceProductsArtifact",
-    "PRODUCTS_SCHEMA",
-    "SCHEMA_VERSION",
-    "coherent_from_datatree",
-    "coherent_to_datatree",
-    "content_id",
-    "load_coherent_reduction",
-    "load_products",
-    "products_from_datatree",
-    "products_to_datatree",
-    "save_coherent_reduction",
-    "save_products",
-    "source_id",
-    "with_prolongation",
-]
+__all__ = ["CoherentReductionArtifact", "NativeCovarianceProductsArtifact"]
 
 PRODUCTS_SCHEMA = "openghg_inversions.native_covariance_products"
 COHERENT_SCHEMA = "openghg_inversions.coherent_gaussian_reduction"
@@ -157,11 +178,11 @@ ProlongationDtype = Literal["float64", "float32"]
 # only to lift retained values into native space, while H_alpha is stored
 # separately. C_alpha is factorized, A involves cancellation, and the
 # observation-side products feed A, so they and the sparse Pi stay float64.
-_DEFAULT_STORAGE_DTYPES = frozenset({"float64"})
-_STORAGE_DTYPES = {"prolongation": frozenset(get_args(ProlongationDtype))}
+_DEFAULT_STORAGE_DTYPES = ("float64",)
+_STORAGE_DTYPES = {"prolongation": tuple(get_args(ProlongationDtype))}
 
 SerializableCovariance = SeparableExponentialCovariance | IndependentSourceCovariance
-_COVARIANCE_TYPES: dict[str, type[SeparableExponentialCovariance] | type[IndependentSourceCovariance]] = {
+_COVARIANCE_TYPES: dict[str, type[SerializableCovariance]] = {
     SeparableExponentialCovariance.schema: SeparableExponentialCovariance,
     IndependentSourceCovariance.schema: IndependentSourceCovariance,
 }
@@ -186,7 +207,18 @@ _COHERENT_AXES: dict[str, tuple[str, ...]] = {
     "observation_intercept": ("observation",),
     "unresolved_observation_covariance": ("observation", "observation_column"),
 }
-_OPTIONAL_PRODUCTS = {"prolongation"}
+_OPTIONAL_PRODUCTS = frozenset({"prolongation"})
+# Two-dimensional products that stay Dask-backed on load: U_* is native by
+# state, the others are observation by state or observation by observation.
+_LAZY_PRODUCTS = frozenset(
+    {
+        "prolongation",
+        "effective_observation_operator",
+        "observation_state_cross_covariance",
+        "native_observation_covariance",
+        "unresolved_observation_covariance",
+    }
+)
 
 # Products in "1"; products linear in H share its units; quadratic ones use (u)^2.
 _DIMENSIONLESS = {"restriction", "prolongation", "state_covariance", "retained_mean", "retained_covariance"}
@@ -198,30 +230,9 @@ _LINEAR_IN_H = {
 }
 _QUADRATIC_IN_H = {"native_observation_covariance", "unresolved_observation_covariance"}
 
-_PRODUCTS_ROOT_ATTRS = {
-    "schema",
-    "schema_version",
-    "content_id",
-    "source_id",
-    "inputs_id",
-    "provenance",
-    "strategy",
-    "observation_covariance_view",
-}
-_COHERENT_ROOT_ATTRS = {
-    "schema",
-    "schema_version",
-    "content_id",
-    "source_id",
-    "inputs_id",
-    "provenance",
-    "strategy",
-    "native_family",
-    "reduction",
-    "native_identity",
-}
 NATIVE_FAMILY = "gaussian"
 REDUCTION_KIND = "exact_gaussian_conditional"
+_AXES_NODE = {PRODUCTS_SCHEMA: "products", COHERENT_SCHEMA: "reduction"}
 
 _RESERVED_NAMES = {
     *_PRODUCT_AXES,
@@ -249,9 +260,8 @@ class NativeCovarianceProductsArtifact:
             read-only.
 
     Notes:
-        Identities are not stored on the object; :func:`source_id` and
-        :func:`content_id` compute them from current content. The contained
-        DataArrays are borrowed and remain mutable.
+        :attr:`source_id` is computed from current content, never cached.
+        The contained DataArrays are borrowed and remain mutable.
     """
 
     products: NativeCovarianceProducts
@@ -265,6 +275,158 @@ class NativeCovarianceProductsArtifact:
         if not isinstance(self.products, NativeCovarianceProducts):
             raise TypeError("products must be NativeCovarianceProducts")
         object.__setattr__(self, "provenance", _frozen_json_object(self.provenance, "provenance"))
+
+    @property
+    def source_id(self) -> str:
+        """Return the identity of the inputs; see the module's Identity section.
+
+        Returns:
+            ``"sha256:"`` followed by a hexadecimal digest.
+        """
+        return _source_id(
+            self.covariance,
+            self.products.restriction,
+            self.inputs_id,
+            observation_dim=str(self.products.effective_observation_operator.dims[0]),
+        )
+
+    def with_prolongation(self, *, rhs_block_size: int = 64) -> NativeCovarianceProductsArtifact:
+        """Return this artifact with ``U_*`` present, rebuilding it if needed.
+
+        ``U_* = B Pi.T C_alpha^-1`` is rebuilt from the embedded covariance
+        configuration, the stored ``Pi`` and ``C_alpha`` with
+        :func:`~openghg_inversions.basis.covariance_products.covariance_natural_prolongation`.
+        The result matches the stored ``U_*`` up to floating-point roundoff.
+        This artifact is not mutated.
+
+        Args:
+            rhs_block_size: Retained states per covariance application.
+
+        Returns:
+            ``self`` if ``U_*`` is present, otherwise a new artifact with the
+            rebuilt ``U_*``. :attr:`source_id` is unchanged.
+        """
+        if self.products.prolongation is not None:
+            return self
+        prolongation = covariance_natural_prolongation(
+            self.covariance,
+            self.products.restriction,
+            self.products.state_covariance,
+            rhs_block_size=rhs_block_size,
+        )
+        return replace(self, products=replace(self.products, prolongation=prolongation))
+
+    def to_datatree(
+        self,
+        *,
+        include_prolongation: bool = True,
+        prolongation_dtype: ProlongationDtype = "float64",
+    ) -> xr.DataTree:
+        """Encode the artifact as a versioned DataTree.
+
+        Lazy payloads are computed once; a sparse restriction stays sparse.
+        The artifact is not mutated. The tree is checked against the layout
+        schemas before it is returned.
+
+        Args:
+            include_prolongation: Store the dense ``U_*``. When false, it can
+                be rebuilt after loading with :meth:`with_prolongation`.
+            prolongation_dtype: Storage precision of ``U_*``. ``"float32"``
+                halves its size; ``U_*`` only lifts retained values into
+                native space, so its rounding does not reach ``H_alpha`` or
+                ``A``. Every other product is stored as float64.
+
+        Returns:
+            The encoded tree, with a ``source_id`` root attribute.
+
+        Raises:
+            ValueError: If labels, units, names or dtypes cannot be stored
+                under the layout, or ``U_*`` is requested but absent.
+        """
+        tree = _encode_products(
+            self, include_prolongation=include_prolongation, prolongation_dtype=prolongation_dtype
+        )
+        _read_layout(tree, PRODUCTS_SCHEMA)
+        return tree
+
+    def save(
+        self,
+        path: str | Path,
+        *,
+        include_prolongation: bool = True,
+        prolongation_dtype: ProlongationDtype = "float64",
+    ) -> None:
+        """Save the artifact to NetCDF or Zarr.
+
+        Args:
+            path: Destination ending in ``.nc`` or ``.zarr``.
+            include_prolongation: Store the dense ``U_*``.
+            prolongation_dtype: Storage precision of ``U_*``, ``"float64"``
+                or ``"float32"``. Every other product is stored as float64.
+        """
+        tree = self.to_datatree(
+            include_prolongation=include_prolongation, prolongation_dtype=prolongation_dtype
+        )
+        save_datatree(tree, path)
+
+    @classmethod
+    def from_datatree(cls, tree: xr.DataTree) -> NativeCovarianceProductsArtifact:
+        """Validate a products tree and decode it.
+
+        Args:
+            tree: A tree in the products layout, in memory or lazily opened.
+
+        Returns:
+            The decoded artifact. Large products keep the backing of ``tree``
+            (see the module's Reading section).
+
+        Raises:
+            ValueError: If the layout, labels, checked values or ``source_id``
+                are invalid.
+        """
+        layout = _read_layout(tree, PRODUCTS_SCHEMA)
+        # The root schema allows only these two values.
+        stored_view = tree.attrs["observation_covariance_view"]
+        view: Literal["dense", "diagonal"] = "diagonal" if stored_view == "diagonal" else "dense"
+        arrays = _decode_products(layout)
+        diagonal = "native_observation_covariance" if view == "diagonal" else None
+        _check_numerics(arrays, square="state_covariance", diagonal=diagonal)
+        products = NativeCovarianceProducts(
+            restriction=arrays["restriction"],
+            prolongation=arrays.get("prolongation"),
+            state_covariance=arrays["state_covariance"],
+            effective_observation_operator=arrays["effective_observation_operator"],
+            observation_state_cross_covariance=arrays["observation_state_cross_covariance"],
+            native_observation_covariance=arrays["native_observation_covariance"],
+            strategy=_nonempty_string(tree.attrs["strategy"], "strategy"),
+            observation_covariance_view=view,
+        )
+        artifact = cls(
+            products=products,
+            covariance=layout.covariance,
+            inputs_id=_nonempty_string(tree.attrs["inputs_id"], "inputs_id"),
+            provenance=_decode_json_object(tree.attrs["provenance"], "provenance"),
+        )
+        _check_source_id(tree, artifact.source_id)
+        return artifact
+
+    @classmethod
+    def load(cls, path: str | Path) -> NativeCovarianceProductsArtifact:
+        """Open and validate a products artifact; see the module's Reading section.
+
+        Args:
+            path: NetCDF or Zarr artifact written by :meth:`save`.
+
+        Returns:
+            The decoded artifact; ``products.prolongation`` is ``None`` when
+            the file does not store ``U_*``, and keeps its stored float32 or
+            float64 precision otherwise.
+
+        Raises:
+            ValueError: If the layout, labels, checked values or ``source_id``
+                are invalid.
+        """
+        return cls.from_datatree(open_datatree_lazy(path))
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -281,8 +443,8 @@ class CoherentReductionArtifact:
             read-only.
 
     Notes:
-        As for :class:`NativeCovarianceProductsArtifact`, identities are
-        computed from content rather than stored.
+        As for :class:`NativeCovarianceProductsArtifact`, :attr:`source_id`
+        is computed from content rather than stored on the object.
     """
 
     reduction: CoherentGaussianReduction
@@ -297,327 +459,99 @@ class CoherentReductionArtifact:
             raise TypeError("reduction must be a CoherentGaussianReduction")
         object.__setattr__(self, "provenance", _frozen_json_object(self.provenance, "provenance"))
 
+    @property
+    def source_id(self) -> str:
+        """Return the identity of the inputs; see the module's Identity section.
+
+        Returns:
+            ``"sha256:"`` followed by a hexadecimal digest.
+        """
+        return _source_id(
+            self.covariance,
+            self.reduction.restriction,
+            self.inputs_id,
+            observation_dim=str(self.reduction.effective_observation_operator.dims[0]),
+        )
+
+    def to_datatree(self) -> xr.DataTree:
+        """Encode the artifact as a versioned DataTree.
+
+        Returns:
+            The encoded tree, with a ``source_id`` root attribute, checked
+            against the layout schemas.
+
+        Raises:
+            ValueError: If labels, units, names or dtypes cannot be stored
+                under the layout, or the reduction has functional products.
+        """
+        tree = _encode_coherent(self)
+        _read_layout(tree, COHERENT_SCHEMA)
+        return tree
+
+    def save(self, path: str | Path) -> None:
+        """Save the artifact to NetCDF or Zarr.
+
+        Args:
+            path: Destination ending in ``.nc`` or ``.zarr``.
+        """
+        save_datatree(self.to_datatree(), path)
+
+    @classmethod
+    def from_datatree(cls, tree: xr.DataTree) -> CoherentReductionArtifact:
+        """Validate a coherent-reduction tree and decode it.
+
+        Args:
+            tree: A tree in the coherent-reduction layout, in memory or
+                lazily opened.
+
+        Returns:
+            The decoded artifact.
+
+        Raises:
+            ValueError: If the layout, labels, checked values or ``source_id``
+                are invalid.
+        """
+        layout = _read_layout(tree, COHERENT_SCHEMA)
+        arrays = _decode_products(layout)
+        _check_numerics(arrays, square="retained_covariance", diagonal=None)
+        reduction = CoherentGaussianReduction(
+            restriction=arrays["restriction"],
+            retained_mean=arrays["retained_mean"],
+            retained_covariance=arrays["retained_covariance"],
+            effective_observation_operator=arrays["effective_observation_operator"],
+            native_observation_mean=arrays["native_observation_mean"],
+            observation_intercept=arrays["observation_intercept"],
+            unresolved_observation_covariance=arrays["unresolved_observation_covariance"],
+            projection_strategy=_nonempty_string(tree.attrs["strategy"], "strategy"),
+            native_identity=_native_identity(tree.attrs["native_identity"]),
+        )
+        artifact = cls(
+            reduction=reduction,
+            covariance=layout.covariance,
+            inputs_id=_nonempty_string(tree.attrs["inputs_id"], "inputs_id"),
+            provenance=_decode_json_object(tree.attrs["provenance"], "provenance"),
+        )
+        _check_source_id(tree, artifact.source_id)
+        return artifact
+
+    @classmethod
+    def load(cls, path: str | Path) -> CoherentReductionArtifact:
+        """Open and validate a coherent-reduction artifact.
+
+        Args:
+            path: NetCDF or Zarr artifact written by :meth:`save`.
+
+        Returns:
+            The decoded artifact.
+
+        Raises:
+            ValueError: If the layout, labels, checked values or ``source_id``
+                are invalid.
+        """
+        return cls.from_datatree(open_datatree_lazy(path))
+
 
 Artifact = NativeCovarianceProductsArtifact | CoherentReductionArtifact
-
-
-# --- Public API ---------------------------------------------------------------------------
-
-
-def products_to_datatree(
-    artifact: NativeCovarianceProductsArtifact,
-    *,
-    include_prolongation: bool = True,
-    prolongation_dtype: ProlongationDtype = "float64",
-) -> xr.DataTree:
-    """Encode a products artifact as a versioned DataTree.
-
-    This is a named serialization boundary. Lazy payloads are computed once;
-    a sparse restriction stays sparse. The artifact is not mutated.
-
-    Args:
-        artifact: Products and binding metadata to encode.
-        include_prolongation: Store the dense ``U_*``. When false, it can be
-            rebuilt after loading with :func:`with_prolongation`.
-        prolongation_dtype: Storage precision of ``U_*``. ``"float32"``
-            halves its size; ``U_*`` only lifts retained values into native
-            space, so its rounding does not reach ``H_alpha`` or ``A``. Every
-            other product is stored as float64.
-
-    Returns:
-        The encoded tree, with ``source_id`` and ``content_id`` root
-        attributes.
-
-    Raises:
-        ValueError: If labels, units, names or dtypes cannot be stored under
-            the schema, or ``U_*`` is requested but absent.
-    """
-    tree = _encode_products(
-        artifact, include_prolongation=include_prolongation, prolongation_dtype=prolongation_dtype
-    )
-    tree.attrs["content_id"] = _digest_tree(tree)
-    return tree
-
-
-def coherent_to_datatree(artifact: CoherentReductionArtifact) -> xr.DataTree:
-    """Encode a coherent-reduction artifact as a versioned DataTree.
-
-    Args:
-        artifact: Coherent reduction and binding metadata to encode.
-
-    Returns:
-        The encoded tree, with ``source_id`` and ``content_id`` root
-        attributes.
-
-    Raises:
-        ValueError: If labels, units, names or dtypes cannot be stored under
-            the schema.
-    """
-    tree = _encode_coherent(artifact)
-    tree.attrs["content_id"] = _digest_tree(tree)
-    return tree
-
-
-def save_products(
-    artifact: NativeCovarianceProductsArtifact,
-    path: str | Path,
-    *,
-    include_prolongation: bool = True,
-    prolongation_dtype: ProlongationDtype = "float64",
-) -> None:
-    """Save a products artifact to NetCDF or Zarr.
-
-    Args:
-        artifact: Products and binding metadata to save.
-        path: Destination ending in ``.nc`` or ``.zarr``.
-        include_prolongation: Store the dense ``U_*``.
-        prolongation_dtype: Storage precision of ``U_*``, ``"float64"`` or
-            ``"float32"``. Every other product is stored as float64.
-    """
-    tree = products_to_datatree(
-        artifact, include_prolongation=include_prolongation, prolongation_dtype=prolongation_dtype
-    )
-    save_datatree(tree, path)
-
-
-def save_coherent_reduction(artifact: CoherentReductionArtifact, path: str | Path) -> None:
-    """Save a coherent-reduction artifact to NetCDF or Zarr.
-
-    Args:
-        artifact: Coherent reduction and binding metadata to save.
-        path: Destination ending in ``.nc`` or ``.zarr``.
-    """
-    save_datatree(coherent_to_datatree(artifact), path)
-
-
-def load_products(path: str | Path) -> NativeCovarianceProductsArtifact:
-    """Load and validate a products artifact.
-
-    Args:
-        path: NetCDF or Zarr artifact written by :func:`save_products`.
-
-    Returns:
-        The decoded artifact; ``products.prolongation`` is ``None`` when the
-        file does not store ``U_*``, and keeps its stored float32 or float64
-        precision otherwise.
-
-    Raises:
-        ValueError: If the schema, labels, values or identities are invalid.
-    """
-    return products_from_datatree(open_datatree_loaded(path))
-
-
-def load_coherent_reduction(path: str | Path) -> CoherentReductionArtifact:
-    """Load and validate a coherent-reduction artifact.
-
-    Args:
-        path: NetCDF or Zarr artifact written by
-            :func:`save_coherent_reduction`.
-
-    Returns:
-        The decoded artifact.
-
-    Raises:
-        ValueError: If the schema, labels, values or identities are invalid.
-    """
-    return coherent_from_datatree(open_datatree_loaded(path))
-
-
-def products_from_datatree(tree: xr.DataTree) -> NativeCovarianceProductsArtifact:
-    """Validate a products tree completely, then decode it.
-
-    Args:
-        tree: Eagerly loaded tree in the products schema.
-
-    Returns:
-        The decoded artifact.
-
-    Raises:
-        ValueError: If the schema, labels, values or identities are invalid.
-    """
-    _check_root(tree, PRODUCTS_SCHEMA, _PRODUCTS_ROOT_ATTRS, axes_node="products")
-    stored_digest = _digest_tree(tree)
-    view = tree.attrs["observation_covariance_view"]
-    if view not in ("dense", "diagonal"):
-        raise ValueError(f"Unsupported observation_covariance_view {view!r}")
-    schema = _products_schema(view)
-    covariance = _decode_covariance(tree.children["covariance"])
-    arrays = _decode_axes_node(tree.children["products"], schema, optional=_OPTIONAL_PRODUCTS)
-    _check_covariance_binding(covariance, arrays["restriction"])
-    _check_units(arrays)
-    diagonal = "native_observation_covariance" if view == "diagonal" else None
-    _check_numerics(arrays, square="state_covariance", diagonal=diagonal)
-    products = NativeCovarianceProducts(
-        restriction=arrays["restriction"],
-        prolongation=arrays.get("prolongation"),
-        state_covariance=arrays["state_covariance"],
-        effective_observation_operator=arrays["effective_observation_operator"],
-        observation_state_cross_covariance=arrays["observation_state_cross_covariance"],
-        native_observation_covariance=arrays["native_observation_covariance"],
-        strategy=_nonempty_string(tree.attrs["strategy"], "strategy"),
-        observation_covariance_view=view,
-    )
-    artifact = NativeCovarianceProductsArtifact(
-        products=products,
-        covariance=covariance,
-        inputs_id=_nonempty_string(tree.attrs["inputs_id"], "inputs_id"),
-        provenance=_decode_json_object(tree.attrs["provenance"], "provenance"),
-    )
-    stored_prolongation = arrays.get("prolongation")
-    single_precision = stored_prolongation is not None and stored_prolongation.dtype == np.float32
-    _check_identities(
-        tree,
-        artifact,
-        stored_digest=stored_digest,
-        include_prolongation=stored_prolongation is not None,
-        prolongation_dtype="float32" if single_precision else "float64",
-    )
-    return artifact
-
-
-def coherent_from_datatree(tree: xr.DataTree) -> CoherentReductionArtifact:
-    """Validate a coherent-reduction tree completely, then decode it.
-
-    Args:
-        tree: Eagerly loaded tree in the coherent-reduction schema.
-
-    Returns:
-        The decoded artifact.
-
-    Raises:
-        ValueError: If the schema, labels, values or identities are invalid.
-    """
-    _check_root(tree, COHERENT_SCHEMA, _COHERENT_ROOT_ATTRS, axes_node="reduction")
-    stored_digest = _digest_tree(tree)
-    if tree.attrs["native_family"] != NATIVE_FAMILY or tree.attrs["reduction"] != REDUCTION_KIND:
-        raise ValueError("Unsupported native_family or reduction kind")
-    covariance = _decode_covariance(tree.children["covariance"])
-    arrays = _decode_axes_node(tree.children["reduction"], _COHERENT_AXES, optional=set())
-    _check_covariance_binding(covariance, arrays["restriction"])
-    _check_units(arrays)
-    _check_numerics(arrays, square="retained_covariance", diagonal=None)
-    reduction = CoherentGaussianReduction(
-        restriction=arrays["restriction"],
-        retained_mean=arrays["retained_mean"],
-        retained_covariance=arrays["retained_covariance"],
-        effective_observation_operator=arrays["effective_observation_operator"],
-        native_observation_mean=arrays["native_observation_mean"],
-        observation_intercept=arrays["observation_intercept"],
-        unresolved_observation_covariance=arrays["unresolved_observation_covariance"],
-        projection_strategy=_nonempty_string(tree.attrs["strategy"], "strategy"),
-        native_identity=_native_identity(tree.attrs["native_identity"]),
-    )
-    artifact = CoherentReductionArtifact(
-        reduction=reduction,
-        covariance=covariance,
-        inputs_id=_nonempty_string(tree.attrs["inputs_id"], "inputs_id"),
-        provenance=_decode_json_object(tree.attrs["provenance"], "provenance"),
-    )
-    _check_identities(
-        tree, artifact, stored_digest=stored_digest, include_prolongation=False, prolongation_dtype="float64"
-    )
-    return artifact
-
-
-def source_id(artifact: Artifact) -> str:
-    """Return the identity of an artifact's inputs.
-
-    The identity covers the covariance configuration, the restriction's
-    values, label values and own attributes (its projection provenance),
-    ``inputs_id`` and the state and observation dimensions. Coordinate
-    attributes such as units are shared with the other products and are
-    covered by :func:`content_id` instead. It ignores the observation-covariance view and whether
-    ``U_*`` is stored, so dense, diagonal and coherent artifacts built from
-    the same inputs share it.
-
-    Args:
-        artifact: A products or coherent-reduction artifact.
-
-    Returns:
-        ``"sha256:"`` followed by a hexadecimal digest.
-    """
-    restriction = (
-        artifact.products.restriction
-        if isinstance(artifact, NativeCovarianceProductsArtifact)
-        else artifact.reduction.restriction
-    )
-    observation_dim = _observation_dim(artifact)
-    restriction_group = _product_dataset("restriction", restriction)
-    # Label values identify Pi; coordinate attributes such as units are
-    # shared with other products on the axes node and are covered by content_id.
-    encoded_labels = encode_multiindexes_for_storage(xr.Dataset(coords=restriction.coords))
-    restriction_labels = xr.Dataset(
-        {str(name): xr.Variable(variable.dims, variable.values) for name, variable in encoded_labels.variables.items()},
-        attrs=encoded_labels.attrs,
-    )
-    header = {
-        "covariance": _digest_datasets([("covariance", artifact.covariance.to_dataset())]),
-        "restriction": _digest_datasets([("labels", restriction_labels), ("values", restriction_group)]),
-        "inputs_id": artifact.inputs_id,
-        "state_dim": str(restriction.dims[0]),
-        "observation_dim": observation_dim,
-    }
-    return "sha256:" + sha256(json.dumps(header, sort_keys=True).encode()).hexdigest()
-
-
-def content_id(
-    artifact: Artifact,
-    *,
-    include_prolongation: bool = True,
-    prolongation_dtype: ProlongationDtype = "float64",
-) -> str:
-    """Return the content identity an artifact would be saved with.
-
-    Args:
-        artifact: A products or coherent-reduction artifact.
-        include_prolongation: For a products artifact, whether ``U_*`` would
-            be stored. Ignored for a coherent artifact.
-        prolongation_dtype: For a products artifact, the precision ``U_*``
-            would be stored with. Ignored for a coherent artifact.
-
-    Returns:
-        ``"sha256:"`` followed by a hexadecimal digest of every stored value,
-        label and attribute except ``content_id`` itself.
-    """
-    if isinstance(artifact, NativeCovarianceProductsArtifact):
-        return _digest_tree(
-            _encode_products(
-                artifact, include_prolongation=include_prolongation, prolongation_dtype=prolongation_dtype
-            )
-        )
-    return _digest_tree(_encode_coherent(artifact))
-
-
-def with_prolongation(
-    artifact: NativeCovarianceProductsArtifact,
-    *,
-    rhs_block_size: int = 64,
-) -> NativeCovarianceProductsArtifact:
-    """Return a products artifact whose ``U_*`` is present, rebuilding it if needed.
-
-    ``U_* = B Pi.T C_alpha^-1`` is rebuilt from the embedded covariance
-    configuration, the stored ``Pi`` and ``C_alpha`` with
-    :func:`~openghg_inversions.basis.covariance_products.covariance_natural_prolongation`.
-    The result matches the stored ``U_*`` up to floating-point roundoff. The
-    input artifact is not mutated.
-
-    Args:
-        artifact: A products artifact, typically loaded without ``U_*``.
-        rhs_block_size: Retained states per covariance application.
-
-    Returns:
-        ``artifact`` itself if ``U_*`` is present, otherwise a new artifact
-        with the rebuilt ``U_*``. ``source_id`` is unchanged.
-    """
-    if artifact.products.prolongation is not None:
-        return artifact
-    prolongation = covariance_natural_prolongation(
-        artifact.covariance,
-        artifact.products.restriction,
-        artifact.products.state_covariance,
-        rhs_block_size=rhs_block_size,
-    )
-    return replace(artifact, products=replace(artifact.products, prolongation=prolongation))
 
 
 # --- Encoding -----------------------------------------------------------------------------
@@ -629,7 +563,7 @@ def _encode_products(
     include_prolongation: bool,
     prolongation_dtype: str,
 ) -> xr.DataTree:
-    """Build the products tree without ``content_id``."""
+    """Build the products tree."""
     if prolongation_dtype not in _STORAGE_DTYPES["prolongation"]:
         raise ValueError(f"prolongation_dtype must be 'float64' or 'float32'; got {prolongation_dtype!r}")
     products = artifact.products
@@ -642,7 +576,9 @@ def _encode_products(
     }
     if include_prolongation:
         if products.prolongation is None:
-            raise ValueError("include_prolongation=True needs products with U_*; use with_prolongation first")
+            raise ValueError(
+                "include_prolongation=True needs products with U_*; call with_prolongation() first"
+            )
         arrays["prolongation"] = products.prolongation
     schema = _products_schema(products.observation_covariance_view)
     axes_node = _encode_axes_node(arrays, schema, dtypes={"prolongation": prolongation_dtype})
@@ -659,7 +595,7 @@ def _encode_products(
 
 
 def _encode_coherent(artifact: CoherentReductionArtifact) -> xr.DataTree:
-    """Build the coherent-reduction tree without ``content_id``."""
+    """Build the coherent-reduction tree."""
     reduction = artifact.reduction
     if reduction.functional_products is not None:
         raise ValueError(
@@ -699,7 +635,7 @@ def _assemble(
     tree.attrs.update(
         attrs,
         schema_version=SCHEMA_VERSION,
-        source_id=source_id(artifact),
+        source_id=artifact.source_id,
         inputs_id=artifact.inputs_id,
         provenance=json.dumps(dict(artifact.provenance), sort_keys=True),
     )
@@ -902,7 +838,7 @@ def _expected_dims(logical: tuple[str, ...], registry: Mapping[str, Any]) -> tup
 
 
 def _check_mirrors(axes: xr.Dataset, registry: Mapping[str, Any]) -> None:
-    """Require each column axis to copy its row axis's labels, order and attributes."""
+    """Require each column axis to copy its row axis's labels and order, and the attributes they share."""
     for column in ("state_column", "observation_column"):
         if column not in registry:
             continue
@@ -922,21 +858,22 @@ def _check_mirrors(axes: xr.Dataset, registry: Mapping[str, Any]) -> None:
             raise ValueError(f"Column axis {column_dim!r} does not mirror every coordinate of {row_dim!r}")
         for row_name, column_name in names.items():
             row, mirror = axes.coords[row_name], axes.coords[column_name]
-            if not np.array_equal(row.values, mirror.values) or not _attrs_equal(row.attrs, mirror.attrs):
+            same_values = np.array_equal(row.values, mirror.values)
+            if not same_values or not _shared_attrs_equal(row.attrs, mirror.attrs):
                 raise ValueError(f"Column coordinate {column_name!r} is not an exact copy of {row_name!r}")
 
 
-def _attrs_equal(first: Mapping[Any, Any], second: Mapping[Any, Any]) -> bool:
-    """Compare attribute mappings, treating array-valued attributes by value.
+def _shared_attrs_equal(first: Mapping[Any, Any], second: Mapping[Any, Any]) -> bool:
+    """Compare the attributes two mappings share, treating array-valued attributes by value.
 
-    ``!=`` on dicts holding NumPy arrays raises instead of comparing. NetCDF
-    returns list and tuple attributes as arrays, so sequences and arrays
-    compare equal when their elements and shapes are.
+    Attributes only one side carries are ignored, so metadata added to a
+    stored coordinate does not break its mirror. ``!=`` on dicts holding
+    NumPy arrays raises instead of comparing. NetCDF returns list and tuple
+    attributes as arrays, so sequences and arrays compare equal when their
+    elements and shapes are.
     """
-    if set(first) != set(second):
-        return False
-    for key, value in first.items():
-        other = second[key]
+    for key in set(first) & set(second):
+        value, other = first[key], second[key]
         if isinstance(value, np.ndarray | list | tuple) or isinstance(other, np.ndarray | list | tuple):
             if not np.array_equal(np.asarray(value), np.asarray(other)):
                 return False
@@ -953,11 +890,104 @@ def _check_label_types(axes: xr.Dataset) -> None:
                 raise ValueError(f"Coordinate {name!r} must contain typed labels; object labels must be strings")
 
 
-# --- Decoding -----------------------------------------------------------------------------
+# --- Layout schemas -----------------------------------------------------------------------
 
 
-def _check_root(tree: xr.DataTree, schema: str, attrs: set[str], *, axes_node: str) -> None:
-    """Validate the root header and children before decoding anything."""
+def _root_schema(schema: str) -> DatasetSchema:
+    """Declare the header attributes an artifact root must carry.
+
+    Unknown attributes, such as a NetCDF ``history``, are allowed.
+    """
+    required: dict[str, AttrSchema] = {
+        "schema": AttrSchema(value=schema),
+        "schema_version": AttrSchema(value=SCHEMA_VERSION),
+        "source_id": AttrSchema(type=str),
+        "inputs_id": AttrSchema(type=str),
+        "provenance": AttrSchema(type=str),
+        "strategy": AttrSchema(type=str),
+    }
+    if schema == PRODUCTS_SCHEMA:
+        required["observation_covariance_view"] = AttrSchema(value="{dense|diagonal}")
+    else:
+        required["native_family"] = AttrSchema(value=NATIVE_FAMILY)
+        required["reduction"] = AttrSchema(value=REDUCTION_KIND)
+        required["native_identity"] = AttrSchema(type=str)
+    return DatasetSchema(attrs=AttrsSchema(required, require_all_keys=True, allow_extra_keys=True))
+
+
+def _axes_schema(dims: Iterable[str]) -> DatasetSchema:
+    """Declare the axes node: the logical-axis declaration and one index coordinate per axis dimension.
+
+    Applied after MultiIndexes are restored, so a MultiIndex axis is checked
+    as its restored index coordinate.
+    """
+    return DatasetSchema(
+        attrs=AttrsSchema({AXES_ATTR: AttrSchema(type=str)}, require_all_keys=True, allow_extra_keys=True),
+        coords=CoordsSchema({dim: DataArraySchema(dims=(dim,)) for dim in dims}, allow_extra_keys=True),
+    )
+
+
+def _product_schema(name: str, dims: tuple[str, ...], storage: object) -> DatasetSchema:
+    """Declare one product group: its variable's dtype, dimensions and storage attributes.
+
+    Dense products lie on their logical dimensions. A gathered restriction
+    lies on ``restriction_entry`` with an integer coordinate of flat indices
+    whose ``compress`` attribute names the dimensions it compresses.
+    """
+    attrs = AttrsSchema(
+        {ATTRS_ATTR: AttrSchema(type=str), STORAGE_ATTR: AttrSchema(value="{dense|gathered}")},
+        require_all_keys=True,
+        allow_extra_keys=True,
+    )
+    dtypes = list(_STORAGE_DTYPES.get(name, _DEFAULT_STORAGE_DTYPES))
+    if storage == "gathered":
+        compress = AttrSchema(value="{" + re.escape(" ".join(dims)) + "}")
+        return DatasetSchema(
+            data_vars={name: DataArraySchema(dtype=dtypes, dims=(GATHERED_DIM,), attrs=attrs)},
+            coords=CoordsSchema(
+                {
+                    GATHERED_DIM: DataArraySchema(
+                        dtype="integer",
+                        dims=(GATHERED_DIM,),
+                        attrs=AttrsSchema({"compress": compress}, allow_extra_keys=True),
+                    )
+                },
+                allow_extra_keys=True,
+            ),
+        )
+    return DatasetSchema(data_vars={name: DataArraySchema(dtype=dtypes, dims=dims, attrs=attrs)})
+
+
+def _validate(schema: DatasetSchema, data: xr.Dataset, *, label: str) -> None:
+    """Check metadata against a schema, collecting every error; values are never computed."""
+    context = ValidationContext(mode="lazy")
+    try:
+        schema.validate(data, context=context)
+    except (SchemaError, ValueError) as error:
+        raise ValueError(f"{label} does not follow the covariance artifact layout: {error}") from error
+    if context.has_errors:
+        raise ValueError(
+            f"{label} does not follow the covariance artifact layout. {context.result.get_error_summary()}"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _Layout:
+    """The validated parts of an artifact tree that decoding needs."""
+
+    covariance: SerializableCovariance
+    axes: xr.Dataset
+    product_dims: Mapping[str, tuple[str, ...]]
+    groups: Mapping[str, xr.Dataset]
+
+
+def _read_layout(tree: xr.DataTree, schema: str) -> _Layout:
+    """Check a tree against the layout and the relationships between its nodes.
+
+    Reads metadata, axis labels and the embedded covariance configuration; no
+    product values are computed. Unknown attributes, groups and variables are
+    ignored.
+    """
     if tree.attrs.get("schema") != schema:
         raise ValueError(f"Expected schema {schema!r}; got {tree.attrs.get('schema')!r}")
     if tree.attrs.get("schema_version") != SCHEMA_VERSION:
@@ -965,53 +995,63 @@ def _check_root(tree: xr.DataTree, schema: str, attrs: set[str], *, axes_node: s
             f"Unsupported {schema} schema_version {tree.attrs.get('schema_version')!r}; this version reads "
             f"only version {SCHEMA_VERSION}. Recompute the products or reduction and save it again."
         )
-    _require_keys(set(tree.attrs), attrs, "root attribute")
-    _require_keys(set(tree.children), {"covariance", axes_node}, "root child")
-    if tree.to_dataset(inherit=False).variables:
-        raise ValueError("The artifact root must not contain variables")
+    _validate(_root_schema(schema), tree.to_dataset(inherit=False), label="The artifact root")
+    axes_name = _AXES_NODE[schema]
+    for child in ("covariance", axes_name):
+        if child not in tree.children:
+            raise ValueError(f"Missing root group {child!r}")
+    logical = (
+        _products_schema(str(tree.attrs["observation_covariance_view"]))
+        if schema == PRODUCTS_SCHEMA
+        else _COHERENT_AXES
+    )
+    covariance = _decode_covariance(tree.children["covariance"])
 
-
-def _decode_covariance(node: xr.DataTree) -> SerializableCovariance:
-    """Restore the embedded covariance action through its own schema."""
-    if node.children:
-        raise ValueError("Unexpected covariance child group")
-    dataset = node.to_dataset(inherit=False)
-    covariance_type = _COVARIANCE_TYPES.get(str(dataset.attrs.get("schema")))
-    if covariance_type is None:
-        raise ValueError(f"Unsupported covariance configuration schema {dataset.attrs.get('schema')!r}")
-    return covariance_type.from_dataset(dataset)
-
-
-def _decode_axes_node(
-    node: xr.DataTree,
-    schema: Mapping[str, tuple[str, ...]],
-    *,
-    optional: set[str],
-) -> dict[str, xr.DataArray]:
-    """Validate the axes node and its product groups, returning labelled products."""
+    node = tree.children[axes_name]
     raw_axes = node.to_dataset(inherit=False)
-    _require_keys(set(raw_axes.attrs), {AXES_ATTR} | ({MULTIINDEX_DIMS_ATTR} & set(raw_axes.attrs)), "axes attribute")
-    if raw_axes.data_vars:
-        raise ValueError("The axes node must not contain data variables")
+    if AXES_ATTR not in raw_axes.attrs:
+        raise ValueError(f"The {axes_name!r} group is missing its {AXES_ATTR!r} declaration")
     registry = _decode_json_object(raw_axes.attrs[AXES_ATTR], AXES_ATTR)
     axes = restore_declared_multiindexes(raw_axes, strict=MULTIINDEX_DIMS_ATTR in raw_axes.attrs)
+    axes = axes.drop_vars(list(axes.data_vars))
+    axes.attrs = {AXES_ATTR: raw_axes.attrs[AXES_ATTR]}
+    declared = _check_registry(registry)
+    _validate(_axes_schema(declared), axes, label=f"The {axes_name!r} group")
+    for dim in declared:
+        if dim not in axes.indexes:
+            raise ValueError(f"Axis dimension {dim!r} has no index coordinate")
     axes.attrs = {}
-    _check_registry(registry, axes)
     _check_mirrors(axes, registry)
 
-    present = set(node.children)
-    _require_keys(present, set(schema) - (optional - present), "product group")
-    arrays = {}
-    for name in present:
-        expected_dims = _expected_dims(schema[name], registry)
-        arrays[name] = _decode_product(node.children[name], name, expected_dims, axes)
-    return arrays
+    product_dims: dict[str, tuple[str, ...]] = {}
+    groups: dict[str, xr.Dataset] = {}
+    for name, axis_names in logical.items():
+        if name not in node.children:
+            if name in _OPTIONAL_PRODUCTS:
+                continue
+            raise ValueError(f"Missing product group {name!r}")
+        dims = _expected_dims(axis_names, registry)
+        group = node.children[name].to_dataset(inherit=False)
+        storage = group[name].attrs.get(STORAGE_ATTR) if name in group.data_vars else None
+        if storage == "gathered" and name != "restriction":
+            raise ValueError(f"Only the restriction may use gathered storage; {name!r} does")
+        _validate(_product_schema(name, dims, storage), group, label=f"Product group {name!r}")
+        product_dims[name] = dims
+        groups[name] = group
+    _check_covariance_binding(covariance, axes, product_dims["restriction"][1:])
+    _check_units({name: group[name] for name, group in groups.items()})
+    return _Layout(covariance=covariance, axes=axes, product_dims=product_dims, groups=groups)
 
 
-def _check_registry(registry: Mapping[str, Any], axes: xr.Dataset) -> None:
-    """Validate the logical-axis declarations against the stored axes."""
+def _check_registry(registry: Mapping[str, Any]) -> list[str]:
+    """Validate the logical-axis declaration and return its dimension names."""
     required = {"native", "state", "observation"}
-    _require_keys(set(registry), required | ({"state_column", "observation_column"} & set(registry)), "logical axis")
+    missing = required - set(registry)
+    if missing:
+        raise ValueError(f"{AXES_ATTR} does not declare logical axis {sorted(missing)[0]!r}")
+    unknown = set(registry) - required - {"state_column", "observation_column"}
+    if unknown:
+        raise ValueError(f"{AXES_ATTR} declares unknown logical axis {sorted(unknown)[0]!r}")
     try:
         native = registry["native"]["dims"]
         dims = [*native, *(registry[axis]["dim"] for axis in registry if axis != "native")]
@@ -1024,74 +1064,72 @@ def _check_registry(registry: Mapping[str, Any], axes: xr.Dataset) -> None:
         raise ValueError(f"Malformed {AXES_ATTR} declaration") from exc
     if not all(isinstance(dim, str) and dim for dim in dims) or len(set(dims)) != len(dims):
         raise ValueError(f"{AXES_ATTR} must declare distinct non-empty dimension names")
-    _require_keys(set(map(str, axes.dims)), set(dims), "axis dimension")
-    for dim in dims:
-        if dim not in axes.indexes:
-            raise ValueError(f"Axis dimension {dim!r} has no index coordinate")
+    return dims
 
 
-def _decode_product(node: xr.DataTree, name: str, dims: tuple[str, ...], axes: xr.Dataset) -> xr.DataArray:
-    """Validate one product group and return its labelled DataArray."""
-    if node.children:
-        raise ValueError(f"Unexpected child group in {name!r}")
+def _decode_covariance(node: xr.DataTree) -> SerializableCovariance:
+    """Restore the embedded covariance action through its own schema."""
     dataset = node.to_dataset(inherit=False)
-    if dataset.attrs:
-        raise ValueError(f"Unexpected attribute on product group {name!r}")
-    _require_keys(set(dataset.data_vars), {name}, f"{name} variable")
+    covariance_type = _COVARIANCE_TYPES.get(str(dataset.attrs.get("schema")))
+    if covariance_type is None:
+        raise ValueError(f"Unsupported covariance configuration schema {dataset.attrs.get('schema')!r}")
+    return covariance_type.from_dataset(dataset.load())
+
+
+# --- Decoding -----------------------------------------------------------------------------
+
+
+def _decode_products(layout: _Layout) -> dict[str, xr.DataArray]:
+    """Return the labelled products, reading small ones at once and keeping large ones lazy."""
+    return {
+        name: _decode_product(layout.groups[name], name, dims, layout.axes)
+        for name, dims in layout.product_dims.items()
+    }
+
+
+def _decode_product(dataset: xr.Dataset, name: str, dims: tuple[str, ...], axes: xr.Dataset) -> xr.DataArray:
+    """Return one validated product group as a labelled DataArray."""
     variable = dataset[name].variable
-    allowed_attrs = {ATTRS_ATTR, STORAGE_ATTR} | ({"units"} & set(variable.attrs))
-    _require_keys(set(variable.attrs), allowed_attrs, f"{name} attribute")
-    allowed_dtypes = _STORAGE_DTYPES.get(name, _DEFAULT_STORAGE_DTYPES)
-    if variable.dtype.name not in allowed_dtypes:
-        raise ValueError(f"{name} must be stored as {' or '.join(sorted(allowed_dtypes))}; got {variable.dtype}")
     attrs = dict(_decode_json_object(variable.attrs[ATTRS_ATTR], f"{name} attributes"))
     if "units" in variable.attrs:
         attrs["units"] = str(variable.attrs["units"])
 
-    storage = variable.attrs[STORAGE_ATTR]
     coordinate_names = {str(key) for key in dataset.coords}
     scalars = {key for key in coordinate_names if dataset.coords[key].ndim == 0}
     shape = tuple(axes.sizes[dim] for dim in dims)
-    if storage == "gathered":
-        if name != "restriction":
-            raise ValueError(f"Only the restriction may use gathered storage; {name!r} does")
-        _require_keys(coordinate_names - scalars, {GATHERED_DIM}, f"{name} coordinate")
-        if variable.dims != (GATHERED_DIM,):
-            raise ValueError(f"Gathered {name} must lie on {GATHERED_DIM!r}")
-        indices = dataset.coords[GATHERED_DIM]
-        if indices.attrs != {"compress": " ".join(dims)}:
-            raise ValueError(f"Gathered {name} must compress dimensions {' '.join(dims)!r}")
-        flat = np.asarray(indices.values)
+    if variable.attrs[STORAGE_ATTR] == "gathered":
+        extra = coordinate_names - scalars - {GATHERED_DIM}
+        if extra:
+            raise ValueError(f"Gathered {name} must not carry coordinate {sorted(extra)[0]!r}")
+        flat = np.asarray(dataset.coords[GATHERED_DIM].values)
         size = int(np.prod(shape))
-        if flat.dtype.kind not in "iu" or (flat.size and (flat[0] < 0 or flat[-1] >= size)):
+        if flat.size and (flat[0] < 0 or flat[-1] >= size):
             raise ValueError(f"Gathered {name} indices must be integers within the restriction shape")
         if flat.size > 1 and not np.all(np.diff(flat) > 0):
             raise ValueError(f"Gathered {name} indices must be unique and increasing")
         data: Any = COO(np.vstack(np.unravel_index(flat, shape)), np.asarray(variable.values), shape=shape)
-    elif storage == "dense":
+    else:
         if coordinate_names - scalars:
             raise ValueError(f"Product group {name!r} must not carry axis coordinates")
-        if variable.dims != dims:
-            raise ValueError(f"{name} must have dimensions {dims!r}; got {variable.dims!r}")
-        data = np.asarray(variable.values)
-    else:
-        raise ValueError(f"Unsupported {name} storage {storage!r}")
+        lazy = name in _LAZY_PRODUCTS and len(dims) > 1
+        data = variable.data if lazy else np.asarray(variable.values)
 
     on_dims = axes.drop_vars([key for key, coordinate in axes.coords.items() if not set(coordinate.dims) <= set(dims)])
     array = xr.DataArray(data, dims=dims, coords=on_dims.coords, name=name, attrs=attrs)
-    return array.assign_coords({key: dataset.coords[key] for key in scalars})
+    return array.assign_coords({key: dataset.coords[key].load() for key in scalars})
 
 
-def _check_covariance_binding(covariance: SerializableCovariance, restriction: xr.DataArray) -> None:
+def _check_covariance_binding(
+    covariance: SerializableCovariance, axes: xr.Dataset, native_dims: tuple[str, ...]
+) -> None:
     """Require the embedded covariance to act on exactly the stored native axes."""
-    native_dims = tuple(str(dim) for dim in restriction.dims[1:])
     if tuple(covariance.native_dims) != native_dims:
         raise ValueError(
             f"Embedded covariance acts on {tuple(covariance.native_dims)!r}, not the stored native axes {native_dims!r}"
         )
     configured = covariance.to_dataset()
     for dim in native_dims:
-        if dim not in configured.indexes or not configured.indexes[dim].equals(restriction.get_index(dim)):
+        if dim not in configured.indexes or not configured.indexes[dim].equals(axes.indexes[dim]):
             raise ValueError(f"Embedded covariance labels on {dim!r} differ from the stored native axis")
 
 
@@ -1111,8 +1149,10 @@ def _check_units(arrays: Mapping[str, xr.DataArray]) -> None:
 
 
 def _check_numerics(arrays: Mapping[str, xr.DataArray], *, square: str, diagonal: str | None) -> None:
-    """Check finite values, a symmetric positive-definite ``C_alpha`` and a nonnegative diagonal."""
+    """Check values read at once: finite, a symmetric positive-definite ``C_alpha`` and a nonnegative diagonal."""
     for name, array in arrays.items():
+        if is_dask_collection(array.data):
+            continue
         stored = array.data.data if isinstance(array.data, COO) else np.asarray(array.data)
         if not np.all(np.isfinite(stored)):
             raise ValueError(f"{name} must contain only finite values")
@@ -1128,44 +1168,105 @@ def _check_numerics(arrays: Mapping[str, xr.DataArray], *, square: str, diagonal
         raise ValueError(f"{diagonal} must be nonnegative")
 
 
-def _check_identities(
-    tree: xr.DataTree,
+def _check_source_id(tree: xr.DataTree, recomputed: str) -> None:
+    """Require the stored ``source_id`` to match the decoded covariance, ``Pi`` and ``inputs_id``."""
+    if tree.attrs["source_id"] != recomputed:
+        raise ValueError(
+            "Stored source_id does not match the artifact's covariance, restriction and inputs_id"
+        )
+
+
+# --- Identity -----------------------------------------------------------------------------
+
+
+def _source_id(
+    covariance: SerializableCovariance,
+    restriction: xr.DataArray,
+    inputs_id: str,
+    *,
+    observation_dim: str,
+) -> str:
+    """Digest the covariance configuration, logical ``Pi``, ``inputs_id`` and the state and observation dims."""
+    header = {
+        "covariance": _digest_datasets([("covariance", covariance.to_dataset())]),
+        "restriction": _restriction_digest(restriction),
+        "inputs_id": inputs_id,
+        "state_dim": str(restriction.dims[0]),
+        "observation_dim": observation_dim,
+    }
+    return "sha256:" + sha256(json.dumps(header, sort_keys=True).encode()).hexdigest()
+
+
+def _restriction_digest(restriction: xr.DataArray) -> str:
+    """Digest ``Pi`` as a logical array, whether it is stored dense or sparse.
+
+    Covers its dimensions, shape, label values, own attributes and its
+    nonzero entries as row-major flat indices with float64 values. Explicit
+    zeros in a sparse ``Pi`` are dropped, so dense and sparse ``Pi`` with
+    equal values hash alike. Coordinate attributes such as units are shared
+    with the other products and are not included.
+    """
+    (data,) = compute(restriction.data)
+    if isinstance(data, SparseArray):
+        coo = COO(data)
+        if coo.fill_value != 0:
+            raise ValueError("A sparse restriction must use a zero fill value")
+        flat = np.empty(0, np.int64)
+        if coo.nnz:
+            flat = np.ravel_multi_index(coo.coords, coo.shape).astype(np.int64)
+        values = np.asarray(coo.data, dtype=np.float64)
+    else:
+        dense = np.asarray(data, dtype=np.float64)
+        flat = np.flatnonzero(dense).astype(np.int64)
+        values = dense.ravel()[flat]
+    keep = values != 0.0
+    flat, values = flat[keep], values[keep]
+    order = np.argsort(flat, kind="stable")
+    flat, values = flat[order], values[order]
+
+    encoded_labels = encode_multiindexes_for_storage(xr.Dataset(coords=restriction.coords))
+    labels = xr.Dataset(
+        {
+            str(name): xr.Variable(variable.dims, variable.values)
+            for name, variable in encoded_labels.variables.items()
+        },
+        attrs=encoded_labels.attrs,
+    )
+    digest = sha256()
+    digest.update(_digest_datasets([("labels", labels)]).encode())
+    header = {
+        "dims": [str(dim) for dim in restriction.dims],
+        "shape": list(restriction.shape),
+        "attrs": _json_value(dict(restriction.attrs)),
+    }
+    digest.update(json.dumps(header, sort_keys=True).encode())
+    digest.update(flat.astype("<i8").tobytes())
+    digest.update(values.astype("<f8").tobytes())
+    return digest.hexdigest()
+
+
+def _content_id(
     artifact: Artifact,
     *,
-    stored_digest: str,
-    include_prolongation: bool,
-    prolongation_dtype: ProlongationDtype,
-) -> None:
-    """Require the stored identities to match both the stored tree and the decoded content.
+    include_prolongation: bool = True,
+    prolongation_dtype: ProlongationDtype = "float64",
+) -> str:
+    """Digest everything an artifact would store; for tests and diagnostics, never stored.
 
-    ``stored_digest`` is the digest of the tree as stored, taken before
-    decoding, so any field that decoding would discard (an unknown
-    covariance attribute, say) still changes it. The decoded content must
-    then re-encode to the same identity, so decoding lost nothing either.
+    Computing it reads every product, including lazily loaded ones.
     """
-    if tree.attrs["content_id"] != stored_digest:
-        raise ValueError("Stored content_id does not match the stored tree; the file was altered")
-    if tree.attrs["source_id"] != source_id(artifact):
-        raise ValueError("Stored source_id does not match the artifact's covariance, restriction and inputs_id")
-    stored_content = content_id(
-        artifact, include_prolongation=include_prolongation, prolongation_dtype=prolongation_dtype
-    )
-    if tree.attrs["content_id"] != stored_content:
-        raise ValueError("Stored content_id does not match the artifact content; the file was altered")
+    if isinstance(artifact, NativeCovarianceProductsArtifact):
+        tree = _encode_products(
+            artifact, include_prolongation=include_prolongation, prolongation_dtype=prolongation_dtype
+        )
+    else:
+        tree = _encode_coherent(artifact)
+    nodes = sorted(tree.subtree, key=lambda node: node.path)
+    datasets = [(node.path, node.to_dataset(inherit=False)) for node in nodes]
+    return "sha256:" + _digest_datasets(datasets)
 
 
 # --- Digests and small helpers ------------------------------------------------------------
-
-
-def _digest_tree(tree: xr.DataTree) -> str:
-    """Digest every node of a tree except the root ``content_id``."""
-    datasets = []
-    for node in sorted(tree.subtree, key=lambda item: item.path):
-        dataset = node.to_dataset(inherit=False)
-        if node.is_root:
-            dataset.attrs = {key: value for key, value in dataset.attrs.items() if key != "content_id"}
-        datasets.append((node.path, dataset))
-    return "sha256:" + _digest_datasets(datasets)
 
 
 def _digest_datasets(datasets: Iterable[tuple[str, xr.Dataset]]) -> str:
@@ -1234,16 +1335,6 @@ def _normalized_values(values: np.ndarray, name: str) -> tuple[str, bytes]:
     raise ValueError(f"Variable {name!r} has unsupported dtype {values.dtype}")
 
 
-def _observation_dim(artifact: Artifact) -> str:
-    """Return the observation dimension of an artifact."""
-    operator = (
-        artifact.products.effective_observation_operator
-        if isinstance(artifact, NativeCovarianceProductsArtifact)
-        else artifact.reduction.effective_observation_operator
-    )
-    return str(operator.dims[0])
-
-
 def _check_binding_fields(covariance: object, inputs_id: object) -> None:
     """Validate the covariance type and ``inputs_id`` of an artifact."""
     if not isinstance(covariance, SeparableExponentialCovariance | IndependentSourceCovariance):
@@ -1284,15 +1375,3 @@ def _decode_json_object(raw: object, name: str) -> Mapping[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"{name} must be a JSON object")
     return value
-
-
-def _require_keys(actual: set[Any], expected: set[str], context: str) -> None:
-    """Require exactly the expected keys, naming the first difference."""
-    actual = {str(key) for key in actual}
-    extra = actual - expected
-    missing = expected - actual
-    if extra:
-        raise ValueError(f"Unexpected {context} {sorted(extra)[0]!r}")
-    if missing:
-        raise ValueError(f"Missing {context} {sorted(missing)[0]!r}")
-

@@ -282,11 +282,6 @@ mathematical contracts and eager-computation boundaries.
    openghg_inversions.coherent_reduction.marginalise_functional_states
    openghg_inversions.covariance_artifacts.NativeCovarianceProductsArtifact
    openghg_inversions.covariance_artifacts.CoherentReductionArtifact
-   openghg_inversions.covariance_artifacts.save_products
-   openghg_inversions.covariance_artifacts.load_products
-   openghg_inversions.covariance_artifacts.save_coherent_reduction
-   openghg_inversions.covariance_artifacts.load_coherent_reduction
-   openghg_inversions.covariance_artifacts.with_prolongation
    openghg_inversions.observation_error.ObservationCovariance
    openghg_inversions.observation_error.prepare_low_rank_aggregation_error
    openghg_inversions.observation_error.resolve_aggregation_error
