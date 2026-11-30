@@ -1,0 +1,6 @@
+openghg\_inversions.region\_maps
+================================
+
+.. automodule:: openghg_inversions.region_maps
+   :members:
+   :show-inheritance:

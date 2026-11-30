@@ -522,6 +522,7 @@
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.native_covariance.html">openghg_inversions.native_covariance</a></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.native_flux.html">openghg_inversions.native_flux</a></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.observation_error.html">openghg_inversions.observation_error</a></li>
+<li class="toctree-l2"><a class="reference internal" href="openghg_inversions.region_maps.html">openghg_inversions.region_maps</a></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.serialization.html">openghg_inversions.serialization</a></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.sigma.html">openghg_inversions.sigma</a></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.source_covariance.html">openghg_inversions.source_covariance</a></li>
@@ -1532,7 +1533,9 @@ exactly, including case. Returns a path without reading the map.</p>
 <dl class="py function">
 <dt class="sig sig-object py" id="openghg_inversions.basis.load_basis_support_map">
 <span class="sig-name descname"><span class="pre">load_basis_support_map</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">variable</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.basis.load_basis_support_map" title="Link to this definition">#</a></dt>
-<dd><p>Eagerly read one labelled map and close its exact selected file.</p>
+<dd><p>Eagerly read one region map and close its exact selected file.</p>
+<p>This is <a class="reference internal" href="openghg_inversions.region_maps.html#openghg_inversions.region_maps.load_region_map" title="openghg_inversions.region_maps.load_region_map"><code class="xref py py-func docutils literal notranslate"><span class="pre">openghg_inversions.region_maps.load_region_map()</span></code></a> with a
+required variable, so it shares the country-file HDF5 backend fallbacks.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
@@ -1546,7 +1549,11 @@ variable attributes where both supply the same key. No grid alignment
 or class interpretation is performed here.</p>
 </dd>
 <dt class="field-odd">Raises<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#KeyError" title="(in Python v3.15)"><strong>KeyError</strong></a> – If the selected variable is absent.</p>
+<dd class="field-odd"><ul class="simple">
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#FileNotFoundError" title="(in Python v3.15)"><strong>FileNotFoundError</strong></a> – If <code class="docutils literal notranslate"><span class="pre">path</span></code> does not exist.</p></li>
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#OSError" title="(in Python v3.15)"><strong>OSError</strong></a> – If no reader can open the file.</p></li>
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#KeyError" title="(in Python v3.15)"><strong>KeyError</strong></a> – If the selected variable is absent.</p></li>
+</ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
 <dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>

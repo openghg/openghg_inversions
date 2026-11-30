@@ -522,6 +522,7 @@
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.native_covariance.html">openghg_inversions.native_covariance</a></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.native_flux.html">openghg_inversions.native_flux</a></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.observation_error.html">openghg_inversions.observation_error</a></li>
+<li class="toctree-l2"><a class="reference internal" href="openghg_inversions.region_maps.html">openghg_inversions.region_maps</a></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.serialization.html">openghg_inversions.serialization</a></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.sigma.html">openghg_inversions.sigma</a></li>
 <li class="toctree-l2"><a class="reference internal" href="openghg_inversions.source_covariance.html">openghg_inversions.source_covariance</a></li>
@@ -625,20 +626,62 @@ Defaults to ffill (forward fill)</p></li>
 </dl>
 </dd></dl>
 
+<dl class="py data">
+<dt class="sig sig-object py" id="openghg_inversions.utils.OPEN_DS_ENGINES">
+<span class="sig-name descname"><span class="pre">OPEN_DS_ENGINES</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><span class="pre">tuple</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/builtins/constants.html#None" title="(in Python v3.15)"><span class="pre">None</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><span class="p"><span class="pre">...</span></span><span class="p"><span class="pre">]</span></span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">(None,</span> <span class="pre">'h5netcdf')</span></span><a class="headerlink" href="#openghg_inversions.utils.OPEN_DS_ENGINES" title="Link to this definition">#</a></dt>
+<dd><p>Default xarray backends tried, in order, when eagerly opening one file.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="openghg_inversions.utils.format_open_failures">
+<span class="sig-name descname"><span class="pre">format_open_failures</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">failures</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.utils.format_open_failures" title="Link to this definition">#</a></dt>
+<dd><p>Summarise failed open attempts as <code class="docutils literal notranslate"><span class="pre">label:</span> <span class="pre">ErrorType:</span> <span class="pre">message</span></code> entries.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><p><strong>failures</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence" title="(in Python v3.15)"><em>Sequence</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><em>tuple</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#BaseException" title="(in Python v3.15)"><em>BaseException</em></a><em>]</em><em>]</em>) – Pairs of backend label and the error it raised, in attempt order.</p>
+</dd>
+<dt class="field-even">Returns<span class="colon">:</span></dt>
+<dd class="field-even"><p>Semicolon-separated summary for warnings and error messages.</p>
+</dd>
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)">str</a></p>
+</dd>
+</dl>
+</dd></dl>
+
 <dl class="py function">
 <dt class="sig sig-object py" id="openghg_inversions.utils.open_ds">
-<span class="sig-name descname"><span class="pre">open_ds</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">path</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">chunks</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">combine</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'by_coords'</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.utils.open_ds" title="Link to this definition">#</a></dt>
-<dd><p>Efficiently open xarray Datasets.</p>
+<span class="sig-name descname"><span class="pre">open_ds</span></span><span class="sig-paren">(</span>
+
+<dl>
+<dd><em class="sig-param"><span class="n"><span class="pre">path</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">chunks</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">combine</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'by_coords'</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">engines</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">(None,</span> <span class="pre">'h5netcdf')</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">decode_coords</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">True</span></span></em>,</dd>
+</dl>
+
+<span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.utils.open_ds" title="Link to this definition">#</a></dt>
+<dd><p>Open a NetCDF file eagerly, or files lazily when <code class="docutils literal notranslate"><span class="pre">chunks</span></code> is given.</p>
+<p>Without <code class="docutils literal notranslate"><span class="pre">chunks</span></code> this is the eager read boundary for one file: the data
+is loaded and the file closed before returning. Each backend in
+<code class="docutils literal notranslate"><span class="pre">engines</span></code> is tried in order; a later backend that succeeds emits a
+<code class="docutils literal notranslate"><span class="pre">RuntimeWarning</span></code> naming the earlier failures. This works around HDF5
+backend problems that affect only some installations.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>path</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/pathlib.html#pathlib.Path" title="(in Python v3.15)"><em>Path</em></a>) – Path to file to open.</p></li>
+<li><p><strong>path</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/pathlib.html#pathlib.Path" title="(in Python v3.15)"><em>Path</em></a>) – Path to file to open (or glob, when <code class="docutils literal notranslate"><span class="pre">chunks</span></code> is given).</p></li>
 <li><p><strong>chunks</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a><em> | </em><em>None</em>) – Size of chunks for each dimension, e.g. {‘lat’: 50, ‘lon’: 50}.
 Opens dataset with dask, such that it is opened ‘lazily’ and all of the data
 is not loaded into memory. Defaults to None - dataset is opened without dask.</p></li>
 <li><p><strong>combine</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'by_coords'</em><em>, </em><em>'nested'</em><em>]</em>) – Way in which the data should be combined (if using chunks), either:
 ‘by_coords’: order the datasets before concatenating (default)
 ‘nested’: concatenate datasets in the order supplied.</p></li>
+<li><p><strong>engines</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Sequence" title="(in Python v3.15)"><em>Sequence</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><em>None</em><em>]</em>) – xarray backends for the eager path, in order; <code class="docutils literal notranslate"><span class="pre">None</span></code> lets
+xarray choose. Ignored when <code class="docutils literal notranslate"><span class="pre">chunks</span></code> is given.</p></li>
+<li><p><strong>decode_coords</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'coordinates'</em><em>, </em><em>'all'</em><em>]</em>) – Passed to <code class="docutils literal notranslate"><span class="pre">xarray.open_dataset</span></code> on the eager path.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
@@ -646,6 +689,13 @@ is not loaded into memory. Defaults to None - dataset is opened without dask.</p
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p>xr.Dataset</p>
+</dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><ul class="simple">
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#FileNotFoundError" title="(in Python v3.15)"><strong>FileNotFoundError</strong></a> – If <code class="docutils literal notranslate"><span class="pre">path</span></code> does not exist (eager path; no backend
+    fallback is attempted).</p></li>
+<li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#OSError" title="(in Python v3.15)"><strong>OSError</strong></a> – If every backend fails, chained from the last failure.</p></li>
+</ul>
 </dd>
 </dl>
 </dd></dl>
@@ -735,6 +785,10 @@ overwrites <code class="docutils literal notranslate"><span class="pre">path</sp
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p>SimpleNamespace with attributes</p>
 </dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#KeyError" title="(in Python v3.15)"><strong>KeyError</strong></a> – If the file has neither a <code class="docutils literal notranslate"><span class="pre">country</span></code> nor a <code class="docutils literal notranslate"><span class="pre">region</span></code> variable,
+    or no <code class="docutils literal notranslate"><span class="pre">name</span></code> variable.</p>
+</dd>
 </dl>
 </dd></dl>
 
@@ -815,6 +869,8 @@ overwrites <code class="docutils literal notranslate"><span class="pre">path</sp
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.utils.combine_datasets"><code class="docutils literal notranslate"><span class="pre">combine_datasets()</span></code></a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.utils.OPEN_DS_ENGINES"><code class="docutils literal notranslate"><span class="pre">OPEN_DS_ENGINES</span></code></a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.utils.format_open_failures"><code class="docutils literal notranslate"><span class="pre">format_open_failures()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.utils.open_ds"><code class="docutils literal notranslate"><span class="pre">open_ds()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.utils.read_netcdfs"><code class="docutils literal notranslate"><span class="pre">read_netcdfs()</span></code></a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.utils.ncdf_encoding"><code class="docutils literal notranslate"><span class="pre">ncdf_encoding()</span></code></a></li>
