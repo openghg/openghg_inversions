@@ -1320,6 +1320,39 @@ def test_grouped_fixed_outer_gives_unmapped_inner_cells_their_own_inner_state(mo
     assert flat[1, 2] not in flat[np.asarray(outer_values) != 1].tolist() + [flat[1, 1], flat[2, 1]]
 
 
+def test_seeded_fixed_outer_quadtree_is_reproducible_and_labelled(monkeypatch, tmp_path):
+    """A seed reaches the fixed-outer inner fit, which then repeats with the same groups."""
+    sites, fluxes, region_classes = _tiny_region_constrained_inputs()
+    outer_path = tmp_path / "outer.nc"
+    outer_values = [[0, 0, 2, 2], [0, 1, 1, 2], [0, 1, 1, 2], [0, 0, 2, 2]]
+    xr.Dataset(
+        {"region": (("lat", "lon"), np.asarray(outer_values))},
+        coords=region_classes.coords,
+        attrs={"inner_region_label": 1},
+    ).to_netcdf(outer_path)
+    seeds = []
+    quadtree = basis_module.quadtree_basis_from_weights
+
+    def recording_quadtree(*args, seed=None, **kwargs):
+        seeds.append(seed)
+        return quadtree(*args, seed=seed, **kwargs)
+
+    monkeypatch.setattr(basis_module, "quadtree_basis_from_weights", recording_quadtree)
+    options = dict(
+        site_data=sites, runtime_flux=fluxes["total"].flux, weighting_flux=fluxes["total"].flux,
+        start_date="2020-01-01", basis_algorithm="quadtree", domain="TEST", nbasis=2,
+        outer_regions=load_intem_outer_regions("TEST", outer_regions_path=outer_path),
+        fix_outer_regions=True, seed=7,
+    )
+    first, second = (prepare_basis(**options).operator for _ in range(2))
+
+    assert seeds == [7, 7]
+    xr.testing.assert_identical(first.basis_flat, second.basis_flat)
+    groups = first.basis_matrix.basis_group.values.tolist()
+    assert groups == second.basis_matrix.basis_group.values.tolist()
+    assert groups[:2] == ["outer", "outer"] and set(groups[2:]) == {"inner"}
+
+
 def test_packaged_euhrob_map_marks_the_6km_inner_rectangle():
     """The bundled EUHROB map distinguishes its non-maximum inner label from all outer labels."""
     regions = load_intem_outer_regions(
