@@ -666,8 +666,8 @@ generated inner regions. Earlier versions used the outer-region map label plus
 one for outer regions and placed inner regions above the largest outer label,
 so labels could have gaps.
 
-Only the label values change. The states, their order and the PARIS outputs
-are the same. The values differ only in the flat basis map written to
+In most runs only the label values change. The states, their order and the
+PARIS outputs are the same. The values differ only in the flat basis map written to
 ``basic`` and ``legacy`` outputs (and in a saved basis), and only for
 outer-region maps whose labels have gaps or whose inner label is not the
 largest, such as EUHROB. The standard EUROPE map gives the same values as
@@ -682,6 +682,14 @@ prepared states also carry ``basis_group`` and ``region_in_partition``; for an
 outer state, ``region_in_partition`` is the old label value.
 :func:`~openghg_inversions.basis.fixed_outer_regions_basis_from_data` still
 returns the earlier numbering if you need the old map itself.
+
+Two rarer cases also change which cells belong to which state, not just the
+label values. If the map's inner region is not a rectangle, outer cells inside
+its bounding rectangle used to take inner labels; they now stay in their outer
+region. With ``basis_algorithm = "region_constrained"``, inner cells with no
+region class used to share a label with the largest outer region; they now
+form one extra inner state. Runs in either case have different states from
+earlier versions, so compare them by region rather than by state.
 
 Removed Python helper APIs
 --------------------------

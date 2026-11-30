@@ -187,15 +187,17 @@ split into groups is decided. Nothing later in preparation adds them.
    The Python construction shown above. Each partition names its own group.
 
 Fixed outer regions
-   ``fix_outer_regions = true`` in ``[prepared_inputs.basis]`` (CO2), or
+   ``fix_outer_regions = true`` in ``[data.preparation.basis]`` (CO2), or
    ``fix_basis_outer_regions`` in a standard RHIME configuration, fits a
    generated basis inside the inner region of an outer-region map and keeps
    every other map region as one fixed region.
-   :func:`~openghg_inversions.basis.fixed_outer_regions_basis_from_data`
-   builds this as a ``BasisLayout`` with two partitions, the fixed outer map
-   and the generated inner labels, and
-   :func:`~openghg_inversions.basis.prepare_basis` passes the layout's
-   metadata to the operator. Basis labels are numbered outer regions first,
+   :func:`~openghg_inversions.basis.prepare_basis` assembles this as a
+   ``BasisLayout`` with two partitions and passes the layout's metadata to
+   the operator. The fixed outer partition is every cell outside the map's
+   inner region, including cells inside the fitted bounding rectangle of a
+   nonrectangular inner region. The inner partition holds the generated
+   labels; inner cells that a region-constrained fit leaves unmapped form
+   one extra inner region. Basis labels are numbered outer regions first,
    then inner regions, so the label minus one is the state's position:
 
    .. list-table::
@@ -216,6 +218,10 @@ Fixed outer regions
 
    A basis saved with ``BasisFunctions.save`` keeps these labels, so a run
    that reuses it through ``basis.path`` gets them too.
+
+   The public
+   :func:`~openghg_inversions.basis.fixed_outer_regions_basis_from_data`
+   helper still returns the earlier unlabelled flat map, numbered as before.
 
 Per-source bases
    With per-source native priors the retained state index has the levels
