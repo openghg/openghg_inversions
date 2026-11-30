@@ -412,6 +412,25 @@ def test_supplied_merged_data_pass_scientific_input_validation(
         prepare(tmp_path, request(partition), unitless, "unitless")
 
 
+def test_supplied_boundary_timing_must_be_recorded_and_match(
+    tmp_path: Path, merged: MergedData, partition: Path,
+) -> None:
+    """Release-time merged data cannot serve mean_age, and unrecorded timing fails clearly."""
+    from dataclasses import replace
+
+    site = merged.site_data["TOY"]
+    assert site.attrs["bc_time_method"] == "release_time"
+    config = request(partition)
+    config["data"]["acquisition"]["bc_time_method"] = "mean_age"
+    with pytest.raises(ValueError, match=r"Merged data for sites \['TOY'\] use a different bc_time_method"):
+        prepare(tmp_path, config, merged, "mean_age")
+    legacy = site.drop_attrs(deep=False).assign_attrs(
+        {k: v for k, v in site.attrs.items() if k != "bc_time_method"}
+    )
+    with pytest.raises(ValueError, match="do not record bc_time_method"):
+        prepare(tmp_path, request(partition), replace(merged, site_data={"TOY": legacy}), "legacy")
+
+
 def test_supplied_source_set_must_match_request(tmp_path: Path, merged: MergedData, partition: Path) -> None:
     config = request(partition)
     acquisition = config["data"]["acquisition"]
