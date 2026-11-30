@@ -155,9 +155,9 @@ def test_compact_recording_restores_all_deterministics_at_identical_states(
         assert reopened[name].dtype == original[name].dtype
 
 
-@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("route", ["plain", "cached_inferred", "cached_fixed"])
 @pytest.mark.parametrize("scales", [(0.04, 0.04), (0.0, 0.04), (0.04, 0.0), (0.0, 0.0)])
-def test_compact_sampler_preserves_normalized_likelihood_and_absolute_products(tmp_path, cached, scales):
+def test_compact_sampler_preserves_normalized_likelihood_and_absolute_products(tmp_path, route, scales):
     """Exercise recording, return, prediction, and serialization on actual small chains."""
     from scipy.stats import multivariate_normal
 
@@ -170,7 +170,13 @@ def test_compact_sampler_preserves_normalized_likelihood_and_absolute_products(t
         kwargs["bc_anomaly_scale"][channel] = scale
     kwargs["offset_prior"] = {"o2": {"pdf": "normal", "mu": 0.0, "sigma": 0.1}}
     kwargs["offset_args"] = {"o2": {"per_site": True}}
-    ou = {"tau_hours": 6.0, "site_amplitude_prior": {"pdf": "halfnormal", "sigma": 0.8}}
+    cached = route != "plain"
+    fixed = route == "cached_fixed"
+    ou = {"tau_hours": 6.0}
+    if fixed:
+        ou["fixed_site_amplitudes"] = 0.4
+    else:
+        ou["site_amplitude_prior"] = {"pdf": "halfnormal", "sigma": 0.8}
     built = (build_co2_o2_cached_sigma_model if cached else build_co2_o2_model)(
         **bound_linked_model_arguments({**kwargs, **ou})
     )
@@ -186,9 +192,11 @@ def test_compact_sampler_preserves_normalized_likelihood_and_absolute_products(t
     sampler = RhimeSampler(**sampler_options)
     if cached:
         sampler = _sampler_for_cached_graph(
-            sampler, cached_model=built, sigma_target_accept=0.8, state_target_accept=0.8,
+            sampler, cached_model=built, state_target_accept=0.8,
         )
-    trace = sampler._sample(model, defer_deterministics=True)
+    trace = sampler._sample(
+        model, defer_deterministics=True, fixed_ou_logp=built.cached_state_logp if fixed else None,
+    )
     original_observed = kwargs["observations"] - trace.constant_data.boundary_reference_shift
     xr.testing.assert_allclose(trace.observed_data.y, original_observed)
     reference_built = (build_co2_o2_cached_sigma_model if cached else build_co2_o2_model)(
@@ -199,7 +207,7 @@ def test_compact_sampler_preserves_normalized_likelihood_and_absolute_products(t
     if cached:
         reference_sampler = _sampler_for_cached_graph(
             reference_sampler, cached_model=reference_built,
-            sigma_target_accept=0.8, state_target_accept=0.8,
+            state_target_accept=0.8,
         )
     reference_sampler.sample_kwargs["trace"] = pm.backends.NDArray(model=reference_model)
     reference = reference_sampler.sample(reference_model)
@@ -212,7 +220,10 @@ def test_compact_sampler_preserves_normalized_likelihood_and_absolute_products(t
     tau = {"co2:A": 6.0, "o2:A": 6.0, "o2:B": 6.0}
     for draw in range(2):
         mean = trace.posterior.modelled_concentration.values[0, draw]
-        amplitude = trace.posterior.ou_site_amplitude.values[0, draw]
+        amplitude = (
+            trace.constant_data.ou_site_amplitude.values
+            if fixed else trace.posterior.ou_site_amplitude.values[0, draw]
+        )
         expected = multivariate_normal.logpdf(
             kwargs["observations"].values, mean=mean, cov=_dense(kwargs, amplitude, tau),
         )

@@ -23,9 +23,11 @@ from typing import Any, ClassVar, Literal, cast
 import numpy as np
 import pymc as pm
 import xarray as xr
+from pymc.backends.arviz import apply_function_over_dataset
 from pymc.util import get_random_generator  # type: ignore[import-untyped]
 from pytensor.compile.mode import Mode
 from pytensor.graph.traversal import ancestors
+from pytensor.tensor.variable import TensorVariable
 
 from openghg_inversions._timing import log_timing, timer_seconds, timer_start
 from openghg_inversions.models.coords import get_coord_registry, restore_inferencedata_coords
@@ -328,6 +330,30 @@ def _extend_log_likelihood(
         )
 
 
+def _extend_fixed_ou_log_likelihood(
+    trace: xr.DataTree,
+    model: pm.Model,
+    logp: TensorVariable,
+    *,
+    compile_kwargs: dict[str, Any],
+    progressbar: bool,
+) -> None:
+    """Record the existing normalized state quadratic on the retained draw axes."""
+    posterior = trace.posterior.to_dataset()
+    if posterior.sizes["draw"]:
+        # Like PyMC's deterministic evaluator, take physical free RV values.
+        evaluate = model.compile_fn(
+            inputs=model.free_RVs, outs=[logp], on_unused_input="ignore", **compile_kwargs,
+        )
+        likelihood = apply_function_over_dataset(
+            evaluate, posterior[[rv.name for rv in model.free_RVs]],
+            output_var_names=["y"], coords={}, dims={}, progressbar=progressbar,
+        )
+    else:
+        likelihood = xr.Dataset({"y": (("chain", "draw"), np.empty((posterior.sizes["chain"], 0)))})
+    trace["log_likelihood"] = likelihood.assign_coords(chain=posterior.chain, draw=posterior.draw)
+
+
 def _restore_deterministics(
     posterior: xr.Dataset,
     model: pm.Model,
@@ -607,6 +633,7 @@ class RhimeSampler:
         *,
         variable_roles: Mapping[str, str] | None = None,
         defer_deterministics: bool,
+        fixed_ou_logp: TensorVariable | None = None,
     ) -> xr.DataTree:
         """Sample with deferred recording when the recipe and backend support it.
 
@@ -616,6 +643,7 @@ class RhimeSampler:
             defer_deterministics: Whether the recipe supports recording free
                 variables first and evaluating deterministics for the retained
                 posterior and saved warmup after sampling.
+            fixed_ou_logp: Normalized likelihood for the cached fixed covariance.
 
         Returns:
             Sampled trace with deterministics and requested predictions.
@@ -643,8 +671,16 @@ class RhimeSampler:
             and idata_kwargs.get("model", model) is model
         )
         deferred_log_likelihood: bool | Sequence[str] = False
+        selection = idata_kwargs["log_likelihood"]
+        if fixed_ou_logp is not None and (
+            not selection
+            or (selection is not True and list(selection) != ["y"])
+            or idata_kwargs.get("model", model) is not model
+        ):
+            fixed_ou_logp = None
         if compact:
             sample_kwargs["var_names"] = [rv.name for rv in model.free_RVs]
+        if compact or fixed_ou_logp is not None:
             # Compute likelihood using only retained posterior states.
             deferred_log_likelihood = idata_kwargs["log_likelihood"]
             idata_kwargs["log_likelihood"] = False
@@ -702,11 +738,6 @@ class RhimeSampler:
                 raise ImportError(_TFP_INSTALL_HINT.format(sampler=self.nuts_sampler)) from error
             raise
 
-        if deferred_log_likelihood and not compact:
-            raw_trace = _extend_log_likelihood(
-                raw_trace, model, deferred_log_likelihood, compile_kwargs=compile_kwargs,
-            )
-
         log_timing(
             "rhime.sampler.pm_sample",
             timer_seconds(timing_start),
@@ -715,6 +746,12 @@ class RhimeSampler:
             chains=self.chains,
             nuts_sampler=self.nuts_sampler,
         )
+        if deferred_log_likelihood and not compact and fixed_ou_logp is None:
+            timing_start = timer_start()
+            raw_trace = _extend_log_likelihood(
+                raw_trace, model, deferred_log_likelihood, compile_kwargs=compile_kwargs,
+            )
+            log_timing("rhime.sampler.log_likelihood", timer_seconds(timing_start))
         _log_sample_stats(raw_trace, label="rhime.sampler.sample_stats")
 
         timing_start = timer_start()
@@ -722,16 +759,22 @@ class RhimeSampler:
         trace = _burn_retained_draws(trace, burn=self.burn)
         log_timing("rhime.sampler.burn_slicing", timer_seconds(timing_start), burn=self.burn)
 
-        if compact:
-            evaluation_compile_kwargs = compile_kwargs or sample_kwargs.get("compile_kwargs") or {}
-            if deferred_log_likelihood:
-                timing_start = timer_start()
+        evaluation_compile_kwargs = compile_kwargs or sample_kwargs.get("compile_kwargs") or {}
+        if deferred_log_likelihood and (compact or fixed_ou_logp is not None):
+            timing_start = timer_start()
+            if fixed_ou_logp is not None:
+                _extend_fixed_ou_log_likelihood(
+                    trace, model, fixed_ou_logp, compile_kwargs=evaluation_compile_kwargs,
+                    progressbar=self.progressbar,
+                )
+            else:
                 trace = _extend_log_likelihood(
                     trace, model, deferred_log_likelihood, compile_kwargs=evaluation_compile_kwargs,
                     progressbar=self.progressbar,
                 )
-                log_timing("rhime.sampler.log_likelihood", timer_seconds(timing_start))
+            log_timing("rhime.sampler.log_likelihood", timer_seconds(timing_start))
 
+        if compact:
             timing_start = timer_start()
             for group_name in ("posterior", "warmup_posterior"):
                 if group_name in trace.children:

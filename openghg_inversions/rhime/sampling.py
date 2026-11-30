@@ -7,6 +7,7 @@ control of graph construction and pass the completed graph to inference.
 from __future__ import annotations
 
 import xarray as xr
+from pytensor.tensor.variable import TensorVariable
 
 from openghg_inversions._timing import log_timing, timer_seconds, timer_start
 from openghg_inversions.inference.sampling import (
@@ -34,9 +35,12 @@ def sample_rhime_model(
 
 def _sample_linked_rhime_model(
     model_build_result: RhimeModelBuildResult, sampler: RhimeSampler,
+    *, fixed_ou_logp: TensorVariable | None = None,
 ) -> xr.DataTree:
     """Sample a linked CO2/O2 recipe with deferred recording where supported."""
-    return _sample_rhime_model(model_build_result, sampler, defer_deterministics=True)
+    return _sample_rhime_model(
+        model_build_result, sampler, defer_deterministics=True, fixed_ou_logp=fixed_ou_logp,
+    )
 
 
 def _sample_rhime_model(
@@ -44,6 +48,7 @@ def _sample_rhime_model(
     sampler: RhimeSampler,
     *,
     defer_deterministics: bool,
+    fixed_ou_logp: TensorVariable | None = None,
 ) -> xr.DataTree:
     """Run the recipe's sampler and record its total elapsed time."""
     model = model_build_result.model
@@ -51,8 +56,11 @@ def _sample_rhime_model(
     sample = sampler.sample
 
     timing_start = timer_start()
-    if defer_deterministics and getattr(sample, "__func__", None) is RhimeSampler.sample:
-        idata = RhimeSampler._sample(sampler, model, variable_roles=roles, defer_deterministics=True)
+    if (defer_deterministics or fixed_ou_logp is not None) and getattr(sample, "__func__", None) is RhimeSampler.sample:
+        idata = RhimeSampler._sample(
+            sampler, model, variable_roles=roles, defer_deterministics=defer_deterministics,
+            fixed_ou_logp=fixed_ou_logp,
+        )
     else:
         idata = sample(model, variable_roles=roles)
 
