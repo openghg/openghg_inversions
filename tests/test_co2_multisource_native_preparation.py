@@ -552,16 +552,23 @@ def test_partial_inventory_intervals_are_weighted_by_overlap(
     np.testing.assert_allclose(covariances[0], covariances[1], rtol=1e-12, atol=0)
 
 
+@pytest.mark.parametrize("variable_period", [None, np.nan])
 def test_inventory_dataset_cadence_prevents_extrapolation_across_a_gap(
-    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+    tmp_path: Path, merged: MergedData, files: dict[str, Path], variable_period: float | None,
 ) -> None:
-    """A source's dataset-level monthly cadence leaves a missing month uncovered."""
+    """A source's dataset-level monthly cadence leaves a missing month uncovered.
+
+    A missing-value ``time_period`` on the flux variable does not hide the
+    dataset's declaration.
+    """
     times = pd.to_datetime(["2020-01-01", "2020-03-01"])
     fluxes = {
         source: ds.isel(time=slice(0, 2)).assign_coords(time=times)
         for source, ds in merged.flux_data.items()
     }
     fluxes["gpp"] = fluxes["gpp"].assign_attrs(time_period="monthly")
+    if variable_period is not None:
+        fluxes["gpp"]["flux"].attrs["time_period"] = variable_period
     site = merged.site_data["TOY"]
     site = site.assign_coords(time=site.time + np.timedelta64(31, "D"))
     candidate = dataclasses.replace(merged, site_data={"TOY": site}, flux_data=fluxes)

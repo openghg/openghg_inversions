@@ -48,6 +48,9 @@ if TYPE_CHECKING:
         Co2MultiSourceNativePrior, Co2NativeSourcePrior,
     )
 
+SourceKernel = SeparableExponentialCovariance | ClassMixedExponentialCovariance
+"""Kernel types a per-source native prior may use; both rescale with ``with_sigma``."""
+
 NATIVE_SOURCE_DIM = "native_source"
 """Native source dimension of per-source fields, distinct from the retained ``source`` level."""
 
@@ -211,9 +214,6 @@ def prepare_multisource_native_co2_inputs(
         observation_batch_size=observation_batch_size,
         retain_prolongation=restriction is not None,
     )
-    if restriction is not None:
-        canonical = _retained_canonical(canonical, reduction.retained_mean.indexes[state_dim], state_dim)
-
     record = _multisource_record(prior, sources, sigmas, calibration, classes, covariance, reduction, state_dim)
     metadata = {**dict(provenance or {})}
     native_record = {**dict(metadata.get("native_preparation", {})), **record}
@@ -239,47 +239,6 @@ def prepare_multisource_native_co2_inputs(
     return prepared, affine
 
 
-def _sectoral_response_only(site_data: dict[str, xr.Dataset]) -> dict[str, xr.Dataset]:
-    """Drop source-resolved diagnostics so only the projected response owns ``source``.
-
-    The gathered state MultiIndex has a ``source`` level, which cannot coexist
-    with a ``source`` dimension that a surface diagnostic such as
-    ``mf_mod_sectoral`` would otherwise keep in each site dataset.
-    """
-    return {
-        site: dataset.drop_vars([
-            name for name, value in dataset.data_vars.items()
-            if "source" in value.dims and name != "fp_x_flux_sectoral"
-        ])
-        for site, dataset in site_data.items()
-    }
-
-
-def _native_source_sensitivity(
-    site_data: dict[str, xr.Dataset], canonical: PreparedInputs, sources: Sequence[str],
-) -> xr.DataArray:
-    """Gather each retained row's per-source ``fp_x_flux_sectoral`` in canonical order.
-
-    Merged-data validation has already checked that explicit response units
-    share the observation scale, so the gathered response takes the canonical
-    observation units; absent site units inherit them.
-    """
-    index = cast(pd.MultiIndex, canonical.inv_inputs.indexes["nmeasure"])
-    sites, times = index.get_level_values("site"), index.get_level_values("time")
-    parts = []
-    for site in pd.unique(sites):
-        if "fp_x_flux_sectoral" not in site_data[site]:
-            raise ValueError(f"Site {site!r} lacks fp_x_flux_sectoral, which per-source native priors need.")
-        response = site_data[site]["fp_x_flux_sectoral"].sel(time=times[sites == site], source=list(sources))
-        parts.append(response.reset_coords(drop=True))
-    gathered = xr.concat(parts, dim="time", join="exact")
-    gathered = gathered.transpose("time", "source", "lat", "lon")
-    if not pd.MultiIndex.from_arrays([np.repeat(pd.unique(sites), [len(p.time) for p in parts]),
-                                      gathered.indexes["time"]]).equals(index):
-        raise ValueError("Canonical CO2 rows are not grouped by retained site.")
-    return gathered.drop_vars("time").rename(time="observation", source=NATIVE_SOURCE_DIM).assign_coords(
-        xr.Coordinates.from_pandas_multiindex(index, "observation")
-    ).assign_attrs(units=canonical.inv_inputs.mf.attrs["units"])
 
 
 def _utc_naive(value: str) -> pd.Timestamp:
@@ -443,13 +402,13 @@ def _unit_source_actions(
     classes: Mapping[str, xr.DataArray | None],
     latitude: xr.DataArray,
     longitude: xr.DataArray,
-) -> dict[str, InvertibleNativeCovarianceAction]:
+) -> dict[str, SourceKernel]:
     """Build each source's unit-amplitude (``sigma = 1``) native kernel.
 
     Sources with the same geodesic kernel and class labels (often GPP and TER)
     share one action, and so one dense factor.
     """
-    blocks: dict[str, InvertibleNativeCovarianceAction] = {}
+    blocks: dict[str, SourceKernel] = {}
     for source in sources:
         configured = prior.sources[source]
         length = configured.correlation_length
@@ -485,31 +444,14 @@ def _unit_source_actions(
     return blocks
 
 
-def _with_sigma(action: InvertibleNativeCovarianceAction, sigma: float) -> InvertibleNativeCovarianceAction:
-    """Return a unit-amplitude kernel scaled to marginal standard deviation ``sigma``."""
-    if isinstance(action, ClassMixedExponentialCovariance):
-        return action.with_sigma(sigma)
-    separable = cast(SeparableExponentialCovariance, action)
-    return SeparableExponentialCovariance(
-        separable.latitude, separable.longitude, sigma=sigma, class_labels=separable.class_labels,
-        correlation_length=separable.correlation_length,
-        latitude_correlation_length=(
-            separable.latitude_correlation_length if separable.latitude_correlation_length_explicit else None
-        ),
-        longitude_correlation_length=(
-            separable.longitude_correlation_length if separable.longitude_correlation_length_explicit else None
-        ),
-    )
-
-
 def _source_covariance(
     prior: Co2MultiSourceNativePrior,
     sources: Sequence[str],
     sigmas: Mapping[str, float],
-    unit_actions: Mapping[str, InvertibleNativeCovarianceAction],
+    unit_actions: Mapping[str, SourceKernel],
 ) -> IndependentSourceCovariance:
     """Scale each source's unit kernel to its amplitude; sources are independent."""
-    blocks = {source: _with_sigma(unit_actions[source], sigmas[source]) for source in sources}
+    blocks = {source: unit_actions[source].with_sigma(sigmas[source]) for source in sources}
     return IndependentSourceCovariance(
         cast(Mapping[str, SourceSpatialCovariance], blocks), source_dim=NATIVE_SOURCE_DIM,
     )
@@ -632,23 +574,6 @@ def _flux_weighted_restriction(
         policy="absolute-flux-weighted regional mean",
     )
 
-
-def _retained_canonical(canonical: PreparedInputs, retained: pd.Index, state_dim: str) -> PreparedInputs:
-    """Keep only the retained states of canonical inputs, in the reduction's order."""
-    inputs = canonical.inv_inputs
-    available = inputs.indexes[state_dim]
-    missing = [label for label in retained if label not in available]
-    if missing:
-        raise ValueError(f"Retained states {missing[:3]!r} are absent from the canonical inputs.")
-    selection = {state_dim: available.get_indexer(retained)}
-    covariance_dim = f"{state_dim}_cov"
-    if covariance_dim in inputs.dims:
-        selection[covariance_dim] = inputs.indexes[covariance_dim].get_indexer(retained)
-    return PreparedInputs(
-        inv_inputs=inputs.isel(selection),
-        basis_functions=canonical.basis_functions,
-        site_metadata=canonical.site_metadata,
-    )
 
 
 def _multisource_record(

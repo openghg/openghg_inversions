@@ -57,8 +57,10 @@ def test_label_offset_prefers_calendar_steps_and_rejects_irregular_labels(
     assert label_offset(pd.DatetimeIndex(labels)) == expected
 
 
-def test_resolve_cadence_infers_labels_when_period_is_missing() -> None:
+def test_missing_time_period_metadata_infers_cadence_from_labels() -> None:
+    """Missing-value sentinels are no declaration, not an invalid period."""
     times = pd.DatetimeIndex(["2020-01-01", "2020-02-01", "2020-03-01"])
 
-    assert resolve_cadence(times, "nan", name="Flux") == pd.DateOffset(months=1)
+    for missing in (np.nan, "nan", ""):
+        assert resolve_cadence(times, missing, name="Flux") == pd.DateOffset(months=1)
     assert resolve_cadence(times, "yearly", name="Flux") == pd.DateOffset(years=1)

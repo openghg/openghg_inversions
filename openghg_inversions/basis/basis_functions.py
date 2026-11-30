@@ -642,10 +642,17 @@ def basis_functions_from_flat_basis(
 
     Raises:
         ValueError: If source labels are invalid, a runtime source partition is
-            missing, or partition geometry cannot form a valid operator.
+            missing, a ``source``-indexed partition is given with flux that has
+            no ``source``, or partition geometry cannot form a valid operator.
     """
     if isinstance(basis_flat, xr.DataArray):
         if "source" in basis_flat.dims:
+            if "source" not in flux.dims:
+                # Each layer would scale the same total flux, giving duplicated states.
+                raise ValueError(
+                    "A partition with a 'source' dimension needs source-resolved flux; "
+                    "a shared prior uses one partition without 'source'."
+                )
             layers = _validated_source_labels(basis_flat, name="Multi-source partition")
             basis_flat = {source: basis_flat.sel(source=source, drop=True) for source in layers}
         elif separate_source_states:

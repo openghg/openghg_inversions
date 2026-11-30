@@ -265,6 +265,22 @@ class SeparableExponentialCovariance:
         self._class_masks = class_masks
         self._class_boxes = _class_bounding_boxes(class_masks)
 
+    def with_sigma(self, sigma: float) -> SeparableExponentialCovariance:
+        """Return the same kernel with another amplitude, sharing its factors.
+
+        Args:
+            sigma: Strictly positive native-cell marginal standard deviation.
+
+        Returns:
+            A covariance whose coordinates, lengths, class labels and
+            factorizations are shared (read-only) with this one.
+        """
+        result = object.__new__(type(self))
+        for name in self.__slots__:
+            setattr(result, name, getattr(self, name))
+        result._sigma = _positive_finite(sigma, "sigma")
+        return result
+
     @property
     def latitude(self) -> BorrowedDataArray:
         """Borrow the owned latitude coordinate; in-place mutation is unsupported."""

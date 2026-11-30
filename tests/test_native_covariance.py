@@ -411,3 +411,28 @@ def test_zero_length_rhs_axis_is_preserved() -> None:
     applied = covariance.apply(rhs)
 
     assert applied.shape == rhs.shape
+
+
+def test_with_sigma_matches_a_fresh_covariance_and_leaves_the_original():
+    """Rescaling keeps lengths, explicit-length flags and class labels, and only changes sigma."""
+    latitude = xr.DataArray([50.0, 51.0, 52.0], dims="lat", coords={"lat": [50.0, 51.0, 52.0]})
+    longitude = xr.DataArray([-2.0, -1.0], dims="lon", coords={"lon": [-2.0, -1.0]})
+    classes = xr.DataArray(
+        [[1, 2], [1, 2], [2, 2]], dims=("lat", "lon"), coords={"lat": latitude, "lon": longitude},
+    )
+    original = SeparableExponentialCovariance(
+        latitude, longitude, sigma=1.0, correlation_length=1.5, latitude_correlation_length=2.0,
+        class_labels=classes,
+    )
+    rescaled = original.with_sigma(0.4)
+    fresh = SeparableExponentialCovariance(
+        latitude, longitude, sigma=0.4, correlation_length=1.5, latitude_correlation_length=2.0,
+        class_labels=classes,
+    )
+    rhs = xr.DataArray(np.arange(6.0).reshape(3, 2), dims=("lat", "lon"), coords=classes.coords)
+    xr.testing.assert_allclose(rescaled.apply(rhs), fresh.apply(rhs))
+    xr.testing.assert_allclose(rescaled.solve(rhs), fresh.solve(rhs))
+    assert rescaled.to_dataset().attrs == fresh.to_dataset().attrs
+    assert original.sigma == 1.0
+    with pytest.raises(ValueError, match="sigma"):
+        original.with_sigma(0.0)
