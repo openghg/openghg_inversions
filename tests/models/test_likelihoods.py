@@ -289,12 +289,10 @@ def test_fixed_error_likelihood_uses_reported_and_aggregation_error_only() -> No
 @pytest.mark.parametrize(
     ("mode", "payload_names"),
     [
-        ("dense", {"aggregation_error_covariance", "observation_covariance_cholesky"}),
+        ("dense", {"observation_covariance_cholesky"}),
         (
             "low_rank",
             {
-                "low_rank_factor",
-                "diagonal_residual_variance",
                 "observation_whitened_factor",
                 "observation_whitening_scale",
                 "observation_woodbury_cholesky",
@@ -302,11 +300,11 @@ def test_fixed_error_likelihood_uses_reported_and_aggregation_error_only() -> No
         ),
     ],
 )
-def test_aggregation_error_is_preserved_as_labelled_constant_data(
+def test_fixed_error_records_exactly_the_data_its_graph_uses(
     mode: str,
     payload_names: set[str],
 ) -> None:
-    """Every fixed aggregation term used by the graph remains inspectable."""
+    """Constant data holds the covariance factors the graph uses, not the unused covariance."""
     data = _base_data()
     if mode == "dense":
         data["aggregation_error_covariance"] = (
@@ -320,13 +318,14 @@ def test_aggregation_error_is_preserved_as_labelled_constant_data(
     with model:
         predictive = pm.sample_prior_predictive(draws=1, var_names=["y"])
 
-    expected_names = payload_names | {"aggregation_error_marginal_variance"}
-    assert expected_names.issubset(predictive.constant_data.data_vars)
-    assert predictive.constant_data["aggregation_error_marginal_variance"].dims == (
-        "nmeasure",
-    )
+    assert set(predictive.constant_data.data_vars) == payload_names | {
+        "mean",
+        "error",
+        "aggregation_error_marginal_variance",
+    }
+    assert predictive.constant_data["aggregation_error_marginal_variance"].dims == ("nmeasure",)
     if mode == "dense":
-        assert predictive.constant_data["aggregation_error_covariance"].dims == (
+        assert predictive.constant_data["observation_covariance_cholesky"].dims == (
             "nmeasure",
             "nmeasure_cov",
         )

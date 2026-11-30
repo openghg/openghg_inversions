@@ -16,6 +16,8 @@ when the model is built rather than at every log-density evaluation.
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 import numpy as np
 import pymc as pm
 from pymc.pytensorf import floatX
@@ -24,8 +26,8 @@ import xarray as xr
 from pytensor.tensor.variable import TensorVariable
 
 from openghg_inversions.models._gaussian_observation import (
-    add_aggregation_error_data,
-    add_fixed_gaussian_observation_likelihood,
+    add_factored_gaussian_observation_likelihood,
+    add_marginal_variance_data,
 )
 from openghg_inversions.models.components import add_model_data
 from openghg_inversions.observation_error import (
@@ -71,25 +73,35 @@ def add_fixed_error_likelihood(
         output_dim=output_dim,
     )
     reported_error = observation_error.transpose(output_dim).compute()
-    add_model_data(reported_error, observation_error_name)
-    registered_aggregation_error = add_aggregation_error_data(
-        aggregation_error,
-        observations,
-        output_dim=output_dim,
-    )
-
+    registered_error = add_model_data(reported_error, observation_error_name)
     observed = observations.transpose(output_dim).compute()
     small_amount = 1e-12 * np.nanmean(observed.values)
-    independent_variance = np.maximum(np.abs(reported_error), small_amount) ** 2
+    independent_scale = cast(Any, pt.maximum)(pt.abs(registered_error), floatX(small_amount))
+    independent_variance = independent_scale**2
     pm.Deterministic(
         "epsilon",
-        pt.sqrt(floatX(independent_variance.values) + registered_aggregation_error.marginal_variance),
+        pt.sqrt(
+            independent_variance
+            + add_marginal_variance_data(aggregation_error, observations, output_dim=output_dim)
+        ),
         dims=output_dim,
     )
-    return add_fixed_gaussian_observation_likelihood(
+    if aggregation_error is None or aggregation_error.mode == "none":
+        return cast(
+            TensorVariable,
+            pm.Normal(
+                "y",
+                mu=mean,
+                sigma=independent_scale,
+                observed=floatX(observed.values),
+                dims=output_dim,
+            ),
+        )
+    # The whole covariance is fixed, so factor it once from the same variance's values.
+    return add_factored_gaussian_observation_likelihood(
         observed=floatX(observed.values),
         mean=mean,
-        independent_variance=independent_variance,
+        independent_variance=np.maximum(np.abs(reported_error), small_amount) ** 2,
         aggregation_error=aggregation_error,
         output_dim=output_dim,
     )

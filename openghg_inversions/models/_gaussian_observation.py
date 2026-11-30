@@ -5,7 +5,7 @@ likelihood components. Error models such as additive sigma and pollution-event
 scaling prepare their independent variance and fixed aggregation covariance,
 then call :func:`add_gaussian_observation_likelihood` inside the active model.
 When the whole covariance is fixed, as for the fixed-error likelihood,
-:func:`add_fixed_gaussian_observation_likelihood` factors it once at model
+:func:`add_factored_gaussian_observation_likelihood` factors it once at model
 construction instead of on every log-density evaluation.
 Concrete model components own the scientific covariance and call these private
 helpers only after that choice has been made.
@@ -45,6 +45,37 @@ class RegisteredAggregationError:
     diagonal_variance: TensorVariable | None = None
 
 
+def add_marginal_variance_data(
+    aggregation_error: ObservationCovariance | None,
+    observations: xr.DataArray,
+    *,
+    output_dim: str,
+) -> TensorVariable:
+    """Register the marginal variance of fixed observation covariance with the active model.
+
+    Args:
+        aggregation_error: Validated backend-neutral covariance representation,
+            or ``None`` for no fixed covariance contribution.
+        observations: Observation vector supplying labels for the marginal
+            variance.
+        output_dim: Observation dimension.
+
+    Returns:
+        The registered marginal variance, or a zero constant without fixed
+        covariance.
+    """
+    if aggregation_error is None:
+        return pt.constant(floatX(0.0))
+    combined = aggregation_error.includes_added_factor
+    marginal = xr.DataArray(
+        floatX(aggregation_error.marginal_variance),
+        dims=(output_dim,),
+        coords={output_dim: observations.coords[output_dim]},
+        name="fixed_observation_marginal_variance" if combined else "aggregation_error_marginal_variance",
+    )
+    return add_model_data(marginal)
+
+
 def add_aggregation_error_data(
     aggregation_error: ObservationCovariance | None,
     observations: xr.DataArray,
@@ -63,15 +94,10 @@ def add_aggregation_error_data(
     Returns:
         Registered tensors used by the error scale and likelihood graph.
     """
+    marginal_variance = add_marginal_variance_data(aggregation_error, observations, output_dim=output_dim)
     if aggregation_error is None:
-        return RegisteredAggregationError(mode="none", marginal_variance=pt.constant(floatX(0.0)))
+        return RegisteredAggregationError(mode="none", marginal_variance=marginal_variance)
     combined = aggregation_error.includes_added_factor
-    marginal = xr.DataArray(
-        floatX(aggregation_error.marginal_variance),
-        dims=(output_dim,),
-        coords={output_dim: observations.coords[output_dim]},
-        name="fixed_observation_marginal_variance" if combined else "aggregation_error_marginal_variance",
-    )
     covariance = (
         add_model_data(
             aggregation_error.covariance,
@@ -95,7 +121,7 @@ def add_aggregation_error_data(
     )
     return RegisteredAggregationError(
         mode=aggregation_error.mode,
-        marginal_variance=add_model_data(marginal),
+        marginal_variance=marginal_variance,
         covariance=covariance,
         factor=factor,
         diagonal_variance=diagonal_variance,
@@ -273,21 +299,21 @@ def _cholesky_gaussian_random(
     return mean + np.einsum("...m,nm->...n", noise, cholesky)
 
 
-def add_fixed_gaussian_observation_likelihood(
+def add_factored_gaussian_observation_likelihood(
     *,
     observed: np.ndarray,
     mean: TensorVariable,
     independent_variance: xr.DataArray,
-    aggregation_error: ObservationCovariance | None,
+    aggregation_error: ObservationCovariance,
     output_dim: str,
 ) -> TensorVariable:
     """Add ``y`` for a fully fixed observation covariance, factored once.
 
-    The covariance is the fixed aggregation covariance plus
+    The covariance is the fixed dense or low-rank aggregation covariance plus
     ``diag(independent_variance)``. Because nothing in it is inferred, it is
-    factored here in NumPy and the factors are registered as model data, so
-    no factorization runs when the log density or its gradient is evaluated.
-    A dense covariance is passed as its lower Cholesky factor,
+    factored here in NumPy and only the factors are registered as model data,
+    so no factorization runs when the log density or its gradient is
+    evaluated. A dense covariance is passed as its lower Cholesky factor,
     ``observation_covariance_cholesky``. A low-rank covariance ``D + F F^T``
     is passed as ``observation_whitening_scale`` (``D^{-1/2}``),
     ``observation_whitened_factor`` (``D^{-1/2} F``) and
@@ -299,8 +325,8 @@ def add_fixed_gaussian_observation_likelihood(
         mean: Completed forward-model concentration.
         independent_variance: Fixed observation-aligned variance independent
             of the aggregation error. It is materialized here.
-        aggregation_error: Validated fixed aggregation covariance, or ``None``
-            for none.
+        aggregation_error: Validated dense or low-rank fixed aggregation
+            covariance.
         output_dim: Named observation dimension for the PyMC variable.
 
     Returns:
@@ -311,18 +337,6 @@ def add_fixed_gaussian_observation_likelihood(
     """
     variance = independent_variance.transpose(output_dim).compute()
     variance_values = np.asarray(variance.values, dtype=np.float64)
-    if aggregation_error is None or aggregation_error.mode == "none":
-        return cast(
-            TensorVariable,
-            pm.Normal(
-                "y",
-                mu=mean,
-                sigma=floatX(np.sqrt(variance_values)),
-                observed=observed,
-                dims=output_dim,
-            ),
-        )
-
     if aggregation_error.mode == "dense":
         assert aggregation_error.covariance is not None
         covariance = aggregation_error.covariance.transpose(output_dim, ...).compute()
