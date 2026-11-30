@@ -145,7 +145,7 @@ def prepare_basis(
         if outer_regions is None:
             raise ValueError("outer_regions must be resolved before fixed-outer basis construction.")
         print("Using fixed outer regions for basis functions.")
-        fixed_labels, inner_labels, _ = _fit_fixed_outer_regions(
+        fixed_labels, inner_mask, fitted, _ = _fit_fixed_outer_regions(
             site_data,
             weighting_flux,
             start_date,
@@ -168,7 +168,7 @@ def prepare_basis(
             allow_empty_inner_region=allow_empty_inner_region,
             seed=seed,
         )
-        layout = _fixed_outer_layout(fixed_labels, inner_labels, start_date)
+        layout = _fixed_outer_layout(fixed_labels, inner_mask, fitted, start_date)
         print(f"Using InTEM regions with {basis_algorithm} to derive basis functions for inner region.")
         print("Using generated in-memory basis artifact.")
         # The layout's inner/outer groups label the retained states.

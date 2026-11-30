@@ -1257,6 +1257,69 @@ def test_fixed_outer_regions_uses_explicit_non_maximum_inner_label(monkeypatch, 
     assert metadata.region_in_partition.values.tolist() == [1, 3, 1, 2]
 
 
+def _fixed_outer_with_fake_fit(monkeypatch, tmp_path, outer_values, fitted_values):
+    """Return legacy labels and the grouped operator for a stubbed 2x2 inner fit.
+
+    The outer map marks label 1 as its inner region; the stub returns
+    ``fitted_values`` over the inner mask's bounding rectangle.
+    """
+    sites, fluxes, region_classes = _tiny_region_constrained_inputs()
+    outer_path = tmp_path / "outer.nc"
+    xr.Dataset(
+        {"region": (("lat", "lon"), np.asarray(outer_values))},
+        coords=region_classes.coords,
+        attrs={"inner_region_label": 1},
+    ).to_netcdf(outer_path)
+
+    def fake_quadtree_basis(weights, start_date, domain, nbasis=100, seed=None):
+        del domain, nbasis, seed
+        fitted = xr.DataArray(fitted_values, dims=weights.dims, coords=weights.coords)
+        return fitted.expand_dims(time=[pd.Timestamp(start_date)], axis=-1)
+
+    monkeypatch.setattr(basis_module, "quadtree_basis_from_weights", fake_quadtree_basis)
+    options = dict(
+        site_data=sites,
+        weighting_flux=fluxes["total"].flux,
+        start_date="2020-01-01",
+        basis_algorithm="quadtree",
+        domain="TEST",
+        outer_regions=load_intem_outer_regions("TEST", outer_regions_path=outer_path),
+    )
+    legacy = fixed_outer_regions_basis_from_data(**options).squeeze("time", drop=True)
+    prepared = prepare_basis(**options, runtime_flux=fluxes["total"].flux, fix_outer_regions=True, nbasis=2)
+    return legacy, prepared.operator
+
+
+def test_grouped_fixed_outer_keeps_outer_cells_of_a_nonrectangular_inner_mask(monkeypatch, tmp_path):
+    """An outer cell inside the inner mask's bounding rectangle stays in its outer state.
+
+    The legacy helper still overwrites the whole fitted rectangle.
+    """
+    outer_values = [[0, 0, 2, 2], [0, 1, 1, 2], [0, 1, 2, 2], [0, 0, 2, 2]]
+    legacy, operator = _fixed_outer_with_fake_fit(monkeypatch, tmp_path, outer_values, [[1, 1], [2, 2]])
+
+    assert legacy.values[2, 2] == legacy.values[2, 1] == 5
+    flat = operator.basis_flat.squeeze(drop=True).values
+    assert flat[2, 2] == flat[0, 3]
+    assert operator.basis_matrix.basis_group.values.tolist() == ["outer", "outer", "inner", "inner"]
+
+
+def test_grouped_fixed_outer_gives_unmapped_inner_cells_their_own_inner_state(monkeypatch, tmp_path):
+    """Inner cells the fit leaves at zero form one extra inner state.
+
+    The legacy helper keeps its offset, which shares the largest outer label.
+    """
+    outer_values = [[0, 0, 2, 2], [0, 1, 1, 2], [0, 1, 1, 2], [0, 0, 2, 2]]
+    legacy, operator = _fixed_outer_with_fake_fit(monkeypatch, tmp_path, outer_values, [[1, 0], [2, 2]])
+
+    assert legacy.values[1, 2] == legacy.values[0, 3] == 3
+    metadata = operator.basis_matrix
+    assert metadata.basis_group.values.tolist() == ["outer", "outer", "inner", "inner", "inner"]
+    assert metadata.region_in_partition.values.tolist() == [1, 3, 1, 2, 3]
+    flat = operator.basis_flat.squeeze(drop=True).values
+    assert flat[1, 2] not in flat[np.asarray(outer_values) != 1].tolist() + [flat[1, 1], flat[2, 1]]
+
+
 def test_packaged_euhrob_map_marks_the_6km_inner_rectangle():
     """The bundled EUHROB map distinguishes its non-maximum inner label from all outer labels."""
     regions = load_intem_outer_regions(

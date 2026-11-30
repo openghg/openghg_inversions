@@ -921,11 +921,13 @@ def fixed_outer_regions_basis_from_data(
 
     Returns:
         One-based basis labels with a singleton ``time`` dimension. Fixed
-        outer regions keep their map label plus one. Fitted inner labels
-        follow the largest fixed outer label, or the original inner label
-        plus one is retained in the unsplit fallback.
+        outer regions keep their map label plus one. Fitted labels follow the
+        largest fixed outer label across the inner region's whole bounding
+        rectangle, or the original inner label plus one is retained in the
+        unsplit fallback. :func:`prepare_basis` numbers and labels a
+        fixed-outer basis differently; see :doc:`/usage/grouped_basis_layout`.
     """
-    fixed, inner, max_outer_label = _fit_fixed_outer_regions(
+    fixed, _, fitted, max_outer_label = _fit_fixed_outer_regions(
         site_data, weighting_flux, start_date, basis_algorithm, domain, nbasis, abs_flux,
         outer_regions=outer_regions,
         landsea_classes=landsea_classes,
@@ -944,9 +946,11 @@ def fixed_outer_regions_basis_from_data(
         seed=seed,
     )
     basis = fixed.copy().rename("basis")
-    if max_outer_label is not None:
-        inner_cells = inner.values > 0
-        basis.data[inner_cells] = inner.values[inner_cells] + max_outer_label
+    if fitted is not None and max_outer_label is not None:
+        # The legacy map offsets the whole fitted rectangle, including outer
+        # cells inside it and unmapped cells (generated label zero).
+        rectangle = fitted.notnull().values
+        basis.data[rectangle] = fitted.values[rectangle] + max_outer_label
     basis += 1
     return basis.expand_dims({"time": [pd.to_datetime(start_date)]})
 
@@ -975,14 +979,16 @@ def _fit_fixed_outer_regions(
     contrast_s_diag: xr.DataArray | None = None,
     allow_empty_inner_region: bool = False,
     seed: int | None = None,
-) -> tuple[xr.DataArray, xr.DataArray, int | None]:
+) -> tuple[xr.DataArray, xr.DataArray, xr.DataArray | None, int | None]:
     """Fit inner labels using the options of :func:`fixed_outer_regions_basis_from_data`.
 
     Returns:
-        The aligned fixed outer map, fitted inner labels (zero outside the
-        fitted rectangle), and the largest fixed outer label. If empty inner
-        weights leave the domain unsplit, the positive inner label is the
-        original mask and the maximum is ``None``.
+        The aligned fixed outer map; the inner-region mask; the generated
+        labels over the fitted bounding rectangle of that mask (``NaN``
+        outside it, ``0`` for unmapped cells); and the largest fixed outer
+        label. The rectangle can include outer cells when the mask is not
+        rectangular. If empty inner weights leave the domain unsplit, the
+        generated labels and the maximum are ``None``.
     """
     _validate_basis_algorithm(basis_algorithm)
     intem_regions = outer_regions
@@ -1019,7 +1025,7 @@ def _fit_fixed_outer_regions(
                 "response; keeping it as a single fixed region instead of subdividing it further "
                 "(allow_empty_inner_region=True)."
             )
-            return intem_regions, mask.astype(int), None
+            return intem_regions, mask, None, None
 
     algorithm_kwargs: dict[str, Any] = {}
     if basis_algorithm == "weighted":
@@ -1058,33 +1064,45 @@ def _fit_fixed_outer_regions(
     if finite_outer_values.size == 0:
         raise ValueError("Fixed outer-region map must retain at least one label outside the inner region.")
 
-    # Generated algorithms label every cell of the inner region's bounding box
-    # with positive labels starting at one; those cells form the inner partition.
+    # Generated algorithms label every cell of the inner region's bounding box,
+    # starting at one; region-constrained fits leave unmapped cells at zero.
     loc_dict = {
         "lat": slice(inner_region.lat.min(), inner_region.lat.max() + 0.1),
         "lon": slice(inner_region.lon.min(), inner_region.lon.max() + 0.1),
     }
-    inner_labels = xr.zeros_like(intem_regions, dtype=int)
-    inner_labels.loc[loc_dict] = inner_region.squeeze().values
-    return intem_regions, inner_labels, int(finite_outer_values.max())
+    fitted = xr.full_like(intem_regions, np.nan, dtype=float)
+    fitted.loc[loc_dict] = inner_region.squeeze().values
+    return intem_regions, mask, fitted, int(finite_outer_values.max())
 
 
 def _fixed_outer_layout(
-    outer_regions: xr.DataArray, inner_labels: xr.DataArray, start_date: str
+    outer_regions: xr.DataArray, inner_mask: xr.DataArray, fitted: xr.DataArray | None, start_date: str
 ) -> BasisLayoutResult:
-    """Combine fixed outer regions and inner labels into one labelled layout.
+    """Combine fixed outer regions and fitted inner labels into one labelled layout.
 
     Args:
         outer_regions: Dense zero-based outer-region map.
-        inner_labels: Positive inner labels on the same grid, zero outside the
-            inner partition.
+        inner_mask: Cells of the outer-region map's inner label. Only these
+            form the inner partition, even where the fitted rectangle extends
+            beyond them.
+        fitted: Generated labels over the inner mask's bounding rectangle, as
+            returned by ``_fit_fixed_outer_regions``, or ``None`` to keep the
+            inner region as one state.
         start_date: Date of the flat basis's singleton ``time`` axis.
 
     Returns:
         Layout whose fixed outer partition covers every cell outside
-        ``inner_labels``, with local labels shifted to start at one.
+        ``inner_mask``, with local labels shifted to start at one. Inner cells
+        that the fit left unmapped form one extra inner region after the
+        generated ones.
     """
-    outer_labels = xr.where(inner_labels > 0, 0, outer_regions + 1)
+    if fitted is None:
+        inner_labels = inner_mask.astype(int)
+    else:
+        generated = fitted.fillna(0).astype(int).where(inner_mask, 0)
+        unmapped = inner_mask & (generated == 0)
+        inner_labels = generated.where(~unmapped, int(generated.max()) + 1)
+    outer_labels = xr.where(inner_mask, 0, outer_regions + 1)
     result = BasisLayout(
         partitions=(
             BasisPartition(name="fixed_outer", labels=outer_labels, group="outer"),
