@@ -718,6 +718,46 @@ def test_fixed_outer_basis_labels_per_source_states(
     assert mean.source.values.tolist() == [source for source in SOURCES for _ in range(per_source)]
 
 
+def test_seeded_fixed_outer_basis_repeats_per_source_states(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A basis seed reaches the shared fixed-outer fit and gives the same labelled per-source states.
+
+    The CO2 basis table has no seed key, so the seed is set on the resolved options.
+    """
+    from dataclasses import replace
+
+    import openghg_inversions.basis._functions as basis_module
+
+    seeds = []
+    quadtree = basis_module.quadtree_basis_from_weights
+
+    def recording_quadtree(*args, seed=None, **kwargs):
+        seeds.append(seed)
+        return quadtree(*args, seed=seed, **kwargs)
+
+    monkeypatch.setattr(basis_module, "quadtree_basis_from_weights", recording_quadtree)
+    config = _request(files, _native_prior(files, "bucket"))
+    config["data"]["preparation"]["basis"] = _fixed_outer_basis(tmp_path)
+    arguments = Co2PreparationConfig.from_params(load_co2_params(params=config), require_source=True)
+    arguments = arguments.preparation_arguments()
+    native = arguments["native"]
+    arguments["native"] = replace(native, basis=replace(native.basis, basis_seed=7))
+    operators = [
+        handoffs.load_preparation(
+            handoffs.prepare(**arguments, merged_data=merged, output_dir=tmp_path / f"seeded_{run}")
+        ).prepared.basis_functions.operator
+        for run in range(2)
+    ]
+
+    assert seeds == [7, 7]
+    first, second = (operator.basis_matrix for operator in operators)
+    xr.testing.assert_equal(first, second)
+    groups = first.basis_group.values.tolist()
+    per_source = len(groups) // len(SOURCES)
+    assert groups == (["outer"] + ["inner"] * (per_source - 1)) * len(SOURCES)
+
+
 @pytest.mark.usefixtures("double_precision")
 @pytest.mark.parametrize("per_source", [False, True])
 def test_configured_outer_flux_selects_fixed_outer_basis_states(
