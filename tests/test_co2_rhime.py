@@ -793,7 +793,7 @@ def test_co2_operations_selects_fixed_ou_likelihood(monkeypatch: Any) -> None:
     model = built.model
     assert "min_error" not in inputs
     assert received["mean"] is model["modelled_concentration"]
-    aggregation_error = received["observation_covariance"]
+    aggregation_error = received["aggregation_error"]
     assert aggregation_error.mode == "dense"
     assert aggregation_error.covariance is not None
     np.testing.assert_allclose(
@@ -840,7 +840,7 @@ def test_co2_operations_selects_iid_site_sigma_likelihood(monkeypatch: Any) -> N
     model = built.model
     assert "min_error" not in inputs
     assert received["mean"] is model["modelled_concentration"]
-    aggregation_error = received["observation_covariance"]
+    aggregation_error = received["aggregation_error"]
     assert aggregation_error.mode == "dense"
     assert aggregation_error.covariance is not None
     np.testing.assert_allclose(
