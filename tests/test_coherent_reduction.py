@@ -127,7 +127,10 @@ def test_exact_reduction_matches_dense_nonzero_mean_oracle() -> None:
         native_mean=native_mean,
         native_sensitivity=sensitivity,
         observation_dim="observation",
+        retain_prolongation=True,
     )
+    assert result.prolongation is not None
+    xr.testing.assert_allclose(result.prolongation, products.prolongation)
 
     restriction = products.restriction.values.reshape(2, 4)
     h_matrix = sensitivity.values.reshape(3, 4)
@@ -164,7 +167,7 @@ def test_exact_reduction_matches_dense_nonzero_mean_oracle() -> None:
     assert result.unresolved_observation_covariance.attrs["units"] == "(ppt)^2"
     assert result.projection_strategy == "preserve_bucket_prolongation"
     assert result == result
-    assert result != reduce_native_gaussian(
+    default = reduce_native_gaussian(
         covariance=covariance,
         strategy=PreserveBucketProlongation(prolongation),
         state_dim="state",
@@ -172,6 +175,8 @@ def test_exact_reduction_matches_dense_nonzero_mean_oracle() -> None:
         native_sensitivity=sensitivity,
         observation_dim="observation",
     )
+    assert result != default
+    assert default.prolongation is None
 
 
 def test_centered_form_and_prior_predictive_covariance_are_coherent() -> None:
@@ -628,3 +633,25 @@ def test_two_basis_choices_recover_projected_posteriors_and_equal_evidence() -> 
         )
 
     np.testing.assert_allclose(reduced_log_evidence, native_log_evidence)
+
+
+def test_native_covariance_products_reject_an_incoherent_pair():
+    """A hand-built restriction and prolongation must satisfy Pi U_* = I."""
+    import dataclasses
+
+    covariance = np.array(
+        [[1.0, 0.2, 0.1, 0.0], [0.2, 1.3, 0.3, 0.1], [0.1, 0.3, 1.5, 0.4], [0.0, 0.1, 0.4, 1.2]]
+    )
+    sensitivity = np.array(
+        [[0.31, -0.27, 0.83, 0.14], [0.22, 0.71, -0.19, 0.53], [-0.41, 0.29, 0.67, 0.91]]
+    )
+    restriction = np.array([[0.5, 0.5, 0.0, 0.0], [0.0, 0.0, 0.3, 0.7]])
+    products = _dense_products(
+        covariance=covariance, sensitivity=sensitivity, restriction=restriction, state_labels=["x", "y"]
+    )
+    with pytest.raises(ValueError, match="not a coherent pair"):
+        dataclasses.replace(products, prolongation=products.prolongation * 1.1)
+    with pytest.raises(ValueError, match="labels differ"):
+        dataclasses.replace(
+            products, prolongation=products.prolongation.assign_coords(state=["y", "x"])
+        )

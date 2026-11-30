@@ -8,10 +8,13 @@ projection itself never constructs a dense native-grid covariance matrix; the
 separable action stores only axis factors, while the class-mixed action holds
 a dense block for each class it is asked to make non-separable (see
 :ref:`geodesic-class-blocks`), which spans the whole grid if one such class
-covers it. This low-level operation is
-not connected to RHIME input preparation or likelihoods, and
-its product blocks are inputs to the separate :doc:`coherent_reduction`
-operation rather than a complete coherent-reduction result by themselves.
+covers it. Its product blocks are inputs to the separate
+:doc:`coherent_reduction` operation rather than a complete coherent-reduction
+result by themselves. Configured CO2 preparation
+(:ref:`co2-configured-preparation`) uses the covariance actions and product
+blocks to reduce its native prior; with per-source priors it reduces every
+source jointly through
+:class:`~openghg_inversions.source_covariance.IndependentSourceCovariance`.
 
 Component overview
 ------------------
@@ -51,7 +54,8 @@ The classes have the following distinct roles.
        ``SeparableExponentialCovariance`` or
        ``ClassMixedExponentialCovariance`` instances. Covariance application
        and solves use the common action interface; only multisource basis
-       expansion needs a separate source-aware path.
+       expansion needs a separate source-aware path. Configured CO2
+       per-source preparation uses it for every source.
    * - ``RetainedProjectionStrategy``
      - Pi-first policy interface that chooses the authoritative labelled
        restriction :math:`\Pi`. Each strategy owns the inputs that define
@@ -331,8 +335,8 @@ classes stay uncorrelated:
    )
    ter = gpp.with_sigma(0.6)  # same kernel, shared dense factor
 
-Per-source configuration goes through ``IndependentSourceCovariance``, whose
-blocks may mix separable and class-mixed sources with their own lengths.
+Per-source covariances compose through ``IndependentSourceCovariance``, which
+may mix separable and class-mixed sources with their own lengths.
 
 Each dense class of :math:`n` cells is built once and stored as one
 Fortran-ordered :math:`n \times n` float64 array, :math:`8n^2` bytes (1.1 GB
@@ -733,8 +737,14 @@ This is the native counterpart of
 independent retained basis-state widths instead. Native amplitudes fix
 :math:`B` before coherent reduction, so the reduced prior they induce is
 already calibrated; do not also apply a retained-prior recalibration to the
-same sources, or their uncertainty is calibrated twice. Sources are
-independent, so a GPP/TER native cross-correlation is not modelled.
+same sources, or their uncertainty is calibrated twice.
+
+The calibration is marginal: each source's amplitude is fitted from that
+source's own :math:`B_s`, as in ``IndependentSourceCovariance``, so
+cross-source terms do not enter the fit and targets on totals across sources,
+such as net biosphere, are not supported. Configured CO2 preparation
+calibrates sources without ``sigma`` this way and then reduces all sources
+jointly.
 
 Correspondence with ``verification-games``
 -------------------------------------------
@@ -787,18 +797,35 @@ strategy.
        GPP or TER total) ``calibrate_native_b_amplitudes`` reproduces the
        prototype amplitudes for any ``cancellation_floor`` (``0`` matches the
        prototype's plain absolute total exactly). The prototype's cancellation
-       floor applies to
-       cross-source net-biosphere and net-land totals, which are not ported
-       because OGI sources are independent; here ``cancellation_floor`` applies
+       floor applies to cross-source net-biosphere and net-land totals, whose
+       targets are not ported because calibration is per source; here
+       ``cancellation_floor`` applies
        within one source's total (for example mixed-sign ocean flux) and has no
        prototype counterpart. The robust regularised fit of the
        ``stabilized-regional`` mode is not ported either.
-   * - Cross-source covariance, arbitrary reporting functionals :math:`Q`,
-       :math:`B_\perp` products, coherent likelihood reduction, reconstruction,
-       and covariance approximation
+   * - GPP/TER cross-source covariance
      - Not ported
-     - These remain prototype or downstream work and must not be inferred from
-       the presence of covariance product blocks.
+     - Native sources are independent; the prototype's GPP/TER correlation
+       has no counterpart here.
+   * - Coherent likelihood reduction, native flux reconstruction from
+       :math:`\alpha`, and the low-rank-plus-diagonal approximation of the
+       aggregation-error covariance in the model-data mismatch
+     - Ported outside this API
+     - :func:`~openghg_inversions.coherent_reduction.reduce_native_gaussian`
+       uses these product blocks to form :math:`C_\alpha`, :math:`HU_*` and
+       :math:`A = HB_\perp H^\mathsf{T}`. Configured CO2 preparation
+       (:ref:`co2-configured-preparation`) stores :math:`A` exactly or as a
+       low-rank-plus-diagonal approximation (``aggregation_error_rank``), and
+       its affine companion maps :math:`\alpha` back to native flux. With a
+       supplied restriction, that map is the conditional mean
+       :math:`m + U_*(\alpha - \Pi m)`.
+   * - Reporting functionals :math:`Q` with their :math:`B_\perp` blocks, and
+       observation-conditioned reconstruction of the unresolved native part
+     - Not ported
+     - Nothing forms :math:`QB_\perp Q^\mathsf{T}` or
+       :math:`QB_\perp H^\mathsf{T}`, so reported totals omit the unresolved
+       native uncertainty. The product blocks are only inputs to a reduction;
+       their presence does not imply either capability.
 
 API reference
 -------------

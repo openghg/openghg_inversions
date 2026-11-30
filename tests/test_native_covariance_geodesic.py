@@ -615,7 +615,8 @@ _DEVEL_V1_DATASET = {
         },
     },
 }
-# Devel's apply and solve of np.arange(8.0) on (native_source, lat, lon) for that covariance.
+# Devel's apply and solve of np.arange(8.0) on (native_source, lat, lon) for that covariance;
+# compared to a few ulp because BLAS summation order differs between platforms.
 _DEVEL_V1_APPLY = [
     [[0.6006741304025641, 3.461011195603847], [5.120000000000001, 7.980337065201284]],
     [[4.947280816406728, 5.2734183088643585], [5.884809649929843, 6.210947142387475]],

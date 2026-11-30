@@ -53,6 +53,11 @@ logger = logging.getLogger(__name__)
 
 MIN_RETAINED_RECIPROCAL_CONDITION = float(np.sqrt(np.finfo(np.float64).eps))
 ROW_NORMALIZATION_TOLERANCE = 1e-12
+# Largest |Pi U_* - I| entry accepted for a restriction/prolongation pair. The
+# derived U_* = B Pi.T C_alpha^-1 meets Pi U_* = I to about cond(C_alpha) * eps,
+# at most about 1.5e-8 under MIN_RETAINED_RECIPROCAL_CONDITION; a mismatched
+# pair misses by order one.
+RESTRICTION_PROLONGATION_IDENTITY_ATOL = 1e-6
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -218,7 +223,7 @@ class PreserveBucketProlongation:
         restriction = xr.dot(inverse_gram, precision_prolongation, dim=state_column_dim).transpose(
             state_dim, *native_dims
         )
-        restriction = restriction.rename("restriction").assign_attrs(
+        restriction = restriction.rename("restriction").drop_attrs(deep=False).assign_attrs(
             mathematical_name="Pi_U",
             definition="(U.T B^-1 U)^-1 U.T B^-1",
             strategy=self.name,
@@ -561,6 +566,11 @@ class NativeCovarianceProducts:
         observation_covariance_view: Whether the observation covariance field
             contains the dense matrix or its diagonal.
 
+    Raises:
+        ValueError: If ``restriction`` and ``prolongation`` are not a coherent
+            pair, that is if ``Pi U_* = I`` fails beyond
+            ``RESTRICTION_PROLONGATION_IDENTITY_ATOL``.
+
     Notes:
         Freezing the dataclass prevents field reassignment, but the contained
         DataArrays remain mutable. Product attributes are construction-time
@@ -575,6 +585,42 @@ class NativeCovarianceProducts:
     native_observation_covariance: xr.DataArray
     strategy: str
     observation_covariance_view: Literal["dense", "diagonal"]
+
+    def __post_init__(self) -> None:
+        """Check that the retained restriction inverts its prolongation."""
+        _require_restriction_inverts_prolongation(self.restriction, self.prolongation)
+
+
+def _require_restriction_inverts_prolongation(restriction: xr.DataArray, prolongation: xr.DataArray) -> None:
+    """Raise unless ``Pi U_* = I`` for a restriction and its prolongation.
+
+    Every reduced product assumes this pair identity, which the derived
+    prolongation satisfies by construction. The check guards pairs built by
+    hand; it forms the ``d x d`` product once, costing ``O(d n)`` for a sparse
+    ``Pi`` and ``O(d^2 n)`` for a dense one over ``n`` native cells.
+    """
+    state_dim = restriction.dims[0]
+    native_dims = restriction.dims[1:]
+    if set(prolongation.dims) != set(restriction.dims):
+        raise ValueError(
+            f"prolongation dimensions {prolongation.dims} do not match restriction dimensions {restriction.dims}"
+        )
+    for dim in restriction.dims:
+        if dim in restriction.indexes and not restriction.indexes[dim].equals(prolongation.indexes.get(dim)):
+            raise ValueError(f"restriction and prolongation {dim!r} labels differ")
+    n_states = restriction.sizes[state_dim]
+    pi = restriction.transpose(state_dim, *native_dims).data.reshape((n_states, -1))
+    u_star = np.asarray(to_dense(prolongation.transpose(*native_dims, state_dim)).values)
+    product = pi @ u_star.reshape((-1, n_states))
+    if hasattr(product, "todense"):
+        product = product.todense()
+    product = np.asarray(product, dtype=np.float64)
+    error = float(np.max(np.abs(product - np.eye(n_states)))) if n_states else 0.0
+    if not error <= RESTRICTION_PROLONGATION_IDENTITY_ATOL:
+        raise ValueError(
+            f"restriction and prolongation are not a coherent pair: max |Pi U_* - I| = {error:.3g} "
+            f"exceeds {RESTRICTION_PROLONGATION_IDENTITY_ATOL:g}"
+        )
 
 
 def project_native_covariance(
@@ -647,6 +693,9 @@ def project_native_covariance(
         column_dim=state_column_dim,
         rhs_block_size=observation_batch_size,
     )
+    # Products below replace, rather than extend, the attrs that newer xarray
+    # carries over from the first operand (Pi or H) through dot and arithmetic,
+    # so they do not inherit another object's provenance.
     # C_alpha = Pi B Pi.T. A sparse Pi contracts over its stored weights only,
     # with no dense blocks; the result is a dense d x d matrix for d retained
     # states. Averaging with its transpose removes rounding asymmetry.
@@ -677,14 +726,18 @@ def project_native_covariance(
     effective_operator = xr.dot(sensitivity, prolongation, dim=list(native_dims)).transpose(
         observation_dim, state_dim
     )
-    effective_operator = effective_operator.rename("effective_observation_operator").assign_attrs(
-        mathematical_name="H_alpha", definition="H U_*", **linear_units
+    effective_operator = (
+        effective_operator.rename("effective_observation_operator")
+        .drop_attrs(deep=False)
+        .assign_attrs(mathematical_name="H_alpha", definition="H U_*", **linear_units)
     )
     cross_covariance = xr.dot(sensitivity, b_pi_t, dim=list(native_dims)).transpose(
         observation_dim, state_column_dim
     )
-    cross_covariance = cross_covariance.rename("observation_state_cross_covariance").assign_attrs(
-        mathematical_name="H B Pi.T", **linear_units
+    cross_covariance = (
+        cross_covariance.rename("observation_state_cross_covariance")
+        .drop_attrs(deep=False)
+        .assign_attrs(mathematical_name="H B Pi.T", **linear_units)
     )
     native_observation_covariance = _observation_covariance(
         covariance,
@@ -705,6 +758,55 @@ def project_native_covariance(
         strategy=projection.strategy,
         observation_covariance_view=observation_covariance,
     )
+
+
+def covariance_natural_prolongation(
+    *,
+    covariance: InvertibleNativeCovarianceAction,
+    restriction: xr.DataArray,
+    state_dim: str,
+    rhs_block_size: int = 64,
+) -> xr.DataArray:
+    """Derive the covariance-natural lift ``U_* = B Pi.T C_alpha^-1`` of ``Pi``.
+
+    This is the conditional-mean map ``E[x | Pi x] - m = U_* (alpha - Pi m)``
+    for a supplied restriction, computed with the same blocked arithmetic as
+    :func:`project_native_covariance`, so ``H U_*`` equals that kernel's
+    effective observation operator. It needs no observation products.
+
+    Args:
+        covariance: Native covariance action ``B``.
+        restriction: Labelled ``Pi`` with dimensions ``(state_dim, *native_dims)``
+            in any order; it may be sparse or Dask-backed.
+        state_dim: Retained-state dimension.
+        rhs_block_size: Retained states per covariance application.
+
+    Returns:
+        Dense dimensionless ``U_*`` with dimensions ``(*native_dims, state_dim)``.
+
+    Raises:
+        ValueError: If the block size is not positive, labels do not align, or
+            ``C_alpha`` is not positive definite and well conditioned.
+    """
+    if rhs_block_size <= 0:
+        raise ValueError("rhs_block_size must be positive")
+    native_dims = tuple(covariance.native_dims)
+    restriction = _materialize_restriction(restriction.transpose(state_dim, *native_dims))
+    state_column_dim = matrix_column_dim(
+        state_dim, {str(name) for name in (*restriction.dims, *restriction.coords)},
+    )
+    b_pi_t = _apply_restriction_blocks(
+        covariance, restriction, native_dims=native_dims, state_dim=state_dim,
+        column_dim=state_column_dim, rhs_block_size=rhs_block_size,
+    )
+    state_covariance = xr.dot(restriction, b_pi_t, dim=list(native_dims)).transpose(state_dim, state_column_dim)
+    values = np.asarray(state_covariance.values, dtype=np.float64)
+    state_covariance = state_covariance.copy(data=(values + values.T) * 0.5)
+    prolongation, _ = _derive_covariance_natural_prolongation(
+        restriction, state_covariance, b_pi_t,
+        native_dims=native_dims, state_dim=state_dim, state_column_dim=state_column_dim,
+    )
+    return prolongation
 
 
 def _apply_restriction_blocks(

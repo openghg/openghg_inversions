@@ -13,7 +13,8 @@ import xarray as xr
 TransportMode = Literal["integrated", "time_resolved"]
 
 
-def _time_index(dataset: xr.Dataset, name: str) -> pd.DatetimeIndex:
+def _time_index(dataset: xr.Dataset | xr.DataArray, name: str) -> pd.DatetimeIndex:
+    """Require indexed, strictly increasing times without reading the data payload."""
     times = dataset.indexes.get("time")
     if (
         not isinstance(times, pd.DatetimeIndex)
@@ -62,13 +63,18 @@ def required_flux_support(
     )
 
 
-def validate_flux_coverage(
-    flux: xr.Dataset, footprint: xr.Dataset, *, source: str, mode: TransportMode
-) -> None:
-    """Validate declared intervals and provider grids without computing payloads."""
-    times = _time_index(flux, f"Flux source {source!r}")
-    releases = _time_index(footprint, "Aligned footprint")
-    period = flux.flux.attrs.get("time_period", flux.attrs.get("time_period"))
+def _flux_interval_offset(
+    times: pd.DatetimeIndex, period: str | None, *, name: str,
+) -> pd.offsets.BaseOffset | pd.Timedelta | None:
+    """Resolve a declared inventory cadence or infer it from its time labels.
+
+    Missing-value sentinels (``None``, ``NaN``, ``"nan"``, empty) count as no
+    declaration, as they do for the flux getters.
+    """
+    from openghg_inversions.utils import _flux_period_is_missing
+
+    if _flux_period_is_missing(period):
+        period = None
     offsets: dict[str, pd.offsets.BaseOffset | pd.Timedelta] = {
         "yearly": pd.DateOffset(years=1),
         "monthly": pd.DateOffset(months=1),
@@ -82,13 +88,25 @@ def validate_flux_coverage(
         try:
             offset = relative_time_offset(period=str(period))
         except (ValueError, TypeError) as exc:
-            raise ValueError(f"Flux source {source!r} has an invalid time_period {period!r}.") from exc
+            raise ValueError(f"{name} has an invalid time_period {period!r}.") from exc
     if offset is None and len(times) > 1:
         frequency = pd.infer_freq(times) if len(times) >= 3 else None
         if frequency:
             offset = pd.tseries.frequencies.to_offset(frequency)
         elif len(times) == 2:
             offset = times[1] - times[0]
+    return offset
+
+
+def validate_flux_coverage(
+    flux: xr.Dataset, footprint: xr.Dataset, *, source: str, mode: TransportMode
+) -> None:
+    """Validate declared intervals and provider grids without computing payloads."""
+    name = f"Flux source {source!r}"
+    times = _time_index(flux, name)
+    releases = _time_index(footprint, "Aligned footprint")
+    period = flux.flux.attrs.get("time_period", flux.attrs.get("time_period"))
+    offset = _flux_interval_offset(times, period, name=name)
     if offset is None:
         raise ValueError(
             f"Flux source {source!r} has no regular cadence or declared time_period; coverage is unknown."
