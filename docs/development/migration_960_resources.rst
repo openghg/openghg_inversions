@@ -172,9 +172,9 @@ weighted. The dispositions below concern resource and artifact handling.
 * **Basis case discovery is removed.** Callers select an exact retained
   artifact via ``basis_path`` or a labelled flat partition via
   ``basis_partition_path``. Use ``basis_partition_paths`` to name a collection
-  explicitly. Preparation no longer searches the old directory, prefers a
-  retained match over a flat one, or resolves an ambiguous case. #949 owns any
-  future converter policy for the historical inputs.
+  explicitly. Callers choose among the files that would have matched the old
+  case, including when a retained artifact and flat files coexist. #949 owns
+  any future converter policy for the historical inputs.
 * **Support-map directory lookup is removed.** Callers select exact
   ``landsea_path`` and ``outer_regions_path`` files or use the configured
   domain's packaged defaults where available. ``country_file`` still selects

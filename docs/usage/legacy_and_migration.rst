@@ -855,9 +855,9 @@ Replace them as follows:
   ``load_basis_support_map(path, "country")`` or
   ``load_basis_support_map(path, "region")``; ``packaged_basis_support_path``
   selects a packaged map for a domain.
-* ``basis_output_format="legacy"``: to export one partition in the historical
-  NetCDF layout, restore the singleton ``time`` coordinate using the inversion
-  start date. ``flat_basis()`` supplies the ``basis`` variable.
+* For an export that used ``basis_output_format="legacy"``, restore the
+  singleton ``time`` coordinate using the inversion start date.
+  ``flat_basis()`` supplies the ``basis`` variable for a single partition.
 
   .. code-block:: python
 
