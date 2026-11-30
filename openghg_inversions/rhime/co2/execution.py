@@ -184,6 +184,7 @@ def run_co2(
             merged_data = acquire_co2_data(
                 preparation.acquisition, flux_sources=preparation.flux_sources,
                 domain=domain, start_date=window_start, end_date=window_end,
+                retain_temporal_footprints=native.temporal_aggregation_stdev is not None,
             )
         prepared, affine_artifact = prepare_co2_from_merged_data(
             merged_data, native, flux_sources=preparation.flux_sources, resources=resources,

@@ -198,6 +198,7 @@ def prepare(
         if merged_data is None:
             merged_data = acquire_co2_data(
                 acquisition, flux_sources=flux_sources, domain=domain, start_date=start_date, end_date=end_date,
+                retain_temporal_footprints=native.temporal_aggregation_stdev is not None,
             )
         prepared, affine = prepare_co2_from_merged_data(
             merged_data, native, flux_sources=flux_sources, resources=resources,

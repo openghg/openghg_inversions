@@ -308,6 +308,13 @@ def test_multisource_configuration_rejects_inconsistent_options(
         Co2PreparationConfig.from_params(_request(files, table), require_source=True)
 
 
+def test_multisource_configuration_rejects_temporal_aggregation(files: dict[str, Path]) -> None:
+    request = _request(files, _native_prior(files))
+    request["data"]["preparation"]["temporal_aggregation_stdev"] = 0.1
+    with pytest.raises(ValueError, match="temporal_aggregation_stdev is not yet available with per-source"):
+        Co2PreparationConfig.from_params(request, require_source=True)
+
+
 def test_single_field_options_reject_multisource_keys(files: dict[str, Path]) -> None:
     with pytest.raises(ValueError, match="requires per-source priors"):
         Co2PreparationConfig.from_params(_request(files, {"stdev": 0.2, "restriction": "bucket"}))

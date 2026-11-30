@@ -41,6 +41,7 @@ from .co2_native_preparation import (
     prepare_multisource_native_co2_inputs,
 )
 from .configuration import Co2MultiSourceNativePrior, Co2NativePreparationConfig
+from .temporal_aggregation import temporal_aggregation_covariance
 
 
 @dataclass(frozen=True)
@@ -151,7 +152,11 @@ def prepare_co2_from_merged_data(
         split_by_sectors=False, use_bc=use_bc, flux_sources=flux_sources,
         require_footprints=basis_inputs.get("basis_path") is None and basis_inputs.get("basis_partition") is None,
     )
-    site_data = merged_data.site_data
+    # Hourly operands are selected by the final retained labels after normal filtering.
+    site_data = {
+        site: dataset.drop_dims(("temporal_footprint", "temporal_source", "temporal_lag"), errors="ignore")
+        for site, dataset in merged_data.site_data.items()
+    }
     if use_bc:
         site_data = select_boundary_representation(site_data, representation)
     filtered, site_options = filter_observations(site_data, merged_data.site_options, filters=config.filters)
@@ -235,10 +240,35 @@ def prepare_co2_from_merged_data(
         state_dim=basis_functions.operator.meta.state_dim, native_mean=native_mean,
         native_sensitivity=native_sensitivity, observation_dim="observation",
     )
+    temporal = None
+    temporal_provenance = {}
+    if config.temporal_aggregation_stdev is not None:
+        temporal = temporal_aggregation_covariance(
+            template=reduction.unresolved_observation_covariance,
+            site_data=merged_data.site_data,
+            flux_data={**merged_data.flux_data, **merged_data.temporal_flux_data},
+            spatial=SeparableExponentialCovariance(
+                native_sensitivity.lat, native_sensitivity.lon, sigma=config.temporal_aggregation_stdev,
+                correlation_length=prior.correlation_length,
+                latitude_correlation_length=prior.latitude_correlation_length,
+                longitude_correlation_length=prior.longitude_correlation_length,
+            ),
+            observation_units=inputs.mf.attrs["units"],
+        )
+        flux_identities = {**merged_data.provenance.flux, **merged_data.provenance.temporal_flux}
+        temporal_sources = {
+            str(source) for site in site_options.sites
+            for source in merged_data.site_data[site].indexes["temporal_source"]
+        }
+        temporal_provenance = {
+            "temporal_aggregation_stdev": config.temporal_aggregation_stdev,
+            "temporal_flux": {source: asdict(flux_identities[source]) for source in sorted(temporal_sources)},
+        }
     canonical = replace(canonical, inv_inputs=inputs.drop_dims(("lat", "lon")))
     prepared = prepare_co2_inputs(
         canonical, reduction, aggregation_error_rank=config.aggregation_error_rank,
         bc_centering_weights=resources.bc_centering_weights,
+        temporal_aggregation_covariance=temporal,
         provenance={
             "domain": domain, "start_date": start_date, "end_date": end_date,
             "native_preparation": {
@@ -246,6 +276,7 @@ def prepare_co2_from_merged_data(
                 "native_prior": asdict(prior),
                 "flux_sources": list(flux_sources),
                 "basis_algorithm": basis.basis_algorithm,
+                **temporal_provenance,
             },
         },
     )

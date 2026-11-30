@@ -878,6 +878,43 @@ source-specific partition. ``basis.fix_outer_regions`` with a generated basis is
 not available with per-source priors; pass the saved partition instead. The prepared provenance records every source's mean, amplitude (and
 whether it was calibrated), kernel and the calibration diagnostics.
 
+.. _co2-temporal-aggregation:
+
+Temporal aggregation error
+""""""""""""""""""""""""""
+
+Set ``temporal_aggregation_stdev`` under ``[data.preparation]`` to include
+fixed hourly flux uncertainty around the monthly scaling field. The value
+is a fractional standard deviation relative to each cell and source's
+monthly RMS hourly reference flux. The hourly innovations use the spatial
+correlation lengths from ``native_prior``. They are independent across
+hours and sources before subtracting the cell's mean innovation in each
+emission calendar month. This preserves monthly flux mass per cell and
+source, including across country masks. The mean forward calculation still
+uses the resolved hourly reference flux.
+
+The calculation uses up to the first 24 resolved footprint ages. It requires
+hourly ages starting at zero, observation bins coinciding with native
+releases on UTC hour boundaries, and complete hourly flux inventories for
+all contributing source months. Fresh acquisition retrieves extra flux
+support for the temporal term when needed. Basis fitting and native flux
+reporting use the ordinary support window. For supplied site inputs, use
+:func:`~openghg_inversions.inversion_data.prepare_surface_site` with
+``retain_temporal_footprints=True`` and provide the same complete inventories.
+Older integrated footprint sensitivity enters the monthly forward calculation.
+Sources with integrated-only transport have no hourly contribution.
+
+The fixed temporal covariance is added to the spatial aggregation covariance
+during preparation. The saved pair and likelihood use the combined covariance
+with the configured exact or low-rank representation. Configured preparation
+reports country totals conditional on the retained flux state. Custom preparations
+that also provide country functionals use the combined covariance for complete
+country conditioning. Omit the setting to
+prepare spatial aggregation error alone.
+Temporal aggregation error is not yet available with per-source native
+priors; configuration rejects ``temporal_aggregation_stdev`` together with a
+``native_prior.sources`` table.
+
 Boundary representation
 """""""""""""""""""""""
 

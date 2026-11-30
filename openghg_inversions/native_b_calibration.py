@@ -317,8 +317,11 @@ def calibrate_native_b_amplitudes(
     targets = _absolute_targets(components, target_relative_sd=target_relative_sd, target_sd=target_sd)
     totals = components["native_signed_total"]
     unit_variance = components["unit_class_variance"]
+    # A target is fitted where some amplitude gives its functional a positive
+    # SD.  With per-class amplitudes that is judged per class: correlated
+    # classes can cancel at equal amplitudes but not at others.
+    fitted = (targets > 0.0) & _responsive(unit_variance, per_class=per_class, class_dim=class_dim)
     if per_class:
-        fitted = (targets > 0.0) & (unit_variance.sum([class_dim, CLASS_PAIR_DIM]) > 0.0)
         _require_uncorrelated_classes(unit_variance.where(fitted), class_dim=class_dim)
     slice_dims = [str(dim) for dim in totals.dims if dim not in (source_dim, functional_dim)]
     scalar_slices = _scalar_coords(flux, include=slice_coords)
@@ -337,7 +340,7 @@ def calibrate_native_b_amplitudes(
         target = targets.isel(index).transpose(functional_dim).values
         present = components["class_present"].isel(index).transpose(class_dim).values
         total_variance = variance.sum(axis=(1, 2))
-        usable = np.isfinite(target) & (target > 0.0) & (total_variance > 0.0)
+        usable = fitted.isel(index).transpose(functional_dim).values
         where = ", ".join(f"{dim}={totals[dim].values[i]}" for dim, i in index.items())
         if not usable.any():
             raise ValueError(f"No usable target functional for {where}")
@@ -370,6 +373,7 @@ def calibrate_native_b_amplitudes(
         amplitudes,
         targets=targets,
         class_at_bound=at_bound,
+        per_class=per_class,
         target_rtol=target_rtol,
         functional_dim=functional_dim,
         class_dim=class_dim,
@@ -496,6 +500,7 @@ def evaluate_native_b_amplitudes(
     # A per-source amplitude broadcast over classes gives the same SD, so one
     # per-class layout serves both cases.  Supplied amplitudes give one SD,
     # cross-class terms included, so correlated classes are allowed here.
+    per_class = class_dim in amplitudes.dims
     amplitudes = _labelled_on(amplitudes, in_use, name="amplitudes")
     values = np.asarray(amplitudes.where(in_use, 1.0).values, dtype=float)
     if not np.all(np.isfinite(values)) or np.any(values <= 0.0):
@@ -505,6 +510,7 @@ def evaluate_native_b_amplitudes(
         amplitudes,
         targets=targets,
         class_at_bound=None,
+        per_class=per_class,
         target_rtol=target_rtol,
         functional_dim=functional_dim,
         class_dim=class_dim,
@@ -941,6 +947,7 @@ def _diagnostics(
     *,
     targets: xr.DataArray,
     class_at_bound: xr.DataArray | None,
+    per_class: bool,
     target_rtol: float,
     functional_dim: str,
     class_dim: str,
@@ -949,12 +956,14 @@ def _diagnostics(
 
     ``status`` judges each region; ``fit_status`` judges each source and
     slice by its worst declared target, and is ``met`` only when every
-    targeted region is.  A positive target on a functional with zero unit SD
-    is ``no_flux``, and a zero target (a relative target on a zero target
-    scale) on a functional with positive unit SD is ``zero_reference``.
-    Neither is part of the fit, but either keeps the source fit from being
-    ``met``.  The worst log residual covers every declared target and is
-    infinite for these; the RMS log residual covers the fitted targets.
+    targeted region is.  Regions are scored on the achieved SD of the
+    amplitudes.  A positive target on a functional that no amplitude gives a
+    positive SD (see :func:`_responsive`) is ``no_flux``, and a zero target
+    (a relative target on a zero target scale) with a positive achieved SD is
+    ``zero_reference``.  Neither is part of the fit, but either keeps the
+    source fit from being ``met``.  The worst log residual covers every
+    declared target and is infinite for these; the RMS log residual covers
+    the fitted targets.
     """
     totals = components["native_signed_total"]
     unit_variance = components["unit_class_variance"]
@@ -969,15 +978,21 @@ def _diagnostics(
     else:
         achieved = amplitudes * unit_sd
     achieved = achieved.transpose(*totals.dims)
-    used = (targets > 0.0) & (unit_sd > 0.0)
-    no_flux = (targets > 0.0) & (unit_sd <= 0.0)
-    zero_reference = (targets == 0.0) & (unit_sd > 0.0)
+    responsive = _responsive(unit_variance, per_class=per_class, class_dim=class_dim)
+    used = (targets > 0.0) & responsive
+    no_flux = (targets > 0.0) & ~responsive
+    zero_reference = (targets == 0.0) & (achieved > 0.0)
     impossible = no_flux | zero_reference
     # Impossible targets have achieved/target ratio 0 (no flux) or infinity
     # (zero reference); they are set explicitly to avoid dividing by zero.
+    # Supplied per-class amplitudes may still give a fitted target zero SD.
     fitted_ratio = achieved / targets.where(used)
     ratio = xr.where(no_flux, 0.0, xr.where(zero_reference, np.inf, fitted_ratio))
-    fitted_log_ratio = xr.apply_ufunc(np.log, fitted_ratio, dask="allowed")
+    fitted_log_ratio = xr.where(
+        fitted_ratio == 0.0,
+        -np.inf,
+        xr.apply_ufunc(np.log, fitted_ratio.where(fitted_ratio > 0.0), dask="allowed"),
+    )
     log_ratio = xr.where(no_flux, -np.inf, xr.where(zero_reference, np.inf, fitted_log_ratio))
     within = abs(log_ratio) <= np.log1p(target_rtol)
     if class_at_bound is None:
@@ -1016,7 +1031,7 @@ def _diagnostics(
             zero_reference,
             STATUS_ZERO_REFERENCE,
             xr.where(
-                unit_sd <= 0.0,
+                ~responsive | (targets == 0.0),
                 STATUS_ZERO,
                 xr.where(
                     ~used,
@@ -1048,6 +1063,22 @@ def _diagnostics(
             "fit_status": fit_status.astype(str),
         }
     )
+
+
+def _responsive(unit_variance: xr.DataArray, *, per_class: bool, class_dim: str) -> xr.DataArray:
+    """Return whether some amplitude gives each functional a positive SD.
+
+    With one amplitude per source the SD is the amplitude times the unit SD,
+    so it is positive exactly when the unit SD is.  With per-class
+    amplitudes the class matrix ``V`` is positive semi-definite, so
+    ``a^T V a`` vanishes for every ``a`` only when ``V`` does, that is when
+    every class's own variance is zero.  Correlated classes can cancel at
+    equal amplitudes (zero unit SD) and still respond to unequal ones.
+    """
+    if not per_class:
+        return unit_variance.sum([class_dim, CLASS_PAIR_DIM]) > 0.0
+    own = unit_variance.where(unit_variance[class_dim] == unit_variance[CLASS_PAIR_DIM], 0.0)
+    return (own.sum(CLASS_PAIR_DIM) > 0.0).any(class_dim)
 
 
 def _raise_if_not_met(diagnostics: xr.Dataset) -> None:
