@@ -587,6 +587,7 @@ class NativeCovarianceProducts:
     observation_covariance_view: Literal["dense", "diagonal"]
 
     def __post_init__(self) -> None:
+        """Check that the retained restriction inverts its prolongation."""
         _require_restriction_inverts_prolongation(self.restriction, self.prolongation)
 
 

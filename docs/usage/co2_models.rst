@@ -869,16 +869,17 @@ tolerance; the provenance records the worst and the RMS log residual.
 
 ``restriction = "bucket"`` keeps the basis buckets as the conditional-mean lift
 and the bucket affine companion. ``"absolute_flux_weighted_mean"`` uses
-regional means weighted by ``|window-mean flux| * cell area`` and saves the exact
-covariance-natural lift ``U_* = B Pi.T C_alpha^-1`` as the affine companion; it
+regional means weighted by ``|window-mean flux| * cell area`` and saves the
+covariance-natural lift ``U_* = B Pi.T C_alpha^-1`` from the reduction as the affine companion; it
 alone accepts ``retained_regions_path`` (a JSON mapping from source to
 partition labels), and other regions are marginalized into the aggregation
 error. For both restriction and calibration, the window mean weights each
-inventory slice by its overlap duration with the inversion window. If no
-cadence is declared or inferable, each timestamp marks a change in flux and
-the final value holds through the window end. Every retained region needs
-nonzero window-mean prior flux of its own
-source; a shared or generated partition repeated per source usually has regions
+inventory slice by its overlap duration with the inversion window. Each
+source uses the cadence declared on its flux variable or dataset when
+available. If no cadence is declared or inferable, each timestamp marks a
+change in flux and the final value holds through the window end. Every retained
+region needs nonzero window-mean prior flux of its own source. A shared or
+generated partition repeated per source usually has regions
 without it (biosphere over sea, ocean over land), which preparation reports by
 source and label. Leave them out with ``retained_regions_path`` or use a
 source-specific partition. ``basis.fix_outer_regions`` with a generated basis is

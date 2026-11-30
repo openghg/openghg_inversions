@@ -143,6 +143,8 @@ class CoherentGaussianReduction:
             from. The reduced arrays alone cannot identify them.
         functional_products: Products for the requested native functionals,
             or ``None`` when none were requested.
+        prolongation: Dimensionless conditional-mean lift ``U_*`` on the
+            native grid and retained-state axis. Defaults to ``None``.
     """
 
     retained_mean: xr.DataArray
@@ -154,6 +156,7 @@ class CoherentGaussianReduction:
     projection_strategy: str
     native_identity: str
     functional_products: NativeFunctionalProducts | None = None
+    prolongation: xr.DataArray | None = None
 
     @property
     def identity(self) -> str:
@@ -304,6 +307,7 @@ def reduce_native_gaussian(
     observation_batch_size: int = 64,
     functionals: xr.DataArray | None = None,
     functional_dim: str = "functional",
+    retain_prolongation: bool = False,
 ) -> CoherentGaussianReduction:
     """Prepare the exact centred Gaussian model for one ``B/H/Pi/m`` set.
 
@@ -333,11 +337,12 @@ def reduce_native_gaussian(
             ``(functional_dim, *native_dims)``, in the reporting units per
             unit scaling. See :func:`project_native_functionals`.
         functional_dim: Functional row dimension of ``functionals``.
+        retain_prolongation: Include the already computed dense lift if the
+            caller also needs native reconstruction.
 
     Returns:
         The retained prior, centred effective forward model, and unresolved
-        observation covariance, plus the functional products when
-        ``functionals`` is given.
+        observation covariance, with optional functional products and lift.
 
     Raises:
         ValueError: If xarray cannot transpose or exactly align the labelled
@@ -369,6 +374,7 @@ def reduce_native_gaussian(
         native_dims=native_dims,
         state_dim=state_dim,
         observation_dim=observation_dim,
+        retain_prolongation=retain_prolongation,
         native_identity=native_reduction_identity(
             covariance=covariance, products=products, native_mean=mean, native_sensitivity=sensitivity
         ),
@@ -666,6 +672,7 @@ def _reduce_native_covariance_products(
     state_dim: str,
     observation_dim: str,
     native_identity: str,
+    retain_prolongation: bool = False,
 ) -> CoherentGaussianReduction:
     """Apply the reduction equations to products constructed immediately above."""
     restriction = products.restriction
@@ -716,4 +723,5 @@ def _reduce_native_covariance_products(
         unresolved_observation_covariance=unresolved_covariance,
         projection_strategy=products.strategy,
         native_identity=native_identity,
+        prolongation=products.prolongation if retain_prolongation else None,
     )
