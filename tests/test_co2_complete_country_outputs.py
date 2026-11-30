@@ -25,6 +25,7 @@ from openghg_inversions.coherent_reduction import (
     retained_state_information,
 )
 from openghg_inversions.models import StateActivity
+from openghg_inversions.models.outer_flux import OuterFluxChoice
 from openghg_inversions.observation_error import resolve_aggregation_error
 from openghg_inversions.inversion_data import PreparedInputs
 from openghg_inversions.postprocessing.co2_flux_outputs import (
@@ -899,6 +900,24 @@ def test_co2_builders_include_information_marginalisation_as_fixed_covariance(ra
         np.square(eigenbasis.eigenvectors.values) @ eigenbasis.eigenvalues.values,
         expected + np.square(inputs["mf_error"].values),
     )
+
+
+def test_co2_builders_reject_two_independent_state_marginalisations() -> None:
+    """A joint Gaussian conditional is required to integrate both state selections."""
+    _, _, prepared, _ = _case(marginalise=2, functionals=False, aggregation_error_rank=None)
+    outer_flux = OuterFluxChoice(mode="marginalise", outer_groups=("outer",))
+    inputs, priors, boundary = co2_runner.materialize_co2_inputs(
+        prepared_inputs=prepared, no_model_error=True,
+    )
+    with pytest.raises(ValueError, match="outer-flux marginalisation cannot be combined"):
+        co2_runner.build_co2_from_materialized(
+            inputs, prepared_inputs=prepared, priors=priors, boundary=boundary,
+            no_model_error=True, outer_flux=outer_flux,
+        )
+    with pytest.raises(ValueError, match="outer-flux marginalisation cannot be combined"):
+        build_rhime_co2_cached_sigma(
+            prepared_inputs=prepared, tau_hours=TAU, fixed_site_amplitudes=0.2, outer_flux=outer_flux,
+        )
 
 
 def test_marginalised_states_keep_complete_country_totals_native(tmp_path) -> None:
