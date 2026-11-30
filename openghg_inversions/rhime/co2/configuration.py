@@ -674,7 +674,8 @@ class Co2NativePreparationConfig:
 
     @classmethod
     def from_params(
-        cls, preparation: dict[str, object], *, domain: str, use_bc: bool, flux_sources: tuple[str, ...],
+        cls, preparation: dict[str, object], *, domain: str, use_bc: bool,
+        flux_sources: tuple[str, ...] | None = None,
     ) -> Co2NativePreparationConfig:
         """Resolve scientific choices for preparing merged CO2 data.
 
@@ -683,7 +684,9 @@ class Co2NativePreparationConfig:
                 boundary representation has been resolved.
             domain: Requested transport domain.
             use_bc: Whether to prepare boundary sensitivities.
-            flux_sources: Ordered source labels for the preparation.
+            flux_sources: Ordered source labels for the preparation. Required
+                with per-source native priors, which must name exactly these
+                sources; a shared native prior does not use them.
 
         Returns:
             Validated options for scientific preparation.
@@ -706,6 +709,8 @@ class Co2NativePreparationConfig:
         }
         prior = result["native_prior"]
         if isinstance(prior, Co2MultiSourceNativePrior):
+            if flux_sources is None:
+                raise ValueError(f"{path}.native_prior.sources requires the configured flux_sources.")
             if set(prior.sources) != set(flux_sources):
                 raise ValueError(
                     f"{path}.native_prior.sources must name exactly the configured flux_sources "

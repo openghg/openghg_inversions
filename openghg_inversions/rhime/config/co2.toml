@@ -45,9 +45,9 @@ domain = "EUROPE"
 # type = "multiplicative"
 
 # Per-source native priors replace the single shared field: with a `sources`
-# table each flux source has its own scaling field, amplitude and kernel, GPP
-# and TER may be correlated under one shared kernel, and all sources are reduced
-# jointly to a (source, region) retained state. Name exactly the acquisition
+# table each flux source has its own scaling field, amplitude and kernel. Sources
+# are independent, even when GPP and TER share a kernel, and all sources are
+# reduced jointly to a (source, region) retained state. Name exactly the acquisition
 # flux_sources. A partition with a `source` dimension gives each source its own
 # regions; a shared partition or generated basis is repeated per source. With
 # restriction = "absolute_flux_weighted_mean" every retained region needs nonzero

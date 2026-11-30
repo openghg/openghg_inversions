@@ -25,6 +25,7 @@ from openghg_inversions.rhime.co2 import handoffs
 from openghg_inversions.rhime.co2.co2_affine_output import load_and_bind_affine_flux_map
 from openghg_inversions.rhime.co2.configuration import (
     Co2MultiSourceNativePrior,
+    Co2NativePreparationConfig,
     Co2NativePrior,
     Co2PreparationConfig,
 )
@@ -314,6 +315,17 @@ def test_multisource_configuration_rejects_temporal_aggregation(files: dict[str,
     request["data"]["preparation"]["temporal_aggregation_stdev"] = 0.1
     with pytest.raises(ValueError, match="temporal_aggregation_stdev is not yet available with per-source"):
         Co2PreparationConfig.from_params(request, require_source=True)
+
+
+def test_native_preparation_parser_needs_flux_sources_only_for_per_source_priors(files: dict[str, Path]) -> None:
+    def preparation(native_prior: dict) -> dict:
+        """A fresh preparation table; the parser consumes it."""
+        return {"basis": {"partition_path": str(files["partition"])}, "native_prior": native_prior}
+
+    shared = Co2NativePreparationConfig.from_params(preparation({"stdev": 0.2}), domain="TOY", use_bc=True)
+    assert shared.native_prior == Co2NativePrior(stdev=0.2)
+    with pytest.raises(ValueError, match="sources requires the configured flux_sources"):
+        Co2NativePreparationConfig.from_params(preparation(_native_prior(files)), domain="TOY", use_bc=True)
 
 
 def test_single_field_options_reject_multisource_keys(files: dict[str, Path]) -> None:
