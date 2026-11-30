@@ -123,8 +123,8 @@ def basis_weights_from_data(
         site_data: Non-empty mapping of filtered site datasets. Each contains
             ``fp_x_flux`` (or ``fp_x_flux_sectoral`` with a ``source``
             dimension when ``multisector``) with ``time`` and ``lat``/``lon``
-            dimensions, with the same spatial coordinates at every site. Sites may have no retained observations,
-            provided at least one observation remains overall.
+            dimensions, with the same spatial coordinates at every site. Sites
+            may have no retained observations, provided at least one remains overall.
         multisector: Weight source-resolved responses for sectors with separate
             scaling states instead of the shared total response.
         weight_rule: ``"abs_of_sum"`` or ``"sum_of_abs"``; None selects the
@@ -158,9 +158,10 @@ def basis_weights_from_data(
                 f"site_data[{site!r}][{name!r}] needs a 'time' dimension of retained observations; "
                 f"got dimensions {response.dims}."
             )
-        magnitude_sums.append(
-            _summed_response_magnitude(response, weight_rule, sector_dim="source" if multisector else None)
+        site_sum = _summed_response_magnitude(
+            response, weight_rule, sector_dim="source" if multisector else None,
         )
+        magnitude_sums.append(site_sum.transpose("lat", "lon"))
         n_observations += response.sizes["time"]
     if n_observations == 0:
         raise ValueError("Generated basis weights require at least one retained observation.")
@@ -170,15 +171,6 @@ def basis_weights_from_data(
     except ValueError as error:
         raise ValueError(f"Site {name!r} responses must share exact spatial coordinates.") from error
     weights = cast(xr.DataArray, sum(magnitude_sums)) / n_observations
-    if set(weights.dims) != {"lat", "lon"}:
-        raise ValueError(
-            f"Site {name!r} responses must reduce to 'lat'/'lon' weights; "
-            f"got dimensions {weights.dims} after removing 'time'"
-            + (" and 'source'." if multisector else ".")
-        )
-    weights = weights.transpose("lat", "lon")
-    weights = to_dense(weights).compute()
-
     if mask is not None:
         if set(mask.dims) != {"lat", "lon"} or mask.dtype.kind != "b":
             raise ValueError(
@@ -188,6 +180,9 @@ def basis_weights_from_data(
         if mask.shape != weights.shape:
             raise ValueError(f"mask shape {mask.shape} does not match the weights' grid {weights.shape}.")
         weights, mask = xr.align(weights, mask, join="override")
+
+    weights = to_dense(weights).compute()
+    if mask is not None:
         weights = weights.where(mask, drop=True)
     return weights
 

@@ -221,16 +221,18 @@ def test_missing_response_and_empty_selection_are_reported():
     ("response", "match"),
     [
         (lambda site: site.fp_x_flux.isel(time=0, drop=True), "needs a 'time' dimension"),
-        (lambda site: site.fp_x_flux.rename(lat="y", lon="x"), "reduce to 'lat'/'lon' weights"),
-        (lambda site: site.fp_x_flux_sectoral, "reduce to 'lat'/'lon' weights"),
+        (lambda site: site.fp_x_flux.isel(lat=0, drop=True), "lat"),
+        (lambda site: site.fp_x_flux.rename(lat="y", lon="x"), "lat"),
+        (lambda site: site.fp_x_flux_sectoral, "source"),
     ],
-    ids=["no-time", "renamed-grid", "unreduced-source"],
+    ids=["no-time", "no-lat", "renamed-grid", "unreduced-source"],
 )
 def test_malformed_responses_are_reported(response, match):
-    """Responses must reduce over observations to one latitude/longitude field."""
+    """A valid site's axes cannot hide a malformed response during pooling."""
     site = _cancelling_site()
+    malformed = xr.Dataset({"fp_x_flux": response(site)})
     with pytest.raises(ValueError, match=match):
-        basis_weights_from_data({"SITE": xr.Dataset({"fp_x_flux": response(site)})})
+        basis_weights_from_data({"valid": site, "malformed": malformed})
 
 
 @pytest.mark.parametrize(
@@ -243,9 +245,17 @@ def test_malformed_responses_are_reported(response, match):
     ids=["integer", "missing-dim", "wrong-shape"],
 )
 def test_invalid_masks_are_rejected(mask):
-    """Masks are matched by position, so only Boolean masks on the weights' grid are accepted."""
+    """Reject invalid masks using metadata before reading Dask responses."""
+    response = _cancelling_site().fp_x_flux
+
+    @delayed
+    def read_response():
+        pytest.fail("an invalid mask must not execute the response graph")
+
+    lazy = da.from_delayed(read_response(), shape=response.shape, dtype=response.dtype)
+    site = response.copy(data=lazy).to_dataset()
     with pytest.raises(ValueError, match="mask"):
-        basis_weights_from_data({"SITE": _cancelling_site()}, mask=mask)
+        basis_weights_from_data({"SITE": site}, mask=mask)
 
 
 def test_sparse_responses_are_densified_at_the_fitting_boundary():
