@@ -403,6 +403,11 @@ calculating a score does not apply a scientific acceptance threshold.
    openghg_inversions.inference.diagnostics.posterior_summary
    openghg_inversions.postprocessing.metrics.bayes_r2_by_site
    openghg_inversions.postprocessing.metrics.bayes_r2_by_site_resample
+   openghg_inversions.postprocessing.functional_coverage.functional_coverage
+
+``functional_coverage`` scores country and sector-total uncertainty against
+a known truth in synthetic runs; :doc:`/usage/posterior_calibration_checks`
+explains the scores and how to read them.
 
 Legacy compatibility APIs
 -------------------------
