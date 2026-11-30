@@ -15,14 +15,17 @@ from typing import Any, cast
 from uuid import uuid4
 
 import numpy as np
-import pymc as pm
 import xarray as xr
 
 from openghg_inversions._provenance import installed_ogi_provenance
 from openghg_inversions.basis.affine_flux_map_io import AffineFluxMapArtifact, load as load_affine, save as save_affine
 from openghg_inversions.coherent_reduction import CoherentGaussianReduction
-from openghg_inversions.inversion_data import PreparedInputs
+from openghg_inversions.boundary_sensitivity import BoundaryRepresentation
+from openghg_inversions.inference.sampling import sample_prior_predictive
+from openghg_inversions.inversion_data import MergedData, PreparedInputs
+from openghg_inversions.models.boundary import Choice
 from openghg_inversions.models.coords import get_coord_registry, restore_inferencedata_coords
+from openghg_inversions.observation_error import WhitenedRankRule
 from openghg_inversions.rhime._stage_artifacts import (
     _output_path, check_checkpoint_targets, finish_checkpoint, read_manifest,
     reference, start_checkpoint, write_json,
@@ -32,8 +35,7 @@ from openghg_inversions.rhime._stage_checks import (
 )
 from openghg_inversions.serialization import load_trace, save_trace
 
-from .execution import load_co2_params
-
+from .acquisition import acquire_co2_data
 from .co2_affine_output import (
     _bind_affine_flux_map, load_and_bind_affine_flux_map, prepared_inputs_content_id,
 )
@@ -42,12 +44,14 @@ from .co2_outputs import (
     validate_co2_trace, validate_co2_product_request,
 )
 from .co2_preparation import (
-    Co2PreparedInputs, prepare_co2_inputs, requested_co2_facts,
+    Co2PreparedInputs, check_prepared_boundary, prepare_co2_inputs, requested_co2_facts,
 )
+from .execution import load_co2_params
 from .inference import (
     annotate_co2_inference, build_co2_inference, sample_co2_inference, describe_co2_inference,
 )
-from .configuration import Co2ModelConfig, _resolve_co2_sampling
+from .prepare_from_merged_data import prepare_co2_from_merged_data, resolve_co2_preparation_resources
+from .configuration import Co2ModelConfig, Co2NativePreparationConfig, _resolve_co2_sampling
 
 
 @dataclass(frozen=True)
@@ -72,7 +76,7 @@ class Co2Preparation:
 def _preparation_record(manifest: str | Path) -> tuple[Path, dict[str, Any]]:
     path, record = read_manifest(manifest, "openghg_inversions.co2.prepare", (
         "prepared_inputs", "generation", "start_date", "end_date", "domain",
-    ))
+    ), schema_version=2)
     if not isinstance(record["generation"], str) or not record["generation"]:
         raise ValueError(f"CO2 preparation {path} requires a nonempty generation.")
     return path, record
@@ -84,7 +88,7 @@ def _finish_preparation(
 ) -> Path:
     """Publish one preparation record after saving or validating its numerical pair."""
     record = {
-        "schema": "openghg_inversions.co2.prepare", "schema_version": 1,
+        "schema": "openghg_inversions.co2.prepare", "schema_version": 2,
         "producer": "openghg_inversions", "stage": "prepare", "generation": uuid4().hex,
         "prepared_inputs": os.path.relpath(prepared_path, destination), **facts,
         "provenance": installed_ogi_provenance(),
@@ -97,7 +101,7 @@ def _finish_preparation(
 def save_preparation(
     prepared: Co2PreparedInputs, *, output_dir: str | Path,
     start_date: str | None = None, end_date: str | None = None, domain: str | None = None,
-    affine_artifact: AffineFluxMapArtifact | None = None,
+    affine_artifact: AffineFluxMapArtifact | None = None, referenced: tuple[str | Path, ...] = (),
 ) -> Path:
     """Serialize coherent inputs and an optional new affine companion, manifest last.
 
@@ -106,10 +110,14 @@ def save_preparation(
     is rebound to the saved numerical bytes and checked by the existing loader,
     including prepared projection, source/grid labels, signed flux and operator.
     A successful replacement assigns a new generation and invalidates old samples.
+    ``referenced`` names input files the preparation read, including consumed
+    request files such as the CLI parameters file; no target may alias them.
     """
     facts = requested_co2_facts(prepared, start_date=start_date, end_date=end_date, domain=domain)
     payloads = ("prepared-inputs.nc",) + (("affine-flux-map.nc",) if affine_artifact is not None else ())
-    destination = start_checkpoint(output_dir, "prepare", payloads=payloads)
+    destination = start_checkpoint(
+        output_dir, "prepare", payloads=payloads, referenced=tuple(Path(path).resolve() for path in referenced),
+    )
     prepared_path = destination / "prepared-inputs.nc"
     prepared.save(prepared_path)
     companion = None
@@ -127,19 +135,84 @@ def prepare(
     start_date: str | None = None, end_date: str | None = None, domain: str | None = None,
     canonical_inputs: PreparedInputs | None = None,
     reduction: CoherentGaussianReduction | None = None,
-    aggregation_error_rank: int | None = 512,
+    aggregation_error_rank: int | WhitenedRankRule | None = WhitenedRankRule(),
+    reference_covariance: xr.DataArray | None = None,
+    bc_centering_weights: xr.DataArray | None = None,
     affine_artifact: AffineFluxMapArtifact | None = None, affine_path: str | Path | None = None,
+    boundary_representation: BoundaryRepresentation | None = None, boundary: Choice | None = None,
+    flux_sources: tuple[str, ...] = (), acquisition: Mapping[str, Any] | None = None,
+    native: Co2NativePreparationConfig | None = None, merged_data: MergedData | None = None,
+    referenced: tuple[str | Path, ...] = (),
 ) -> Path:
-    """Prepare a coherent reduction or import a saved prepared/affine pair.
+    """Build a preparation, prepare a coherent reduction, or import a saved pair.
 
-    Pass canonical inputs and their defining coherent reduction together, or one
-    saved prepared path. Imported pairs are validated and referenced directly;
-    callers retain those files for later sampling/replay. New pairs use
-    :func:`save_preparation` and the existing numerical codecs. Defining priors, covariance, operators and
-    projections belong to the coherent preparation, never an inference override.
+    Pass ``native`` scientific choices and ``flux_sources`` with either
+    ``acquisition`` arguments or supplied ``merged_data``. Other routes take
+    canonical inputs with their coherent reduction or a saved prepared path.
+    Imported pairs are validated and referenced
+    directly; callers retain those files for later sampling/replay. New pairs
+    use :func:`save_preparation` and the existing numerical codecs. Defining
+    priors, covariance, operators and projections belong to the coherent
+    preparation, never an inference override.
+
+    ``boundary`` is the configured boundary choice: a new native preparation
+    produces the representation it needs (or the explicit
+    ``boundary_representation``), and other routes are checked with
+    :func:`~openghg_inversions.rhime.co2.co2_preparation.check_prepared_boundary`.
+    ``bc_centering_weights`` is stored with new centered preparations from
+    canonical inputs, as in
+    :func:`~openghg_inversions.rhime.co2.co2_preparation.prepare_co2_inputs`;
+    weighted additive boundaries with a positive ``anomaly_scale`` require it.
+    ``aggregation_error_rank``
+    applies only when creating a preparation from ``canonical_inputs`` and
+    ``reduction``, with the rank contract of
+    :func:`~openghg_inversions.rhime.co2.co2_preparation.prepare_co2_inputs`:
+    a :class:`~openghg_inversions.observation_error.WhitenedRankRule` (the
+    default), an integer override, or ``None`` for exact storage. So does
+    ``reference_covariance``, the rank rule's reference, which the rule
+    requires a labelled covariance in the canonical observation order.
+
+    ``referenced`` names consumed request files, such as the CLI parameters
+    file, which the preparation outputs must not overwrite.
     """
     if (canonical_inputs is None) != (reduction is None):
         raise ValueError("Pass canonical_inputs and reduction together.")
+    if merged_data is not None and native is None:
+        raise ValueError("merged_data requires configured native preparation choices.")
+    if bc_centering_weights is not None and canonical_inputs is None:
+        raise ValueError("bc_centering_weights apply only to a new preparation from canonical_inputs.")
+    if reference_covariance is not None and canonical_inputs is None:
+        raise ValueError("reference_covariance applies only to a new preparation from canonical_inputs.")
+    if native is not None:
+        if (prepared_path is not None or canonical_inputs is not None or affine_path is not None
+                or affine_artifact is not None):
+            raise ValueError(
+                "Native preparation builds its own artifact and affine companion; "
+                "do not pass saved or canonical inputs or an affine artifact."
+            )
+        if start_date is None or end_date is None or domain is None:
+            raise ValueError("Native preparation requires start_date, end_date and domain.")
+        if not flux_sources:
+            raise ValueError("Native preparation requires flux_sources.")
+        resources = resolve_co2_preparation_resources(native)
+        if merged_data is None:
+            merged_data = acquire_co2_data(
+                acquisition, flux_sources=flux_sources, domain=domain, start_date=start_date, end_date=end_date,
+                retain_temporal_footprints=native.temporal_aggregation_stdev is not None,
+            )
+        prepared, affine = prepare_co2_from_merged_data(
+            merged_data, native, flux_sources=flux_sources, resources=resources,
+            domain=domain, start_date=start_date, end_date=end_date,
+            boundary=boundary, boundary_representation=boundary_representation,
+            bc_time_method=(
+                acquisition.get("bc_time_method", "release_time") if acquisition is not None else None
+            ),
+        )
+        check_prepared_boundary(prepared.inv_inputs, boundary, boundary_representation)
+        return save_preparation(
+            prepared, output_dir=output_dir, start_date=start_date, end_date=end_date, domain=domain,
+            affine_artifact=affine, referenced=(*native.resource_paths(), *referenced),
+        )
     if (prepared_path is None) == (canonical_inputs is None):
         raise ValueError("Pass either prepared_path or canonical_inputs with reduction.")
     if affine_artifact is not None and affine_path is not None:
@@ -149,14 +222,17 @@ def prepare(
             raise ValueError("A new preparation requires affine_artifact, not an imported companion path.")
         prepared = prepare_co2_inputs(
             canonical_inputs, cast(CoherentGaussianReduction, reduction),
-            aggregation_error_rank=aggregation_error_rank,
+            aggregation_error_rank=aggregation_error_rank, reference_covariance=reference_covariance,
+            bc_centering_weights=bc_centering_weights,
         )
+        check_prepared_boundary(prepared.inv_inputs, boundary, boundary_representation)
         return save_preparation(
             prepared, output_dir=output_dir, start_date=start_date, end_date=end_date, domain=domain,
-            affine_artifact=affine_artifact,
+            affine_artifact=affine_artifact, referenced=referenced,
         )
     source = Path(cast(str | Path, prepared_path)).resolve()
     prepared = Co2PreparedInputs.load(source)
+    check_prepared_boundary(prepared.inv_inputs, boundary, boundary_representation)
     if affine_artifact is not None:
         raise ValueError("Imported preparation requires affine_path; use save_preparation for a new pair.")
     facts = requested_co2_facts(prepared, start_date=start_date, end_date=end_date, domain=domain)
@@ -166,7 +242,8 @@ def prepare(
             load_affine(companion), prepared, prepared_inputs_id=prepared_inputs_content_id(source),
         )
     destination = start_checkpoint(
-        output_dir, "prepare", payloads=(), referenced=(source,) + ((companion,) if companion else ()),
+        output_dir, "prepare", payloads=(),
+        referenced=(source,) + ((companion,) if companion else ()) + tuple(Path(path).resolve() for path in referenced),
     )
     return _finish_preparation(
         destination, prepared_path=source, affine_path=companion, facts=facts,
@@ -195,13 +272,16 @@ def load_preparation(manifest: str | Path, *, expected_generation: str | None = 
 
 def save_samples(
     preparation_manifest: str | Path, trace: xr.DataTree, *, actual_inference: Mapping[str, Any],
-    preparation_generation: str, output_dir: str | Path,
+    preparation_generation: str, output_dir: str | Path, referenced: tuple[str | Path, ...] = (),
 ) -> Path:
     """Save annotated samples and inference provenance bound to a preparation generation.
 
     The scientific trace owns model roles and used prior descriptions. Current
     configuration identity and callable representations do not gate reuse. Model
     choices are live inference inputs; replay uses only saved scientific meaning.
+    ``referenced`` names further inputs, such as consumed request files, that
+    the final write must not overwrite; it is checked again here because the
+    outputs may have changed during inference.
     """
     preparation_path, preparation = _preparation_record(preparation_manifest)
     if preparation["generation"] != preparation_generation:
@@ -214,11 +294,12 @@ def save_samples(
     )
     destination = start_checkpoint(
         output_dir, "sample", payloads=("posterior.nc",),
-        referenced=(preparation_path, prepared_path) + ((affine_path,) if affine_path is not None else ()),
+        referenced=(preparation_path, prepared_path) + ((affine_path,) if affine_path is not None else ())
+        + tuple(Path(path).resolve() for path in referenced),
     )
     save_trace(trace, destination / "posterior.nc")
     return finish_checkpoint(destination, "sample", {
-        "schema": "openghg_inversions.co2.sample", "schema_version": 1,
+        "schema": "openghg_inversions.co2.sample", "schema_version": 2,
         "producer": "openghg_inversions", "stage": "sample", "inference_kind": "mcmc",
         "preparation": os.path.relpath(preparation_path, destination),
         "preparation_generation": preparation_generation, "posterior": "posterior.nc",
@@ -229,6 +310,7 @@ def save_samples(
 def sample(
     preparation_manifest: str | Path, *, model: Co2ModelConfig | Mapping[str, Any], output_dir: str | Path,
     sampling: Mapping[str, Any] | None = None,
+    boundary_representation: BoundaryRepresentation | None = None, referenced: tuple[str | Path, ...] = (),
 ) -> Path:
     """Build and sample CO2 using current science and its resolved sampler.
 
@@ -236,28 +318,34 @@ def sample(
     reuse preparation; the defining coherent native reduction stays unchanged.
     Full execution and saved sampling share the explicit build and sample owners.
     Current sampling choices select fresh model-matched defaults and tuning.
+    An explicit ``boundary_representation`` must match the saved inputs.
+    ``referenced`` names consumed request files, such as the CLI configuration,
+    that this stage's outputs must not overwrite or enclose.
     """
     model_config = model if isinstance(model, Co2ModelConfig) else Co2ModelConfig.from_params(load_co2_params(params=model))
-    model_options = model_config.model_arguments()
-    choices = _resolve_co2_sampling({"sampling": sampling if sampling is not None else {}}, model=model_options)
+    choices = _resolve_co2_sampling(
+        {"sampling": sampling if sampling is not None else {}}, model=model_config.sampler_arguments(),
+    )
     preparation = load_preparation(preparation_manifest)
-    model_options = model_config.model_arguments()
+    protected = model_config.artifact_paths() + tuple(Path(path).resolve() for path in referenced)
     check_checkpoint_targets(
         Path(output_dir).resolve(), stage="sample", payloads=("posterior.nc",),
         referenced=(Path(preparation_manifest).resolve(), preparation.payload)
-        + ((preparation.affine_payload,) if preparation.affine_payload else ()),
+        + ((preparation.affine_payload,) if preparation.affine_payload else ()) + protected,
     )
+    check_prepared_boundary(preparation.prepared.inv_inputs, model_config.boundary, boundary_representation)
+    model_options = model_config.model_arguments()
     trace, actual = sample_co2_inference(
         preparation.prepared, model_options, choices.sampler,
         sigma_target_accept=choices.sigma_target_accept, state_target_accept=choices.state_target_accept,
     )
     return save_samples(
         preparation_manifest, trace, actual_inference=actual, preparation_generation=preparation.generation,
-        output_dir=output_dir,
+        output_dir=output_dir, referenced=protected,
     )
 
 
-def load_samples(sample_manifest: str | Path) -> Co2Output:
+def _load_samples(sample_manifest: str | Path) -> tuple[Co2Output, tuple[Path, ...]]:
     """Load saved scientific meaning without acquisition, construction or inference.
 
     Replayed results retain plain recorded inference and
@@ -266,14 +354,16 @@ def load_samples(sample_manifest: str | Path) -> Co2Output:
     """
     path, record = read_manifest(sample_manifest, "openghg_inversions.co2.sample", (
         "preparation", "preparation_generation", "posterior", "inference_kind",
-    ))
+    ), schema_version=2)
     if record["inference_kind"] != "mcmc":
         raise ValueError(f"CO2 samples {path} require inference_kind='mcmc'.")
     generation = record["preparation_generation"]
     if not isinstance(generation, str) or not generation:
         raise ValueError(f"CO2 samples {path} require a nonempty preparation generation.")
-    preparation = load_preparation(reference(path, record["preparation"]), expected_generation=generation)
-    trace = load_trace(reference(path, record["posterior"]))
+    preparation_path = reference(path, record["preparation"])
+    posterior_path = reference(path, record["posterior"])
+    preparation = load_preparation(preparation_path, expected_generation=generation)
+    trace = load_trace(posterior_path)
     validate_co2_trace(trace, preparation.prepared)
     bound = (
         _bind_affine_flux_map(
@@ -290,19 +380,35 @@ def load_samples(sample_manifest: str | Path) -> Co2Output:
             "provenance": record.get("provenance") if isinstance(record.get("provenance"), Mapping) else {},
         },
     )
+    consumed: tuple[Path, ...] = (path, preparation_path, preparation.payload, posterior_path)
+    if preparation.affine_payload is not None:
+        consumed += (preparation.affine_payload,)
+    return result, consumed
+
+
+def load_samples(sample_manifest: str | Path) -> Co2Output:
+    """Load saved scientific meaning without acquisition, construction or inference.
+
+    Replayed results retain recorded inference and installed-version provenance.
+    Requested dates come from the preparation, independently of observation
+    extrema or current model settings.
+    """
+    result, _ = _load_samples(sample_manifest)
     return result
 
 
 def postprocess(
     sample_manifest: str | Path, *, output: Co2OutputOptions,
-    source_to_sector: Mapping[str, str] | None = None,
+    source_to_sector: Mapping[str, str] | None = None, referenced: tuple[str | Path, ...] = (),
 ) -> Co2Output:
     """Reopen one sample manifest, calculate requested products and export them.
 
     Products use saved coherent/affine scientific meaning and current reporting
     choices. All product validation/calculation precedes opening output paths.
+    ``referenced`` names consumed request files, such as the CLI configuration,
+    that this stage's outputs must not overwrite or enclose.
     """
-    loaded = load_samples(sample_manifest)
+    loaded, consumed = _load_samples(sample_manifest)
     countries = validate_co2_product_request(
         output, prepared=loaded.prepared, bound=loaded.bound, source_to_sector=source_to_sector,
     )
@@ -310,37 +416,42 @@ def postprocess(
         result=loaded, prepared=loaded.prepared, bound=loaded.bound,
         output=output, source_to_sector=source_to_sector, countries=countries,
     )
-    save_co2_products(loaded, output=output)
+    save_co2_products(loaded, output=output, referenced=tuple(consumed) + tuple(Path(path).resolve() for path in referenced))
     return loaded
 
 
 def prior_predictive(
     preparation_manifest: str | Path, *, model: Co2ModelConfig | Mapping[str, Any], output_dir: str | Path,
     draws: int = 100, check_output: str | Path | None = None, stage: str = "prior-predictive",
-    random_seed: int | None = None,
+    random_seed: int | None = None, boundary_representation: BoundaryRepresentation | None = None,
+    referenced: tuple[str | Path, ...] = (),
 ) -> dict[str, Any]:
     """Check exact graph prior predictions without posterior inference.
 
     Construction/inference errors propagate before creating a destination. Only
     evaluated missing, empty or non-finite predictive evidence becomes a failed
     report. The check never repairs absent posterior/replay evidence.
+    An explicit ``boundary_representation`` must match the saved inputs.
+    ``referenced`` names consumed request files, such as the CLI configuration,
+    that this stage's outputs must not overwrite or enclose.
     """
     _check_draws(draws)
     stage = _check_stage(stage)
     model_config = model if isinstance(model, Co2ModelConfig) else Co2ModelConfig.from_params(load_co2_params(params=model))
     preparation = load_preparation(preparation_manifest)
-    model_options = model_config.model_arguments()
     destination = Path(output_dir).resolve()
     report = _output_path(destination, check_output, "prior-predictive-readiness.json")
     check_checkpoint_targets(
         destination, stage=None, payloads=("prior-predictive.nc", str(report.relative_to(destination))),
         referenced=(Path(preparation_manifest).resolve(), preparation.payload)
-        + ((preparation.affine_payload,) if preparation.affine_payload else ()),
+        + ((preparation.affine_payload,) if preparation.affine_payload else ()) + model_config.artifact_paths()
+        + tuple(Path(path).resolve() for path in referenced),
     )
+    check_prepared_boundary(preparation.prepared.inv_inputs, model_config.boundary, boundary_representation)
+    model_options = model_config.model_arguments()
     report.unlink(missing_ok=True)
     built, cached = build_co2_inference(preparation.prepared, model_options)
-    with built.model:
-        prior = pm.sample_prior_predictive(draws, random_seed=random_seed)
+    prior = sample_prior_predictive(built.model, draws=draws, random_seed=random_seed)
     registry = get_coord_registry(built.model)
     if registry is not None:
         prior = restore_inferencedata_coords(prior, registry)

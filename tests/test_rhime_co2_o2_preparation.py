@@ -14,7 +14,7 @@ import pytest
 import sparse
 import xarray as xr
 
-from openghg_inversions.correlated_state import CorrelatedLognormalPrior
+from openghg_inversions.correlated_state import CorrelatedPrior
 from openghg_inversions.rhime.co2 import Co2O2PreparedInputs, prepare_co2_o2_inputs
 from openghg_inversions.rhime.co2 import co2_o2_preparation
 from openghg_inversions.rhime.co2.co2_o2_preparation import _stack
@@ -128,7 +128,7 @@ def _inputs(
             dims=("o2_measure", "o2_measure_cov"),
             coords={"o2_measure": o2_labels, "o2_measure_cov": o2_labels},
         ),
-        "retained_prior": CorrelatedLognormalPrior(mean, np.eye(5) * 0.01),
+        "retained_prior": CorrelatedPrior(mean, np.eye(5) * 0.01),
         "co2_units": "ppm",
         "o2_units": "per meg",
     }
@@ -210,7 +210,7 @@ def test_canonicalizes_sensitivity_state_metadata_without_mutating_inputs() -> N
 
     prepared = prepare_co2_o2_inputs(**inputs)
     prior = inputs["retained_prior"]
-    assert isinstance(prior, CorrelatedLognormalPrior)
+    assert isinstance(prior, CorrelatedPrior)
     for name, prepared_sensitivity in (
         ("co2_sensitivity", prepared.co2_sensitivity),
         ("o2_sensitivity", prepared.o2_sensitivity),
@@ -227,7 +227,7 @@ def test_source_spelling_is_consistent_across_retained_states(gpp_sources) -> No
     sources = [*gpp_sources, "TER", "FF", "ocean", "ocean"]
     prior = inputs["retained_prior"]
     mean = prior.mean.isel(state=[0, 0, 1, 2, 3, 4]).assign_coords(state=state, source=("state", sources))
-    inputs["retained_prior"] = CorrelatedLognormalPrior(mean, np.eye(6) * 0.01)
+    inputs["retained_prior"] = CorrelatedPrior(mean, np.eye(6) * 0.01)
     for name in ("co2_sensitivity", "o2_sensitivity"):
         inputs[name] = inputs[name].isel(state=[0, 0, 1, 2, 3, 4]).assign_coords(state=state)
     inputs["o2_co2_flux_ratio"] = (
@@ -269,8 +269,8 @@ def test_rejects_sensitivity_with_stale_gathered_state_level_names() -> None:
         names=("source", "tracer_scope", "region_in_source"),
     )
     prior = inputs["retained_prior"]
-    assert isinstance(prior, CorrelatedLognormalPrior)
-    inputs["retained_prior"] = CorrelatedLognormalPrior(
+    assert isinstance(prior, CorrelatedPrior)
+    inputs["retained_prior"] = CorrelatedPrior(
         _with_state_index(prior.mean, state_index),
         np.eye(5) * 0.01,
     )
@@ -614,7 +614,7 @@ def _durable_inputs(*, ratio_available: bool = True) -> dict[str, object]:
     mean = _with_state_index(inputs["retained_prior"].mean, state_index).copy(
         data=np.array([0.8, 1.2, 0.9, 1.1, 0.7])
     )
-    inputs["retained_prior"] = CorrelatedLognormalPrior(mean, np.eye(5) * 0.01 + 0.002)
+    inputs["retained_prior"] = CorrelatedPrior(mean, np.eye(5) * 0.01 + 0.002)
     for name in ("co2_sensitivity", "o2_sensitivity"):
         inputs[name] = _with_state_index(inputs[name], state_index)
     if ratio_available:
@@ -633,6 +633,25 @@ def _durable_inputs(*, ratio_available: bool = True) -> dict[str, object]:
     }
     inputs["provenance"] = {"producer": "public linked fixture", "input_revision": "fixture-v1"}
     return inputs
+
+
+def test_linked_boundaries_share_and_record_one_bc_time_method():
+    inputs = _durable_inputs(ratio_available=True)
+    boundaries = inputs["boundary_sensitivity"]
+    assert "bc_time_method" not in prepare_co2_o2_inputs(**inputs).provenance
+    with pytest.raises(ValueError, match="not only in provenance"):
+        prepare_co2_o2_inputs(**{**inputs, "provenance": {"bc_time_method": "mean_age"}})
+    boundaries["co2"] = boundaries["co2"].assign_attrs(bc_time_method="mean_age")
+    with pytest.raises(ValueError, match="Every linked boundary input"):
+        prepare_co2_o2_inputs(**inputs)
+    boundaries["o2"] = boundaries["o2"].assign_attrs(bc_time_method="release_time")
+    with pytest.raises(ValueError, match="one boundary timing"):
+        prepare_co2_o2_inputs(**inputs)
+    boundaries["o2"] = boundaries["o2"].assign_attrs(bc_time_method="mean_age")
+    assert prepare_co2_o2_inputs(**inputs).provenance["bc_time_method"] == "mean_age"
+    inputs["provenance"] = {**(inputs.get("provenance") or {}), "bc_time_method": "release_time"}
+    with pytest.raises(ValueError, match="one boundary timing"):
+        prepare_co2_o2_inputs(**inputs)
 
 
 @pytest.mark.parametrize("suffix", [".nc", ".zarr"])
@@ -716,7 +735,7 @@ def test_linked_save_computes_shared_payloads_together(tmp_path: Path, suffix: s
     )
     tree = prepared.to_datatree()
     assert executions == []
-    assert tree.attrs["schema_version"] == 1
+    assert tree.attrs["schema_version"] == 6
     path = tmp_path / f"shared{suffix}"
     prepared.save(path)
     assert executions == ["payload"]
@@ -931,3 +950,91 @@ def test_linked_save_passes_lazy_dense_chunks_to_writer(
     if suffix == ".zarr":
         with xr.open_datatree(path, engine="zarr", chunks={}) as tree:
             assert tree["co2_sensitivity"]["co2_effective_sensitivity"].data.chunks == payload.chunks
+
+
+def test_additive_boundary_weights_require_native_centered_channels():
+    inputs = _inputs()
+    weights = xr.DataArray([1., 2.], dims="bc_region", coords={"bc_region": ["north", "east"]}, attrs={"units": "1"})
+    with pytest.raises(ValueError, match="matching co2/o2 centered operands"):
+        prepare_co2_o2_inputs(**inputs, bc_centering_weights={"o2": weights})
+
+
+@pytest.mark.parametrize("suffix", [".nc", ".zarr"])
+def test_centered_mass_and_nonseparable_weights_survive_prepared_roundtrip(tmp_path, suffix):
+    inputs = _inputs()
+    inputs["o2_units"] = "ppm"
+    observations = inputs["o2_observations"]
+    mass = xr.DataArray(
+        da.from_array([[0.8, 0.7, 0.6], [0., 0., 0.]], chunks=(2, 1)),
+        dims=("bc_region", "nmeasure"),
+        coords={"bc_region": ["north", "east"], "nmeasure": observations.o2_measure.values},
+        attrs={"units": "1"},
+    )
+    operands = xr.Dataset(
+        {"H_bc_anomaly": (mass * 2).assign_attrs(units="ppm"),
+         "H_bc_mass": mass, "bc_reference": xr.DataArray(200_000., attrs={"units": "ppm"})},
+        attrs={"boundary_representation": "centered-v1"},
+    )
+    weights = xr.DataArray(
+        [[1., 7.], [3., 2.]], dims=("bc_curtain", "bc_period"),
+        coords={"bc_curtain": ["north", "east"],
+                "bc_period": np.array(["2021-01-02", "2021-01-04"], dtype="datetime64[ns]")},
+        attrs={"units": "1"}, name="bc_centering_weights",
+    )
+    prepared = prepare_co2_o2_inputs(
+        **inputs, boundary_operands={"o2": operands}, bc_centering_weights={"o2": weights},
+    )
+    assert prepared.boundary_operands["o2"].H_bc_mass.data is mass.data
+    assert prepared.boundary_operands["o2"].bc_centering_weights.data is weights.data
+    path = tmp_path / f"linked-weighted-boundary{suffix}"
+    prepared.save(path)
+    loaded = Co2O2PreparedInputs.load(path)
+    xr.testing.assert_identical(loaded.boundary_operands["o2"].H_bc_mass, mass.rename("H_bc_mass").compute())
+    xr.testing.assert_identical(loaded.boundary_operands["o2"].bc_centering_weights, weights)
+    # The raw spatial state keeps the unobserved curtain independently of fit periods.
+    assert loaded.boundary_operands["o2"].sizes["bc_region"] == 2
+    np.testing.assert_array_equal(loaded.boundary_operands["o2"].H_bc_mass.sel(bc_region="east"), 0.)
+    assert "bc_period" not in loaded.boundary_operands["o2"].H_bc_mass.dims
+    assert isinstance(prepared.boundary_operands["o2"].H_bc_mass.data, da.Array)
+    # Directly constructed inputs meet the same raw contract before anything is written.
+    unmarked = replace(prepared, boundary_operands={"o2": operands.drop_attrs(deep=False)})
+    with pytest.raises(ValueError, match="o2 centered boundaries"):
+        unmarked.to_datatree()
+
+
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5])
+def test_linked_rejects_old_prepared_formats_with_repreparation_message(version):
+    prepared = prepare_co2_o2_inputs(**_durable_inputs())
+    tree = prepared.to_datatree()
+    tree.attrs["schema_version"] = version
+    with pytest.raises(ValueError, match="[Pp]repare.*again"):
+        Co2O2PreparedInputs.from_datatree(tree)
+
+
+def test_linked_centered_timing_is_read_from_projected_variables():
+    """Projection labels H_bc_anomaly/H_bc_mass, not an assembled centered dataset."""
+    inputs = _inputs()
+    inputs["o2_units"] = inputs["co2_units"]
+
+    def operands(channel: str, method: str) -> xr.Dataset:
+        measure = inputs[f"{channel}_observations"][f"{channel}_measure"].values
+        mass = xr.DataArray(
+            np.vstack([np.full(len(measure), 0.7), np.full(len(measure), 0.3)]), dims=("bc_region", "nmeasure"),
+            coords={"bc_region": ["north", "east"], "nmeasure": measure},
+            attrs={"units": "1", "bc_time_method": method},
+        )
+        anomaly = (mass * 2).assign_attrs(units=inputs["co2_units"], bc_time_method=method)
+        return xr.Dataset(
+            {"H_bc_anomaly": anomaly, "H_bc_mass": mass,
+             "bc_reference": xr.DataArray(400., attrs={"units": inputs["co2_units"]})},
+            attrs={"boundary_representation": "centered-v1"},
+        )
+
+    mixed = {"co2": operands("co2", "release_time"), "o2": operands("o2", "mean_age")}
+    with pytest.raises(ValueError, match="one boundary timing"):
+        prepare_co2_o2_inputs(**inputs, boundary_operands=mixed)
+    matched = {"co2": operands("co2", "mean_age"), "o2": operands("o2", "mean_age")}
+    assert prepare_co2_o2_inputs(**inputs, boundary_operands=matched).provenance["bc_time_method"] == "mean_age"
+    conflicting = matched["o2"].assign(H_bc_mass=matched["o2"].H_bc_mass.assign_attrs(bc_time_method="release_time"))
+    with pytest.raises(ValueError, match="conflicting bc_time_method"):
+        prepare_co2_o2_inputs(**inputs, boundary_operands={**matched, "o2": conflicting})

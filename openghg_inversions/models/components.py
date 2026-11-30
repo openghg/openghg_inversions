@@ -24,9 +24,10 @@ Model components derive frequency indicators from observation coordinates with
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Self, cast
+from warnings import warn
 
 from dask import compute
 import numpy as np
@@ -37,10 +38,11 @@ import pytensor.tensor as pt
 import xarray as xr
 from pytensor.tensor.variable import TensorVariable
 
-from openghg_inversions.correlated_state import CorrelatedLognormalPrior
+from openghg_inversions.correlated_state import GAMMA_LATENT_CAP, CorrelatedPrior, _CorrelatedLognormalPrior
 from openghg_inversions.array_ops import select_gathered_data_array
 from openghg_inversions.inversion_inputs import make_freq_indicator, make_site_indicator
-from openghg_inversions.models.coords import add_coords, add_model_data as add_model_data, component_coords
+from openghg_inversions.models._gamma_quantile import _GammaStandardQuantile
+from openghg_inversions.models.coords import add_component_data, add_coords, add_model_data as add_model_data, component_coords
 from openghg_inversions.models._flux import _namespace_sector_state_coords
 from openghg_inversions.models.priors import parse_prior
 from openghg_inversions.models.state_activity import (
@@ -51,6 +53,10 @@ from openghg_inversions.models.state_activity import (
     resolve_state_activity,
 )
 from openghg_inversions.sigma import SigmaAlignment
+
+
+# Larger shapes lose accuracy in the float32 Gamma quantile gradient.
+_MAX_FLOAT32_GAMMA_SHAPE = 1000.0
 
 
 @dataclass
@@ -92,19 +98,18 @@ class StateVectorResult:
 
 @dataclass
 class CorrelatedStateResult:
-    """Objects created by ``add_correlated_lognormal_state``.
+    """Objects created by ``add_correlated_lognormal_state`` or ``add_correlated_copula_state``.
 
     Attributes:
         latent: Standard-normal whitened state used by the sampler.
-        state: Positive user-facing state with the requested arithmetic
-            LogNormal moments.
+        state: User-facing state with the requested arithmetic moments.
         prior: Validated backend-neutral moment contract used to build the
             graph.
     """
 
     latent: TensorVariable
     state: TensorVariable
-    prior: CorrelatedLognormalPrior
+    prior: CorrelatedPrior
 
 
 def get_model_latent(variable: TensorVariable, base_name: str) -> TensorVariable:
@@ -219,9 +224,7 @@ def apply_linear_sensitivity(
     coordinate_owner: str | None = None,
 ) -> TensorVariable:
     """Apply a prepared sensitivity using its state's explicit coordinate owner."""
-    h = add_model_data(component_coords(
-        prepared.sensitivity, coordinate_owner, observation_dim=prepared.output_dim,
-    ), data_name)
+    h = add_component_data(prepared.sensitivity, data_name, coordinate_owner, observation_dim=prepared.output_dim)
     output = pt.dot(h, state[prepared.retained_indices])
     if compute_deterministic:
         output = pm.Deterministic(output_name, output, dims=prepared.output_dim)
@@ -297,6 +300,184 @@ def add_coherent_affine_component(
     return pm.Deterministic(output_name, fixed + linear_signal, dims=fixed_contribution.dims)
 
 
+@dataclass(frozen=True)
+class ConcentrationTerm:
+    """One concentration contribution in its absolute and likelihood forms.
+
+    Most terms enter the likelihood mean as their absolute ``output``. A
+    centered term instead contributes a small ``likelihood_contribution``
+    against observations translated by its fixed ``observation_shift``;
+    adding the shift back gives ``output``. The translation changes no
+    covariance, so both forms describe the same probability model. The shift
+    is independent of inferred parameters: sampled boundary means and site
+    biases remain in the likelihood contribution. This record does not
+    require the contribution to be affine in its parameters.
+
+    Attributes:
+        output: Absolute concentration contribution.
+        likelihood_contribution: This term's contribution to the likelihood mean.
+        observation_shift: Labelled concentration subtracted from the
+            observations, or ``None`` when the term enters absolutely.
+    """
+
+    output: TensorVariable
+    likelihood_contribution: TensorVariable
+    observation_shift: xr.DataArray | None = None
+
+    @classmethod
+    def absolute(cls, output: TensorVariable, **fields: Any) -> Self:
+        """Describe a term whose likelihood contribution is its absolute output.
+
+        Subclasses pass their additional keyword-only fields through ``fields``.
+
+        Args:
+            output: Absolute concentration contribution, also used as the
+                likelihood contribution.
+            **fields: Additional fields of the subclass.
+
+        Returns:
+            The term, with no observation shift.
+        """
+        return cls(output, output, **fields)
+
+
+@dataclass(frozen=True)
+class AffineBlock:
+    """One labelled two-dimensional design and its physical coefficient vector.
+
+    Rows follow the observation labels. Columns follow the matching one-
+    dimensional physical coefficient expression in exactly that order. Each
+    block retains its own design/coefficient units; blocks with different
+    physical units remain separate until the numerical consumer lowers them.
+
+    Attributes:
+        design: Labelled observation-by-coefficient matrix.
+        coefficients: One-dimensional physical coefficient expression, ordered
+            like the design's columns.
+    """
+
+    design: xr.DataArray
+    coefficients: TensorVariable
+
+
+@dataclass(frozen=True, kw_only=True)
+class AffineConcentrationTerm(ConcentrationTerm):
+    """Concentration term whose likelihood contribution is affine in its coefficients.
+
+    Fixed contribution plus design/coefficient products equals the term's
+    likelihood contribution. The fixed contribution is a labelled concentration
+    vector in observation-row order. Physical coefficients may be transformed sampled
+    variables; ``sampled_rvs`` contains the underlying sampled variables,
+    distinct from those physical coefficient expressions. Numerical consumers
+    concatenate blocks at their own boundary; every other consumer can treat
+    the term as an ordinary :class:`ConcentrationTerm`.
+
+    Attributes:
+        fixed_contribution: Labelled concentration vector, in observation-row
+            order, that does not depend on the coefficients.
+        blocks: Design/coefficient pairs whose products add to the fixed
+            contribution.
+        sampled_rvs: Underlying sampled variables of the coefficients.
+    """
+
+    fixed_contribution: xr.DataArray
+    blocks: tuple[AffineBlock, ...]
+    sampled_rvs: tuple[TensorVariable, ...]
+
+
+def warn_constant_offset_confounding(
+    terms: Sequence[ConcentrationTerm],
+    *,
+    drop_first: bool,
+    rows: np.ndarray | None = None,
+    channel: str | None = None,
+) -> None:
+    """Warn when an affine coefficient has the same constant response as offsets.
+
+    Call after materialization, before adding unrestricted observation offsets.
+    Any affine design column equal to one on every selected row (absolute
+    tolerance 1e-12) is exactly confounded with an unrestricted constant
+    offset: the likelihood identifies only their sum. Anchoring the first
+    site's offset (``drop_first``) removes that constant mode. Overlap with
+    non-constant responses is not assessed.
+
+    Args:
+        terms: Terms already added to the model; non-affine terms are skipped.
+        drop_first: Whether the offsets exclude the first site's constant.
+        rows: Optional boolean row selection, for one channel of a joint design.
+        channel: Optional channel name for the warning message.
+    """
+    if drop_first:
+        return
+    for term in terms:
+        if not isinstance(term, AffineConcentrationTerm):
+            continue
+        for block in term.blocks:
+            design = np.asarray(block.design.values)
+            if rows is not None:
+                design = design[rows]
+            if design.size and np.all(np.abs(design - 1.0) <= 1e-12, axis=0).any():
+                warn(
+                    (f"{channel}: " if channel is not None else "")
+                    + "A model coefficient and unrestricted observation offsets share a constant "
+                    "observation response; the likelihood identifies only their combined constant. "
+                    "Separating boundary-product bias from observation bias requires prior or external "
+                    "calibration information.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                return
+
+
+def likelihood_representation(
+    terms: Sequence[ConcentrationTerm],
+    observations: xr.DataArray,
+    modelled_mean: TensorVariable,
+) -> tuple[TensorVariable, xr.DataArray]:
+    """Choose the likelihood mean and observations for concentration terms.
+
+    Without observation shifts this returns ``modelled_mean`` and the
+    observations unchanged. Otherwise it sums the likelihood contributions
+    directly, rather than subtracting a large shift from ``modelled_mean``,
+    which would lose small centered anomalies, and registers the total shift
+    as model data ``boundary_reference_shift`` so replay can restore absolute
+    predictions. Call it inside the active model.
+
+    Args:
+        terms: Complete ordered decomposition of ``modelled_mean``. Tensor
+            contributions must follow the observations' row order and use
+            their concentration units. Shifts must have exactly the
+            observations' dimensions; those and indexed row labels are
+            checked here.
+        observations: Labelled observations in the contributions' common units.
+        modelled_mean: Prebuilt absolute mean from those same term outputs,
+            retaining the recipe's summation grouping and deterministic name.
+
+    Returns:
+        The likelihood mean and the translated observations, which keep the
+        observations' attributes.
+
+    Raises:
+        ValueError: If any shift's dimensions differ from the observations',
+            or indexed observation labels differ between observations and any
+            shift, or between shifts.
+    """
+    shifts = [term.observation_shift for term in terms if term.observation_shift is not None]
+    if not shifts:
+        return modelled_mean, observations
+    # ``xr.align`` compares only shared dimensions, so differently named axes would broadcast.
+    for shift in shifts:
+        if shift.dims != observations.dims:
+            raise ValueError(
+                f"Observation shifts must have the observations' dimensions {observations.dims}, not {shift.dims}."
+            )
+    observations, *shifts = xr.align(observations, *shifts, join="exact", copy=False)
+    shift = sum(shifts[1:], start=shifts[0])
+    add_model_data(shift.rename("boundary_reference_shift"), "boundary_reference_shift")
+    mean = pt.add(*(term.likelihood_contribution for term in terms))
+    return mean, (observations - shift).assign_attrs(observations.attrs)
+
+
 def _active_state_coords(
     coordinate: xr.DataArray,
     active_indices: np.ndarray,
@@ -317,12 +498,17 @@ def add_state_vector(
     prior_args: dict[str, Any],
     var_name: str,
     coordinate_owner: str | None = None,
+    *,
+    transform: pm.distributions.transforms.Transform | None = None,
 ) -> StateVectorResult:
     """Construct an active/fixed state graph from a resolved activity contract.
 
     When every state is active, this creates the same base prior graph as
-    ``add_linear_component``. Partial activity creates an active-only prior and
-    restores it into a full deterministic state vector. An all-fixed policy
+    ``add_linear_component``. The ``<var_name>_is_active`` mask is registered as
+    model data for every policy, including all-active, so postprocessing can
+    read which states were sampled from the trace. Partial activity creates
+    an active-only prior and restores it into a full deterministic state
+    vector. An all-fixed policy
     creates no random variable and exposes the fixed values as the full
     deterministic state.
 
@@ -333,6 +519,7 @@ def add_state_vector(
             full-state arrays, or labelled state ``DataArray`` objects.
         var_name: Name of the full user-facing state vector.
         coordinate_owner: Optional namespace for registered state coordinates.
+        transform: Optional replacement for the prior's default PyMC transform.
 
     Returns:
         The effective latent, full state vector, and supplied activity.
@@ -359,18 +546,21 @@ def add_state_vector(
         for name, value in active_prior_args(prior_args, activity, select_active=False).items()
     }
 
+    # The activity mask is recorded for every policy, including all-active, so
+    # postprocessing reads which states were sampled from the fitted model.
+    add_model_data(
+        component_coords(activity.active, coordinate_owner).rename(f"{var_name}_is_active"),
+        f"{var_name}_is_active",
+    )
+    transform_options = {} if transform is None else {"transform": transform, "default_transform": None}
     if activity.n_active == activity.n_state:
-        state = parse_prior(var_name, parameters, dims=state_dim)
+        state = parse_prior(var_name, parameters, dims=state_dim, **transform_options)
         return StateVectorResult(
             latent=get_model_latent(state, var_name),
             state=state,
             activity=activity,
         )
 
-    add_model_data(
-        component_coords(activity.active, coordinate_owner).rename(f"{var_name}_is_active"),
-        f"{var_name}_is_active",
-    )
     fixed_value = add_model_data(
         component_coords(activity.fixed_value, coordinate_owner).rename(f"{var_name}_fixed_value"),
         f"{var_name}_fixed_value",
@@ -387,6 +577,7 @@ def add_state_vector(
             dims=active_dim,
             active_indices=active_indices,
             record_name=var_name,
+            **transform_options,
         )
         latent = get_model_latent(active_state, f"{var_name}_active")
 
@@ -456,10 +647,10 @@ def _add_multisource_state_vector(
         )
         draws.append((positions[active_indices], draw))
 
+    add_model_data(zero_sensitivity.copy(data=active).rename(f"{var_name}_is_active"))
     if active.all():
         state = pt.zeros(len(state_index))
     else:
-        add_model_data(zero_sensitivity.copy(data=active).rename(f"{var_name}_is_active"))
         state = add_model_data(zero_sensitivity.copy(data=fixed_values).rename(f"{var_name}_fixed_value"))
     for positions, draw in draws:
         state = pt.set_subtensor(state[positions], draw)
@@ -467,7 +658,7 @@ def _add_multisource_state_vector(
 
 
 def add_correlated_lognormal_state(
-    prior: CorrelatedLognormalPrior,
+    prior: CorrelatedPrior,
     /,
     *,
     var_name: str,
@@ -475,7 +666,8 @@ def add_correlated_lognormal_state(
     """Add a whitened correlated LogNormal state to the active PyMC model.
 
     Args:
-        prior: Validated labelled arithmetic and latent moment contract.
+        prior: Validated labelled arithmetic moments with the lognormal
+            marginal on every state.
         var_name: Name of the positive user-facing state. The whitened standard
             normal is named ``{var_name}_latent``.
 
@@ -483,9 +675,10 @@ def add_correlated_lognormal_state(
         The whitened latent, positive state, and supplied prior contract.
 
     Raises:
-        ValueError: If the arithmetic mean, latent moments, Cholesky diagonal,
-            or exponentiated central state is not finite and positive where
-            required in PyMC's configured floating-point dtype.
+        ValueError: If a state's marginal is not lognormal, or the arithmetic
+            mean, latent moments, Cholesky diagonal, or exponentiated central
+            state is not finite and positive where required in PyMC's
+            configured floating-point dtype.
 
     Notes:
         This function must run in an active ``pm.Model`` context. After backend
@@ -502,12 +695,15 @@ def add_correlated_lognormal_state(
         exact LogNormal marginalization. Known-exact state fixing is handled
         separately by ``StateActivity`` in the state-linear component builders.
     """
+    lognormal = _as_lognormal_prior(prior)
+    if lognormal is None:
+        raise ValueError("add_correlated_lognormal_state requires the lognormal marginal on every state.")
     state_dim = prior.state_dim
     mean = prior.mean
     with np.errstate(over="ignore", under="ignore", invalid="ignore"):
         backend_mean = np.asarray(floatX(np.asarray(mean.values)))
-        backend_latent_mean = np.asarray(floatX(np.asarray(prior.latent_mean.values)))
-        backend_cholesky = np.asarray(floatX(np.asarray(prior.latent_cholesky.values)))
+        backend_latent_mean = np.asarray(floatX(np.asarray(lognormal.latent_mean.values)))
+        backend_cholesky = np.asarray(floatX(np.asarray(lognormal.latent_cholesky.values)))
     if not np.isfinite(backend_mean).all() or (backend_mean <= 0).any():
         raise ValueError(
             "Correlated LogNormal arithmetic means must remain finite and positive in the model float dtype."
@@ -543,7 +739,7 @@ def add_correlated_lognormal_state(
 
 def add_correlated_lognormal_state_with_activity(
     activity: ResolvedStateActivity,
-    prior: CorrelatedLognormalPrior,
+    prior: CorrelatedPrior,
     /,
     *,
     var_name: str,
@@ -557,8 +753,8 @@ def add_correlated_lognormal_state_with_activity(
 
     Args:
         activity: Resolved activity in canonical full-state order.
-        prior: Validated labelled arithmetic-moment LogNormal prior for the
-            full state.
+        prior: Validated labelled arithmetic-moment prior for the full
+            state, with the lognormal marginal on every state.
         var_name: Name of the full user-facing state vector.
 
     Returns:
@@ -578,18 +774,45 @@ def add_correlated_lognormal_state_with_activity(
 
 def _add_prepared_correlated_lognormal_state_with_activity(
     activity: ResolvedStateActivity,
-    active_prior: CorrelatedLognormalPrior | None,
+    active_prior: CorrelatedPrior | None,
     /,
     *,
     var_name: str,
 ) -> StateVectorResult:
-    """Construct a state from the package-prepared active prior."""
+    """Construct a state from the package-prepared active prior.
+
+    ``active_prior`` comes from :func:`prepare_active_correlated_prior` or
+    :func:`prepare_active_correlated_lognormal_prior`. An all-lognormal prior
+    builds the multivariate LogNormal graph; other marginals use
+    :func:`add_correlated_copula_state`.
+    """
+    add_state = (
+        add_correlated_lognormal_state
+        if active_prior is None or active_prior.is_lognormal
+        else add_correlated_copula_state
+    )
+    return _add_prepared_state_with_activity(activity, active_prior, var_name=var_name, add_state=add_state)
+
+
+def _add_prepared_state_with_activity(
+    activity: ResolvedStateActivity,
+    active_prior: Any,
+    /,
+    *,
+    var_name: str,
+    add_state: Any,
+) -> StateVectorResult:
+    """Construct a full state from an active prior and its state builder."""
     state_dim = activity.state_dim
     add_coords(activity.zero_sensitivity.coords, model_dims=(state_dim,))
+    add_model_data(
+        activity.active.rename(f"{var_name}_is_active"),
+        f"{var_name}_is_active",
+    )
 
     if activity.n_active == activity.n_state:
         assert active_prior is not None
-        result = add_correlated_lognormal_state(
+        result = add_state(
             active_prior,
             var_name=var_name,
         )
@@ -599,10 +822,6 @@ def _add_prepared_correlated_lognormal_state_with_activity(
             activity=activity,
         )
 
-    add_model_data(
-        activity.active.rename(f"{var_name}_is_active"),
-        f"{var_name}_is_active",
-    )
     fixed_value = add_model_data(
         activity.fixed_value.rename(f"{var_name}_fixed_value"),
         f"{var_name}_fixed_value",
@@ -612,7 +831,7 @@ def _add_prepared_correlated_lognormal_state_with_activity(
     active_state: TensorVariable | None = None
     if activity.n_active:
         assert active_prior is not None
-        result = add_correlated_lognormal_state(
+        result = add_state(
             active_prior,
             var_name=f"{var_name}_active",
         )
@@ -626,53 +845,272 @@ def _add_prepared_correlated_lognormal_state_with_activity(
     return StateVectorResult(latent=latent, state=state, activity=activity)
 
 
-def prepare_active_correlated_lognormal_prior(
-    activity: ResolvedStateActivity,
-    prior: CorrelatedLognormalPrior,
-    /,
-    *,
-    var_name: str,
-) -> CorrelatedLognormalPrior | None:
-    """Align and subset one correlated prior for active-state construction.
-
-    This eager graph-construction boundary materializes the prior and activity
-    coordinate datasets together before comparing auxiliary labels. Borrowed
-    inputs remain unchanged and shared Dask coordinate tasks run once.
-    """
+def _check_active_prior_labels(
+    activity: ResolvedStateActivity, mean: xr.DataArray, prior_state_dim: str, *, label: str
+) -> None:
+    """Require the prior and the activity to share state labels and coordinates."""
     state_dim = activity.state_dim
-    if prior.state_dim != state_dim:
+    if prior_state_dim != state_dim:
         raise ValueError(
-            "Correlated LogNormal prior and state activity must use the same "
-            f"state dimension; found {prior.state_dim!r} and {state_dim!r}."
+            f"{label} prior and state activity must use the same "
+            f"state dimension; found {prior_state_dim!r} and {state_dim!r}."
         )
-    mean = prior.mean
     activity_index = activity.zero_sensitivity.coords[state_dim].to_index()
     if not mean.coords[state_dim].to_index().equals(activity_index):
         raise ValueError(
-            "Correlated LogNormal prior labels must exactly match state-activity labels in the same order."
+            f"{label} prior labels must exactly match state-activity labels in the same order."
         )
     prior_coords, activity_coords = compute(
         mean.coords.to_dataset(), activity.zero_sensitivity.coords.to_dataset(),
     )
     xr.merge([prior_coords, activity_coords], join="exact", compat="equals")
+
+
+def _active_state_array(
+    values: xr.DataArray, state_dim: str, active_indices: np.ndarray, var_name: str
+) -> xr.DataArray:
+    """Select active entries onto the namespaced active-state dimension."""
+    active_dim, active_coords = _active_state_coords(values.coords[state_dim], active_indices, f"{var_name}_active")
+    return xr.DataArray(
+        values.isel({state_dim: active_indices}).values,
+        dims=(active_dim,),
+        coords=active_coords,
+        name=values.name,
+        attrs=values.attrs,
+    )
+
+
+def prepare_active_correlated_lognormal_prior(
+    activity: ResolvedStateActivity,
+    prior: CorrelatedPrior,
+    /,
+    *,
+    var_name: str,
+) -> CorrelatedPrior | None:
+    """Align and subset one correlated prior for active-state construction.
+
+    This eager graph-construction boundary materializes the prior and activity
+    coordinate datasets together before comparing auxiliary labels. Borrowed
+    inputs remain unchanged and shared Dask coordinate tasks run once. The
+    active prior is rebuilt from the active arithmetic moments.
+
+    Raises:
+        ValueError: If a state's marginal is not lognormal or the prior and
+            activity labels differ.
+    """
+    if not prior.is_lognormal:
+        raise ValueError("prepare_active_correlated_lognormal_prior requires the lognormal marginal on every state.")
+    mean = prior.mean
+    _check_active_prior_labels(activity, mean, prior.state_dim, label="Correlated LogNormal")
     if activity.n_active == 0:
         return None
     if activity.n_active == activity.n_state:
         return prior
 
     active_indices = activity.active_indices
-    active_dim, active_coords = _active_state_coords(mean.coords[state_dim], active_indices, f"{var_name}_active")
-    active_mean = xr.DataArray(
-        mean.isel({state_dim: active_indices}).values,
-        dims=(active_dim,),
-        coords=active_coords,
-        name=mean.name,
-        attrs=mean.attrs,
-    )
+    active_mean = _active_state_array(mean, activity.state_dim, active_indices, var_name)
     active_covariance = prior.arithmetic_covariance.isel(
-        {state_dim: active_indices, prior.covariance_dim: active_indices}
+        {activity.state_dim: active_indices, prior.covariance_dim: active_indices}
     ).values
-    return CorrelatedLognormalPrior(active_mean, active_covariance)
+    return CorrelatedPrior(active_mean, active_covariance)
+
+
+def _as_lognormal_prior(prior: CorrelatedPrior) -> _CorrelatedLognormalPrior | None:
+    """Return the closed-form LogNormal moments of an all-lognormal prior, otherwise ``None``."""
+    return prior._lognormal
+
+
+def _log_negative_log_normal_sf(u: TensorVariable) -> TensorVariable:
+    """Return ``log(-log(Phi(-u)))`` for the Weibull quantile.
+
+    Use the asymptotic ``erfc`` series before the probability underflows.
+    Below ``u = -8``, ``-log(1 - Phi(u))`` equals ``Phi(u)`` to working
+    precision. Keeping its logarithm preserves narrow Weibull values there.
+    """
+    a = pt.switch(u < 0, -u, u) / np.asarray(np.sqrt(2.0), dtype=u.dtype)
+    switch = 8.0 if u.dtype == "float32" else 10.0
+    direct = pt.log(0.5 * pt.erfc(pt.minimum(a, switch)))
+    large = pt.maximum(a, switch)
+    inverse = 1.0 / pt.square(large)
+    # S(a) = sum_n (-1)**n (2n - 1)!! / (2 a**2)**n, n = 0..6, in Horner form.
+    series = 10395 / 64
+    for coefficient in (-945 / 32, 105 / 16, -15 / 8, 3 / 4, -1 / 2, 1.0):
+        series = coefficient + inverse * series
+    scale = np.asarray(2.0 * np.sqrt(np.pi), dtype=u.dtype)
+    asymptotic = -pt.square(large) - pt.log(scale * large) + pt.log(series)
+    log_tail = pt.switch(a <= switch, direct, asymptotic)
+    lower = pt.log(-pt.log1p(-pt.exp(pt.maximum(log_tail, -40.0))))
+    return pt.switch(u >= 0, pt.log(-log_tail), pt.switch(u < -8, log_tail, lower))
+
+
+def _copula_marginal_map(
+    latent: TensorVariable,
+    family: np.ndarray,
+    mean: np.ndarray,
+    shape: np.ndarray,
+    scale: np.ndarray,
+) -> TensorVariable:
+    """Return ``F_i^-1(Phi(u_i))`` for correlated standard-normal ``u``.
+
+    The Gamma map supplies a stable latent derivative for both sampler backends.
+    """
+    pieces: list[tuple[np.ndarray, TensorVariable]] = []
+    for name in dict.fromkeys(family):
+        index = np.flatnonzero(family == name)
+        u = latent if index.size == family.size else latent[index]
+        k = pt.as_tensor_variable(floatX(shape[index]))
+        theta = pt.as_tensor_variable(floatX(scale[index]))
+        if name == "lognormal":
+            value = theta * pt.exp(k * u)
+        elif name == "normal":
+            value = pt.as_tensor_variable(floatX(mean[index])) + theta * u
+        elif name == "gamma":
+            u = pt.minimum(u, GAMMA_LATENT_CAP)
+            value = theta * _GammaStandardQuantile(u.type, k.type)(u, k)
+        else:
+            value = theta * pt.exp(_log_negative_log_normal_sf(u) / k)
+        pieces.append((index, value))
+    if len(pieces) == 1:
+        return pieces[0][1]
+    state = pt.zeros(family.size)
+    for index, value in pieces:
+        state = pt.set_subtensor(state[index], value)
+    return state
+
+
+def add_correlated_copula_state(
+    prior: CorrelatedPrior,
+    /,
+    *,
+    var_name: str,
+) -> CorrelatedStateResult:
+    """Add a whitened Gaussian-copula state with per-state marginals.
+
+    The whitened latent is ``{var_name}_latent``, as for
+    :func:`add_correlated_lognormal_state`, and the state is
+    ``x_i = F_i^-1(Phi((L z)_i))`` with ``L`` the prior's latent-correlation
+    Cholesky factor.
+
+    Args:
+        prior: Arithmetic moments, marginals and latent correlation.
+        var_name: Name of the user-facing state.
+
+    Returns:
+        The whitened latent, the state, and the supplied prior.
+
+    Raises:
+        ValueError: If the factor or marginal parameters are not finite in
+            PyMC's configured floating-point dtype, or if a float32 Gamma
+            state has shape above 1000.
+
+    Notes:
+        This must run in an active ``pm.Model``. Validation finishes before
+        the model is changed. The same moment-matched closure caveat as
+        :func:`add_correlated_lognormal_state` applies.
+
+        Every marginal compiles for PyMC's sampler and for JAX samplers.
+        Under JAX, gamma states use TensorFlow Probability's inverse
+        regularized incomplete gamma, from the optional ``jax`` extra
+        (``tfp-nightly``). Without it, NumPyro and BlackJAX sampling raises
+        ``ImportError`` before NUTS runs.
+    """
+    state_dim = prior.state_dim
+    family = np.asarray(prior.marginal.values).astype(str)
+    with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+        mean = np.asarray(floatX(np.asarray(prior.mean.values)))
+        cholesky = np.asarray(floatX(np.asarray(prior.latent_correlation_cholesky.values)))
+        shape = np.asarray(floatX(np.asarray(prior.marginal_shape.values)))
+        scale = np.asarray(floatX(np.asarray(prior.marginal_scale.values)))
+    shaped = family != "normal"
+    if (
+        not np.isfinite(cholesky).all()
+        or (np.diag(cholesky) <= 0).any()
+        or not np.isfinite(mean).all()
+        or not np.isfinite(scale).all()
+        or (scale <= 0).any()
+        or not np.isfinite(shape[shaped]).all()
+        or (shape[shaped] <= 0).any()
+    ):
+        raise ValueError("Copula prior factors and marginal parameters must remain finite in the model float dtype.")
+    if shape.dtype == np.float32 and (shape[family == "gamma"] > _MAX_FLOAT32_GAMMA_SHAPE).any():
+        raise ValueError(
+            "Gamma copula marginals with shape above 1000 require float64 for accurate sampling gradients. "
+            "Set PYTENSOR_FLAGS=floatX=float64 before starting Python."
+        )
+
+    add_coords(prior.mean.coords, model_dims=(state_dim,))
+    latent = pm.Normal(f"{var_name}_latent", 0.0, 1.0, dims=state_dim)
+    correlated = pt.dot(pt.as_tensor_variable(cholesky), latent)
+    state = pm.Deterministic(
+        var_name, _copula_marginal_map(correlated, family, mean, shape, scale), dims=state_dim,
+    )
+    return CorrelatedStateResult(latent=latent, state=state, prior=prior)
+
+
+def add_correlated_state_with_activity(
+    activity: ResolvedStateActivity,
+    prior: CorrelatedPrior,
+    /,
+    *,
+    var_name: str,
+) -> StateVectorResult:
+    """Construct a correlated state with each state's marginal and exact fixed values.
+
+    An all-lognormal prior uses
+    :func:`add_correlated_lognormal_state_with_activity`. Otherwise the active
+    states use :func:`add_correlated_copula_state`.
+
+    Args:
+        activity: Resolved activity in canonical full-state order.
+        prior: Arithmetic moments and marginals for the full state.
+        var_name: Name of the full user-facing state vector.
+
+    Returns:
+        Effective whitened latent, full state vector, and supplied activity.
+    """
+    if prior.is_lognormal:
+        return add_correlated_lognormal_state_with_activity(activity, prior, var_name=var_name)
+    active_prior = prepare_active_correlated_prior(activity, prior, var_name=var_name)
+    return _add_prepared_correlated_lognormal_state_with_activity(activity, active_prior, var_name=var_name)
+
+
+def prepare_active_correlated_prior(
+    activity: ResolvedStateActivity,
+    prior: CorrelatedPrior,
+    /,
+    *,
+    var_name: str,
+) -> CorrelatedPrior | None:
+    """Subset a correlated prior to its active states before graph construction.
+
+    The active prior keeps each active state's marginal and the corresponding
+    block of the full prior's latent correlation, including any applied repair.
+    Pass the result to ``_add_prepared_correlated_lognormal_state_with_activity``.
+
+    Args:
+        activity: Resolved activity in canonical full-state order.
+        prior: Arithmetic moments and marginals for the full state.
+        var_name: Name of the full user-facing state vector.
+
+    Returns:
+        The active prior, or ``None`` when every state is fixed.
+
+    Raises:
+        ValueError: If the prior and activity labels differ.
+    """
+    if prior.is_lognormal:
+        return prepare_active_correlated_lognormal_prior(activity, prior, var_name=var_name)
+    mean = prior.mean
+    _check_active_prior_labels(activity, mean, prior.state_dim, label="Correlated")
+    if activity.n_active == 0:
+        return None
+    if activity.n_active == activity.n_state:
+        return prior
+    active_indices = activity.active_indices
+    state_dim = activity.state_dim
+    active_mean = _active_state_array(mean, state_dim, active_indices, var_name)
+    active_marginal = _active_state_array(prior.marginal, state_dim, active_indices, var_name)
+    return prior._restrict(active_mean, active_marginal, active_indices)
 
 
 def add_sigma_component(
@@ -796,7 +1234,7 @@ def _add_offset_component_result(
             site_matrix.shape[0], -1
         )
         term_index = pd.MultiIndex.from_product(
-            [site_labels[selected_sites], period_labels],
+            [pd.Index(site_labels[selected_sites]), pd.Index(period_labels)],
             names=(f"{namespace}offset_site", f"{namespace}offset_period"),
         )
         term_coords = xr.Coordinates.from_pandas_multiindex(

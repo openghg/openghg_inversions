@@ -10,6 +10,7 @@ import xarray as xr
 from openghg_inversions.array_ops import to_dense
 from openghg_inversions.basis.covariance_products import (
     NativeCovarianceProducts,
+    PreserveBucketProlongation,
     project_native_covariance,
 )
 from openghg_inversions.basis.operators import BucketBasisOperator
@@ -82,7 +83,7 @@ def _raw_projected_problem() -> tuple[
     ).compute()
     products = project_native_covariance(
         covariance=covariance,
-        basis_prolongation=prolongation,
+        strategy=PreserveBucketProlongation(prolongation),
         state_dim="state",
         native_sensitivity=sensitivity,
         observation_dim="observation",
@@ -112,6 +113,7 @@ def _reduce_products(
         native_dims=tuple(str(dim) for dim in products.restriction.dims[1:]),
         state_dim=state_dim,
         observation_dim=str(native_sensitivity.dims[0]),
+        native_identity="sha256:synthetic-products",
     )
 def test_exact_reduction_matches_dense_nonzero_mean_oracle() -> None:
     """The retained prior, centred forward model, and residual match dense algebra."""
@@ -120,7 +122,7 @@ def test_exact_reduction_matches_dense_nonzero_mean_oracle() -> None:
     )
     result = reduce_native_gaussian(
         covariance=covariance,
-        basis_prolongation=prolongation,
+        strategy=PreserveBucketProlongation(prolongation),
         state_dim="state",
         native_mean=native_mean,
         native_sensitivity=sensitivity,
@@ -164,7 +166,7 @@ def test_exact_reduction_matches_dense_nonzero_mean_oracle() -> None:
     assert result == result
     assert result != reduce_native_gaussian(
         covariance=covariance,
-        basis_prolongation=prolongation,
+        strategy=PreserveBucketProlongation(prolongation),
         state_dim="state",
         native_mean=native_mean,
         native_sensitivity=sensitivity,
@@ -177,7 +179,7 @@ def test_centered_form_and_prior_predictive_covariance_are_coherent() -> None:
     products, native_mean, sensitivity, _, covariance, prolongation = _raw_projected_problem()
     result = reduce_native_gaussian(
         covariance=covariance,
-        basis_prolongation=prolongation,
+        strategy=PreserveBucketProlongation(prolongation),
         state_dim="state",
         native_mean=native_mean,
         native_sensitivity=sensitivity,
@@ -221,7 +223,7 @@ def test_observation_order_is_preserved() -> None:
 
     result = reduce_native_gaussian(
         covariance=covariance,
-        basis_prolongation=prolongation,
+        strategy=PreserveBucketProlongation(prolongation),
         state_dim="state",
         native_mean=native_mean,
         native_sensitivity=reordered,
@@ -257,7 +259,7 @@ def test_invalid_lazy_structure_fails_without_executing_payload() -> None:
     with pytest.raises(ValueError, match="Dimensions"):
         reduce_native_gaussian(
             covariance=covariance,
-            basis_prolongation=prolongation,
+            strategy=PreserveBucketProlongation(prolongation),
             state_dim="state",
             native_mean=lazy_mean,
             native_sensitivity=sensitivity,
@@ -266,14 +268,29 @@ def test_invalid_lazy_structure_fails_without_executing_payload() -> None:
     assert executions == 0
 
 
-def test_invalid_basis_grid_fails_without_executing_lazy_inputs() -> None:
-    """Exact native-grid alignment precedes joint payload materialization."""
+def test_invalid_basis_grid_is_rejected_by_the_covariance_action() -> None:
+    """A basis on a reordered grid fails exact alignment where it meets ``B``."""
+    _, native_mean, sensitivity, _, covariance, prolongation = _raw_projected_problem()
+
+    with pytest.raises(ValueError, match="join='exact'"):
+        reduce_native_gaussian(
+            covariance=covariance,
+            strategy=PreserveBucketProlongation(prolongation.isel(lat=[1, 0])),
+            state_dim="state",
+            native_mean=native_mean,
+            native_sensitivity=sensitivity,
+            observation_dim="observation",
+        )
+
+
+def test_related_lazy_inputs_materialize_one_shared_graph_once() -> None:
+    """The eager boundary jointly computes the related mean and sensitivity."""
     _, native_mean, sensitivity, _, covariance, prolongation = _raw_projected_problem()
     executions = 0
 
     @delayed
     def produce_inputs() -> tuple[np.ndarray, np.ndarray]:
-        """Return both native inputs and record forbidden graph execution."""
+        """Return both related native inputs from one recorded upstream task."""
         nonlocal executions
         executions += 1
         return native_mean.values, sensitivity.values
@@ -285,46 +302,10 @@ def test_invalid_basis_grid_fails_without_executing_lazy_inputs() -> None:
     lazy_sensitivity = sensitivity.copy(
         data=da.from_delayed(payload[1], shape=sensitivity.shape, dtype=sensitivity.dtype)
     )
-    reordered_prolongation = prolongation.isel(lat=[1, 0])
-
-    with pytest.raises(ValueError, match="join='exact'"):
-        reduce_native_gaussian(
-            covariance=covariance,
-            basis_prolongation=reordered_prolongation,
-            state_dim="state",
-            native_mean=lazy_mean,
-            native_sensitivity=lazy_sensitivity,
-            observation_dim="observation",
-        )
-    assert executions == 0
-
-
-def test_related_lazy_inputs_materialize_one_shared_graph_once() -> None:
-    """The eager boundary jointly computes related mean, sensitivity, and basis."""
-    _, native_mean, sensitivity, _, covariance, prolongation = _raw_projected_problem()
-    executions = 0
-
-    @delayed
-    def produce_inputs() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Return all related native inputs from one recorded upstream task."""
-        nonlocal executions
-        executions += 1
-        return native_mean.values, sensitivity.values, prolongation.values
-
-    payload = produce_inputs()
-    lazy_mean = native_mean.copy(
-        data=da.from_delayed(payload[0], shape=native_mean.shape, dtype=native_mean.dtype)
-    )
-    lazy_sensitivity = sensitivity.copy(
-        data=da.from_delayed(payload[1], shape=sensitivity.shape, dtype=sensitivity.dtype)
-    )
-    lazy_prolongation = prolongation.copy(
-        data=da.from_delayed(payload[2], shape=prolongation.shape, dtype=prolongation.dtype)
-    )
 
     result = reduce_native_gaussian(
         covariance=covariance,
-        basis_prolongation=lazy_prolongation,
+        strategy=PreserveBucketProlongation(prolongation),
         state_dim="state",
         native_mean=lazy_mean,
         native_sensitivity=lazy_sensitivity,
@@ -345,7 +326,7 @@ def test_public_boundary_recomputes_products_when_sensitivity_changes_off_subspa
     )
     original = reduce_native_gaussian(
         covariance=covariance,
-        basis_prolongation=prolongation,
+        strategy=PreserveBucketProlongation(prolongation),
         state_dim="state",
         native_mean=native_mean,
         native_sensitivity=sensitivity,
@@ -358,7 +339,7 @@ def test_public_boundary_recomputes_products_when_sensitivity_changes_off_subspa
 
     changed = reduce_native_gaussian(
         covariance=covariance,
-        basis_prolongation=prolongation,
+        strategy=PreserveBucketProlongation(prolongation),
         state_dim="state",
         native_mean=native_mean,
         native_sensitivity=changed_sensitivity,
@@ -415,7 +396,7 @@ def test_nonlexical_multiindex_labels_survive_reduction() -> None:
 
     result = reduce_native_gaussian(
         covariance=covariance,
-        basis_prolongation=relabel(prolongation, "state", state_index),
+        strategy=PreserveBucketProlongation(relabel(prolongation, "state", state_index)),
         state_dim="state",
         native_mean=native_mean,
         native_sensitivity=relabel(sensitivity, "observation", observation_index),

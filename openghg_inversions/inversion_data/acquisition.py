@@ -12,7 +12,7 @@ import warnings
 from collections.abc import Iterator, Mapping, Sequence
 from copy import copy
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import pandas as pd
 import xarray as xr
@@ -37,9 +37,10 @@ from openghg_inversions.inversion_data.getters import get_flux_data, get_footpri
 from openghg_inversions.inversion_data.scenario import merged_scenario_data
 from openghg_inversions.inversion_data.surface import (
     TransportMode, _attach_surface_provenance, _dataset, _observation_roles,
-    _resolve_surface_observations, _surface_site_responses, _validate_platform,
+    _resolve_surface_observations, _surface_site_responses, _validate_platform, check_bc_time_method,
 )
-from openghg_inversions.inversion_data._surface_support import _time_index, required_flux_support
+from openghg_inversions.inversion_data._boundary import BoundaryTimeMethod, mean_age_history_start
+from openghg_inversions.inversion_data._surface_support import _resolved_hours, _time_index, required_flux_support
 from openghg_inversions.inversion_data._surface_schema import _validate_surface_forcing, _validate_surface_transport
 
 logger = logging.getLogger(__name__)
@@ -63,6 +64,7 @@ class AcquisitionFacts:
     use_bc: bool | None = None
     bc_input: str | None = None
     flux_non_finite_check: FluxNonFiniteCheck | None = None
+    bc_time_method: str | None = None
 
 
 @dataclass
@@ -90,6 +92,8 @@ class MergedData:
             and data-version identities. Missing input records default to
             unknown identities; unexpected input labels are rejected. These
             descriptions do not establish scientific compatibility.
+        temporal_flux_data: Complete hourly source-month flux views for sources
+            needing extra coverage. Other sources use their ordinary flux view.
         acquisition: Known retrieval choices, checked by
             :meth:`validate_for_preparation` when a caller supplies this record
             to a runner. Missing facts remain unknown.
@@ -102,21 +106,25 @@ class MergedData:
     split_by_sectors: bool = False
     provenance: MergedDataProvenance = field(default_factory=MergedDataProvenance)
     acquisition: AcquisitionFacts = field(default_factory=AcquisitionFacts)
+    temporal_flux_data: dict[str, xr.Dataset] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if set(self.site_data) != set(self.site_options.sites):
             raise ValueError("Site datasets must match retained SiteOptions labels.")
-        datasets = [*self.site_data.values(), *self.flux_data.values()]
+        datasets = [*self.site_data.values(), *self.flux_data.values(), *self.temporal_flux_data.values()]
         if self.boundary_data is not None:
             datasets.append(self.boundary_data)
         if any(not isinstance(data, xr.Dataset) for data in datasets):
             raise TypeError("MergedData accepts xarray datasets, not OpenGHG wrappers.")
+        if not self.temporal_flux_data.keys() <= self.flux_data.keys():
+            raise ValueError("Temporal flux sources must also have ordinary flux data.")
         if any(not isinstance(source, str) for source in self.flux_data):
             raise TypeError("Flux source labels must be strings.")
         if (
             set(self.provenance.observations) - set(self.site_data)
             or set(self.provenance.footprints) - set(self.site_data)
             or set(self.provenance.flux) - set(self.flux_data)
+            or set(self.provenance.temporal_flux) - set(self.temporal_flux_data)
             or (self.provenance.boundary is not None and self.boundary_data is None)
         ):
             raise ValueError("Provenance identifies inputs absent from the merged data.")
@@ -125,6 +133,10 @@ class MergedData:
             observations={site: self.provenance.observations.get(site, InputProvenance()) for site in self.site_data},
             footprints={site: self.provenance.footprints.get(site, InputProvenance()) for site in self.site_data},
             flux={source: self.provenance.flux.get(source, InputProvenance()) for source in self.flux_data},
+            temporal_flux={
+                source: self.provenance.temporal_flux.get(source, InputProvenance())
+                for source in self.temporal_flux_data
+            },
             boundary=(
                 self.provenance.boundary if self.provenance.boundary is not None else InputProvenance()
             ) if self.boundary_data is not None else None,
@@ -297,6 +309,7 @@ class MergedData:
             split_by_sectors=self.split_by_sectors,
             provenance=self.provenance.retain_sites(site_data),
             acquisition=self.acquisition,
+            temporal_flux_data=dict(self.temporal_flux_data),
         )
 
     @classmethod
@@ -326,6 +339,8 @@ class MergedData:
         reference: float | None = None,
         reference_units: str | None = None,
         mass_tolerance: float | None = None,
+        retain_temporal_footprints: bool = False,
+        bc_time_method: BoundaryTimeMethod | None = None,
     ) -> MergedData:
         """Acquire fresh merged data using complete aligned selectors.
 
@@ -336,19 +351,32 @@ class MergedData:
         ``flux_domain`` selects the source flux dataset domain, defaulting to
         the footprint ``domain``. It does not imply a nested inner domain.
         ``surface_transport`` explicitly selects independent per-source surface
-        CO2/O2 convolution, bypassing ModelScenario. Ordinary boundaries use
-        OpenGHG baseline sensitivities with climatology disabled.
+        CO2/O2 convolution, bypassing ModelScenario. Ordinary release-time
+        boundaries use OpenGHG baseline sensitivities with climatology disabled.
         ``boundary_representation="centered"`` requires explicit ``mass_tolerance``,
-        ``reference`` and ``reference_units``. Reference values alone do not select centering. Resolved
+        ``reference`` and ``reference_units``. Reference values alone do not select centering.
+        ``bc_time_method`` (surface route only; default ``"release_time"``)
+        selects boundary timing; ``"mean_age"`` lags each curtain cell by its
+        stored mean particle age. The ModelScenario route has release-time
+        boundaries only and rejects ``"mean_age"``. Resolved
         transport requires time-resolved selectors and complete flux history
         and residual months. Mixed native source axes are rejected until native
         reporting can represent them; supplied-input preparation supports them.
+        Set `retain_temporal_footprints` to keep hourly footprints and request
+        complete source months for temporal aggregation error.
         """
         if boundary_representation not in {"ordinary", "centered"}:
             raise ValueError("boundary_representation must be ordinary or centered.")
         if surface_transport is None:
+            if retain_temporal_footprints:
+                raise ValueError("Temporal aggregation error requires explicit surface_transport.")
             if boundary_representation == "centered":
                 raise ValueError("Centered acquisition requires surface_transport and use_bc=True.")
+            if bc_time_method not in (None, "release_time"):
+                raise ValueError(
+                    f"bc_time_method={bc_time_method!r} requires surface_transport; the ModelScenario "
+                    "route supports only release-time boundary conditions."
+                )
             acquired = _acquire_scenario_data(
                 species=species, site_options=site_options, domain=domain,
                 start_date=start_date, end_date=end_date, flux_sources=flux_sources,
@@ -368,14 +396,20 @@ class MergedData:
                 use_bc=use_bc, bc_input=bc_input, flux_non_finite_check=flux_non_finite_check,
                 boundary_representation=boundary_representation, reference=reference,
                 reference_units=reference_units, mass_tolerance=mass_tolerance,
+                retain_temporal_footprints=retain_temporal_footprints,
+                bc_time_method=bc_time_method if bc_time_method is not None else "release_time",
             )
         return cls(
             site_data=acquired.site_data, flux_data=acquired.flux_data,
             boundary_data=acquired.boundary_data, site_options=acquired.site_options,
             split_by_sectors=acquired.split_by_sectors, provenance=acquired.provenance,
             acquisition=acquired.acquisition,
+            temporal_flux_data=acquired.temporal_flux_data,
         )
 
+
+# Total seconds OpenGHG removes from a retrieval end_date before its inclusive time slice.
+_OPENGHG_END_DATE_PAD = pd.Timedelta(seconds=2)
 
 def _acquire_scenario_data(
     *, species: str, site_options: _site_options.SiteOptions, domain: str,
@@ -478,6 +512,8 @@ def _acquire_scenario_data(
     retained = site_options.select_indices(site_indices_to_keep)
     for site, selector in zip(retained.sites, retained.time_resolved, strict=True):
         merged_sites[site].attrs["openghg_inversions_time_resolved"] = str(selector).lower()
+        if use_bc:
+            merged_sites[site].attrs["bc_time_method"] = "release_time"
 
     _warn_calibration_scales(merged_sites, retained)
 
@@ -505,6 +541,7 @@ def _acquire_scenario_data(
             use_bc=use_bc,
             bc_input=bc_input,
             flux_non_finite_check=flux_non_finite_check,
+            bc_time_method="release_time" if use_bc else None,
         ),
     )
 
@@ -512,20 +549,27 @@ def _acquire_scenario_data(
 
 def _get_boundary_data(
     *, use_bc: bool, species: str, domain: str, bc_input: str | None,
-    start_date: str, end_date: str, store: str,
+    start_date: str, end_date: str, store: str, history_start: pd.Timestamp | None = None,
 ) -> tuple[BoundaryConditionsData | None, InputProvenance | None]:
-    """Retrieve optional curtains, retaining the interval governing the requested start."""
+    """Retrieve optional curtains, retaining the interval governing the requested start.
+
+    ``history_start`` extends retrieval back to an earlier required time, such
+    as the earliest mean-age lagged time, still including its governing interval.
+    """
     if not use_bc:
         return None, None
+    earliest = pd.Timestamp(start_date)
+    if history_start is not None:
+        earliest = min(earliest, pd.Timestamp(history_start))
     try:
         catalog = search_bc(
             species=species, domain=domain, bc_input=bc_input,
-            start_date=start_date, end_date=end_date, store=store,
+            start_date=start_date if history_start is None else str(earliest), end_date=end_date, store=store,
         )
-        query_start = pd.Timestamp(start_date)
+        query_start = earliest
         # Label slicing otherwise drops the governing interval, including off-anchor labels.
         for period in catalog.results.get("time_period", pd.Series(dtype=object)).dropna().unique():
-            query_start = min(query_start, pd.Timestamp(start_date) - relative_time_offset(period=period))
+            query_start = min(query_start, earliest - relative_time_offset(period=period))
         selected_uuids = catalog.results.get("uuid", pd.Series(dtype=object)).dropna().tolist()
         selection_kwargs: dict[str, Any] = {"uuid": selected_uuids} if selected_uuids else {}
         boundary = get_bc(
@@ -636,6 +680,70 @@ def _get_site_inputs(
 
 
 
+def check_surface_request(
+    *,
+    species: str,
+    site_options: _site_options.SiteOptions,
+    flux_sources: Sequence[str] | None,
+    transport: Mapping[str, str],
+    use_bc: bool = True,
+    boundary_representation: Literal["ordinary", "centered"] = "ordinary",
+    boundary_reference: float | None = None,
+    boundary_reference_units: str | None = None,
+    boundary_mass_tolerance: float | None = None,
+    bc_time_method: BoundaryTimeMethod = "release_time",
+) -> None:
+    """Check surface acquisition options that need no retrieval.
+
+    :func:`acquire_surface_data` calls this before retrieval; configuration
+    parsers can call it to reject an unusable request earlier.
+
+    Args:
+        species: Continuous-surface tracer name.
+        site_options: Complete aligned per-site selectors.
+        flux_sources: Requested flux inventory names.
+        transport: Required transport mode for each requested source.
+        use_bc: Whether to retrieve boundary curtains.
+        boundary_representation: Ordinary contributions or centered operands.
+        boundary_reference: Arithmetic reference required for centered output.
+        boundary_reference_units: Concentration units of the reference.
+        boundary_mass_tolerance: Allowed difference of curtain mass from unity.
+        bc_time_method: Timing of the boundary concentrations relative to native releases.
+
+    Raises:
+        ValueError: If the species, platforms, transport modes, footprint
+            selectors or boundary options cannot form a surface request.
+    """
+    if flux_sources is None:
+        raise ValueError("`flux_sources` must be specified")
+    if species.lower() not in {"co2", "o2"}:
+        raise ValueError("Surface acquisition currently supports only CO2 and O2.")
+    if not transport or set(transport) != set(flux_sources):
+        raise ValueError("surface_transport must specify exactly one mode per flux source.")
+    if any(mode not in {"integrated", "time_resolved"} for mode in transport.values()):
+        raise ValueError("Surface transport modes must be 'integrated' or 'time_resolved'.")
+    for inlet, platform in zip(site_options.inlet, site_options.platform, strict=True):
+        if is_column_observation(inlet, platform) or (
+            platform is not None and not is_surface_platform(platform)
+        ):
+            raise ValueError("Surface acquisition supports only continuous surface platforms.")
+    check_bc_time_method(bc_time_method, use_bc=use_bc)
+    if boundary_representation not in {"ordinary", "centered"}:
+        raise ValueError("boundary_representation must be ordinary or centered.")
+    if boundary_representation == "centered":
+        if not use_bc:
+            raise ValueError("Centered acquisition requires surface_transport and use_bc=True.")
+        if boundary_mass_tolerance is None:
+            raise ValueError("Centered surface boundaries require mass_tolerance (configured as boundary_mass_tolerance).")
+        if boundary_reference is None or boundary_reference_units is None:
+            raise ValueError(
+                "Centered surface boundaries require reference and reference_units "
+                "(configured as boundary_reference and boundary_reference_units)."
+            )
+    if "time_resolved" in transport.values() and not all(site_options.time_resolved):
+        raise ValueError("Time-resolved transport requires time_resolved=True site selectors.")
+
+
 def acquire_surface_data(
     *,
     species: str,
@@ -661,6 +769,8 @@ def acquire_surface_data(
     reference: float | None = None,
     reference_units: str | None = None,
     mass_tolerance: float | None = None,
+    retain_temporal_footprints: bool = False,
+    bc_time_method: BoundaryTimeMethod = "release_time",
 ) -> MergedData:
     """Acquire surface inputs using retained native releases to plan flux support.
 
@@ -668,11 +778,19 @@ def acquire_surface_data(
     specify exactly one integrated or time-resolved mode per flux source, for
     continuous surface CO2/O2 mole fractions. Boundaries are ordinary by default;
     explicit centered boundaries require reference, reference units and mass tolerance.
+    ``bc_time_method="mean_age"`` lags each
+    curtain cell by its stored mean particle age; site footprints must then
+    carry ``mean_age_particles_n/e/s/w``, and boundary retrieval reaches back
+    to the earliest positive-weight lagged time (reducing each site's ages
+    and weights to one scalar per curtain). The method is recorded in
+    site attributes and acquisition facts.
 
     Retrieve observation/footprint pairs first, then the union of backward
     histories and complete residual months. Missing sites are dropped together
     with their selectors. The returned :class:`MergedData` retains full retrieved
-    native flux support and borrows datasets and lazy arrays; selected identities
+    native flux support and borrows datasets and lazy arrays. With
+    `retain_temporal_footprints` it preserves hourly footprints and full
+    source-month flux for temporal aggregation error. Selected identities
     own wrapper metadata. Older inventories and climatological years are never substituted.
 
     Raises:
@@ -680,35 +798,20 @@ def acquire_surface_data(
             inadequate temporal support, or invalid surface/boundary inputs.
         SearchError: No retained sites or requested flux/boundary data are available.
     """
-    if flux_sources is None:
-        raise ValueError("`flux_sources` must be specified")
-    if species.lower() not in {"co2", "o2"}:
-        raise ValueError("Surface acquisition currently supports only CO2 and O2.")
     if flux_domain is not None and flux_domain.lower() != domain.lower():
         raise ValueError(
             "Fresh surface acquisition requires matching flux and footprint domains "
             "to retain native reporting axes; use prepare_surface_site for supplied inputs."
         )
-    if not transport or set(transport) != set(flux_sources):
-        raise ValueError("surface_transport must specify exactly one mode per flux source.")
-    if any(mode not in {"integrated", "time_resolved"} for mode in transport.values()):
-        raise ValueError("Surface transport modes must be 'integrated' or 'time_resolved'.")
-    for inlet, platform in zip(site_options.inlet, site_options.platform, strict=True):
-        if is_column_observation(inlet, platform) or (
-            platform is not None and not is_surface_platform(platform)
-        ):
-            raise ValueError("Surface acquisition supports only continuous surface platforms.")
-    if boundary_representation not in {"ordinary", "centered"}:
-        raise ValueError("boundary_representation must be ordinary or centered.")
-    if boundary_representation == "centered":
-        if not use_bc:
-            raise ValueError("Centered acquisition requires surface_transport and use_bc=True.")
-        if mass_tolerance is None:
-            raise ValueError("Centered surface boundaries require mass_tolerance.")
-        if reference is None or reference_units is None:
-            raise ValueError("Centered surface boundaries require reference and reference_units.")
-    if "time_resolved" in transport.values() and not all(site_options.time_resolved):
-        raise ValueError("Time-resolved transport requires time_resolved=True site selectors.")
+    check_surface_request(
+        species=species, site_options=site_options, flux_sources=flux_sources, transport=transport,
+        use_bc=use_bc, boundary_representation=boundary_representation, boundary_reference=reference,
+        boundary_reference_units=reference_units, boundary_mass_tolerance=mass_tolerance,
+        bc_time_method=bc_time_method,
+    )
+    if retain_temporal_footprints and "time_resolved" not in transport.values():
+        raise ValueError("Temporal aggregation error requires time-resolved surface transport.")
+    flux_sources = cast(Sequence[str], flux_sources)
 
     # Resolve each retained site's observation bins once, before planning flux support.
     retained_inputs: list[tuple[int, ObsData, FootprintData]] = []
@@ -734,7 +837,7 @@ def acquire_surface_data(
             _validate_surface_transport(
                 obs_view, footprint_view, {source: footprint_view for source in transport},
                 species=species.lower(), transport=transport, particle_locations=use_bc,
-                observation_variable=primary,
+                observation_variable=primary, particle_ages=use_bc and bc_time_method == "mean_age",
             )
             resolved_sites[i] = _resolve_surface_observations(
                 obs_view, footprint_view, roles=roles, output_units=output_units,
@@ -760,14 +863,36 @@ def acquire_surface_data(
     ]
     flux_first = min(first for first, _ in support)
     flux_last = max(last for _, last in support)
-    # OpenGHG subtracts one second and then slices inclusively at the end.
-    query_end = flux_last + pd.Timedelta(seconds=1) - pd.Timedelta("1ns")
+    # OpenGHG 0.17 subtracts one second from end_date twice, once when searching the metastore
+    # (retrieve/_search.py) and again when slicing the retrieved data (dataobjects/_basedata.py,
+    # see its TODO; reported as https://github.com/openghg/openghg/issues/1817), then slices
+    # inclusively. A one-second pad dropped the final integrated release.
+    # Pad by two seconds so the inclusive slice ends at the last instant before ``flux_last``.
+    query_end = flux_last - pd.Timedelta("1ns") + _OPENGHG_END_DATE_PAD
     retrieved_flux = get_flux_data(
         sources=list(flux_sources), species=species, domain=domain,
         start_date=str(flux_first), end_date=str(query_end), store=flux_store,
         flux_non_finite_check=flux_non_finite_check,
         allow_older_flux=False, include_previous_interval=True,
     )
+    temporal_flux = {}
+    if retain_temporal_footprints:
+        first_hour = min(
+            native.indexes["time"][0] - pd.Timedelta(hours=int(_resolved_hours(native)[:24][-1]))
+            for _, _, native in resolved_sites.values()
+        )
+        month_start = first_hour.to_period("M").start_time
+        extra_sources = [
+            source for source, mode in transport.items()
+            if mode == "time_resolved" and retrieved_flux[source].data.indexes["time"][0] > month_start
+        ]
+        if extra_sources:
+            temporal_flux = get_flux_data(
+                sources=extra_sources, species=species, domain=domain,
+                start_date=str(month_start), end_date=str(query_end), store=flux_store,
+                flux_non_finite_check=flux_non_finite_check,
+                allow_older_flux=False, include_previous_interval=True,
+            )
     flux_provenance = {source: selected_provenance(value, flux_store) for source, value in retrieved_flux.items()}
     flux_dict = {
         source: _with_selected_provenance(value, flux_provenance[source])
@@ -782,9 +907,13 @@ def acquire_surface_data(
                 "use prepare_surface_site for source-wise supplied-input responses."
             ) from exc
 
+    history_start = None
+    if use_bc and bc_time_method == "mean_age":
+        # Reach back by the largest particle age, not one BC period.
+        history_start = min(mean_age_history_start(native) for _, _, native in resolved_sites.values())
     bc_data, boundary_provenance = _get_boundary_data(
         use_bc=use_bc, species=species, domain=domain, bc_input=bc_input,
-        start_date=start_date, end_date=end_date, store=bc_store,
+        start_date=start_date, end_date=end_date, store=bc_store, history_start=history_start,
     )
     if bc_data is not None and boundary_provenance is not None:
         bc_data = _with_selected_provenance(bc_data, boundary_provenance)
@@ -806,6 +935,8 @@ def acquire_surface_data(
                 species=species.lower(), transport=transport, boundary_view=boundary_view,
                 boundary_representation=boundary_representation, boundary_reference=reference,
                 boundary_reference_units=reference_units, boundary_mass_tolerance=mass_tolerance,
+                retain_temporal_footprints=retain_temporal_footprints,
+                bc_time_method=bc_time_method,
             )
             prepared = _attach_surface_provenance(
                 prepared, site_footprint=footprint, source_footprints={source: footprint for source in transport},
@@ -826,17 +957,20 @@ def acquire_surface_data(
     return MergedData(
         site_data=merged_sites,
         flux_data={source: value.data for source, value in flux_dict.items()},
+        temporal_flux_data={source: value.data for source, value in temporal_flux.items()},
         boundary_data=bc_data.data if bc_data is not None else None,
         site_options=retained, split_by_sectors=split_by_sectors,
         provenance=MergedDataProvenance.from_retrieval(
             observations=observation_provenance, footprints=footprint_provenance,
             flux=flux_provenance, boundary=boundary_provenance,
+            temporal_flux={source: selected_provenance(value, flux_store) for source, value in temporal_flux.items()},
         ),
         acquisition=AcquisitionFacts(
             species=species, domain=domain, start_date=start_date, end_date=end_date,
             flux_domain=flux_domain, fp_model=fp_model, fp_species=fp_species,
             calibration_scale=calibration_scale, use_bc=use_bc, bc_input=bc_input,
             flux_non_finite_check=flux_non_finite_check,
+            bc_time_method=bc_time_method if use_bc else None,
         ),
     )
 

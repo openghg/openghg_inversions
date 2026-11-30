@@ -87,6 +87,184 @@ def test_ordinary_output_options_normalize_only_their_paths(tmp_path, monkeypatc
     assert options.output_name == "rhime"
 
 
+def _marginalised_outer_trace(inputs):
+    """Make float32 draws and fitted constants for a two-state marginalised replay."""
+    scale = xr.DataArray(
+        np.array([[[.27, .9], [.28, .9], [.31, .9]]], dtype="float32"),
+        dims=("chain", "draw", "region"),
+        coords={"chain": [0], "draw": [0, 1, 2], "region": inputs.region},
+        attrs={"units": "1"},
+    )
+    inner, outer = (inputs.H.isel(region=i, drop=True) for i in (0, 1))
+    intercept = inputs.fixed_prior_contribution - outer * (.03 / .2) * 1.1
+    mean = (
+        intercept + (inner + outer * (.03 / .2)) * scale.isel(region=0, drop=True)
+    ).assign_attrs(units=inputs.mf.attrs["units"])
+    draws = xr.Dataset({"flux_scaling": scale, "modelled": mean})
+    return xr.DataTree.from_dict({
+        "/": xr.Dataset(attrs={
+            "rhime_model_metadata": json.dumps({"recipe": "co2", "outer_flux_mode": "marginalise"}),
+            "rhime_variable_roles": json.dumps({
+                "flux_scale": "flux_scaling",
+                "model_mean": "modelled",
+                "pollution_concentration": "modelled",
+                "concentration": "y",
+                "coherent_prior_contribution": "intercept",
+            }),
+        }),
+        "constant_data": xr.Dataset({
+            "intercept": intercept,
+            "marginalised_outer_flux": ("region", [False, True]),
+        }, coords={"region": inputs.region}),
+        "prior": draws,
+        "posterior": draws,
+        "posterior_predictive": xr.Dataset({"y": mean}),
+    })
+
+
+@pytest.mark.parametrize(
+    "likelihood_kind,backend",
+    [
+        pytest.param(None, None, id="saved-trace"),
+        pytest.param("additive_sigma", "numpyro", marks=pytest.mark.slow),
+        pytest.param("fixed_ou", "pymc", marks=pytest.mark.slow),
+    ],
+)
+def test_saved_marginalised_outer_flux_reports_only_verified_inner_totals(tmp_path, likelihood_kind, backend):
+    """Replay accepts a country functional with zero loading on the fitted outer state."""
+    from openghg.util import molar_mass
+
+    from openghg_inversions.array_ops import to_dense
+    from openghg_inversions.postprocessing.co2_flux_outputs import co2_country_flux_outputs, co2_native_flux_outputs
+    from openghg_inversions.postprocessing.countries import Countries
+    from openghg_inversions.rhime.co2 import handoffs
+
+    _, _, prepared, affine, country_path = synthetic_inputs(tmp_path)
+    inputs = prepared.inv_inputs.assign_coords(basis_group=("region", ["inner", "outer"]))
+    prepared = replace(prepared, rhime_inputs=replace(prepared.rhime_inputs, inv_inputs=inputs))
+    with xr.open_dataset(country_path) as source:
+        countries = source.load()
+    countries["country"] = countries.country.copy(data=[[0, 1], [0, 1]])
+    countries.to_netcdf(country_path)
+
+    preparation = handoffs.save_preparation(
+        prepared, output_dir=tmp_path / "prepared", start_date=START_DATE, end_date=END_DATE,
+        domain="EUROPE", affine_artifact=affine,
+    )
+    if likelihood_kind is None:
+        samples = handoffs.save_samples(
+            preparation, _marginalised_outer_trace(inputs),
+            actual_inference={"algorithm": "fixture"},
+            preparation_generation=handoffs.load_preparation(preparation).generation,
+            output_dir=tmp_path / "samples",
+        )
+    else:
+        params = configuration(tmp_path / "reports", country_path)
+        params["model"]["outer_flux"] = {"mode": "marginalise", "outer_groups": ["outer"]}
+        if likelihood_kind == "fixed_ou":
+            params["likelihood"] = {
+                "kind": "fixed_ou", "tau_hours": 24.0,
+                "site_amplitude_prior": {"pdf": "gamma", "alpha": 2.0, "beta": 3.0},
+            }
+        samples = handoffs.sample(
+            preparation, model=Co2ModelConfig.from_params(params),
+            sampling=params["sampling"], output_dir=tmp_path / "samples",
+        )
+
+    output = Co2OutputOptions(
+        output_format="basic", country_file=country_path,
+        paris_postprocessing_kwargs={"country_selections": ["FRANCE"]},
+    )
+    result = handoffs.postprocess(samples, output=output)
+    if backend is not None:
+        assert json.loads(result.idata.attrs["rhime_actual_inference"])["nuts_sampler"] == backend
+    assert set(result.outputs) == {"basic", "country_flux", "concentration_components"}
+    components = result.outputs["concentration_components"]
+    shift = inputs.H.isel(region=1, drop=True) * (.03 / .2) * 1.1
+    np.testing.assert_allclose(components.affine, inputs.fixed_prior_contribution - shift, rtol=0, atol=3e-5)
+    np.testing.assert_allclose(components.predictive_posterior, result.idata.posterior_predictive.y)
+    assert "flux_scale_posterior" not in components
+    scale = result.idata.posterior.flux_scaling.isel(region=0).astype("float64").mean()
+    inner_countries = Countries.from_file(country_path, country_selections=["FRANCE"])
+    area = inner_countries.area_grid.sel(lon=-2.0)
+    flux = affine.affine_map.flux.sel(lon=-2.0)
+    expected = (flux * area).sum() * (.8 + scale - 1.1) * (365 * 24 * 3600) * molar_mass("co2")
+    np.testing.assert_allclose(result.outputs["country_flux"].country_total_posterior_mean, expected)
+
+    with pytest.raises(ValueError, match="zero loading on every marginalised outer state"):
+        handoffs.postprocess(samples, output=replace(output, paris_postprocessing_kwargs=None))
+    with pytest.raises(ValueError, match="PARIS export requires a fitted native posterior flux map"):
+        handoffs.postprocess(samples, output=replace(output, output_format="paris"))
+
+    assert result.bound is not None
+    with pytest.raises(ValueError, match="Native CO2 flux maps require posterior outer flux draws"):
+        co2_native_flux_outputs(result.idata, result.bound)
+
+    # An explicit prolongation can mix the outer state into a geographically inner cell.
+    affine_map = result.bound.affine_map
+    bucket = to_dense(affine_map._prolongation_array())
+    outer_inner_overlap = (bucket.region == bucket.region[-1]) & (bucket.lon == -2.0)
+    coupled = (bucket + outer_inner_overlap * 0.1).assign_attrs(units="1")
+    bound = replace(result.bound, artifact=replace(result.bound.artifact, affine_map=replace(
+        affine_map, prolongation=coupled,
+    )))
+    with pytest.raises(ValueError, match="zero loading on every marginalised outer state"):
+        co2_country_flux_outputs(result.idata, bound, inner_countries)
+
+
+@pytest.mark.parametrize("likelihood_kind", ["additive_sigma", "fixed_ou"])
+@pytest.mark.parametrize("suffix", [".nc", ".zarr"])
+def test_saved_copula_prior_records_the_marginals_actually_used(tmp_path, likelihood_kind, suffix):
+    """Both ordinary and cached fits preserve the fitted prior in replay metadata."""
+    from openghg_inversions.rhime.co2 import handoffs, prepare_co2_inputs
+
+    if likelihood_kind == "additive_sigma":
+        # Additive sigma samples with NumPyro, where gamma needs the 'jax' extra.
+        pytest.importorskip("tensorflow_probability", reason="gamma under JAX needs the 'jax' extra")
+
+    canonical, reduction, _, _, countries = synthetic_inputs(tmp_path)
+    marginal = reduction.retained_mean.copy(data=np.array(["weibull", "gamma"], dtype=np.dtypes.StringDType()))
+    prepared = prepare_co2_inputs(canonical, reduction, aggregation_error_rank=1, prior_marginal=marginal)
+    path = tmp_path / f"prepared{suffix}"
+    prepared.save(path)
+    manifest = handoffs.prepare(
+        prepared_path=path, output_dir=tmp_path / "prepare", start_date=START_DATE, end_date=END_DATE, domain="EUROPE",
+    )
+    params = configuration(tmp_path / "reports", countries)
+    params["sampling"].update(draws=4, tune=4, sample_prior_predictive=0, sample_posterior_predictive=False)
+    if likelihood_kind == "fixed_ou":
+        params["likelihood"] = {"kind": "fixed_ou", "tau_hours": 24.0, "fixed_site_amplitudes": 0.5}
+    samples = handoffs.sample(
+        manifest, model=Co2ModelConfig.from_params(params), sampling=params["sampling"], output_dir=tmp_path / "sample",
+    )
+    replay = handoffs.postprocess(samples, output=Co2OutputOptions())
+
+    np.testing.assert_array_equal(replay.prepared.inv_inputs.alpha_prior_marginal, marginal)
+    for attrs in (replay.idata.attrs, replay.outputs["basic"].attrs):
+        metadata = json.loads(attrs["rhime_model_metadata"])
+        assert metadata["prior"] == "correlated arithmetic-moment Gaussian copula"
+        assert metadata["prior_marginals"] == {"gamma": 1, "weibull": 1}
+
+
+def test_co2_preparation_takes_the_latent_correlation_floor_explicitly(tmp_path):
+    """The floor is an argument with the copula prior's range check, stored beside the marginals."""
+    from openghg_inversions.rhime.co2 import prepare_co2_inputs
+    from openghg_inversions.rhime.co2.co2_preparation import retained_prior_options
+
+    canonical, reduction, _, _, _ = synthetic_inputs(tmp_path)
+    marginal = reduction.retained_mean.copy(data=np.array(["weibull", "gamma"], dtype=object))
+    prepared = prepare_co2_inputs(
+        canonical, reduction, aggregation_error_rank=1, prior_marginal=marginal, latent_correlation_floor=1e-6
+    )
+    assert retained_prior_options(prepared.inv_inputs)["latent_correlation_floor"] == 1e-6
+    with pytest.raises(ValueError, match="latent_correlation_floor requires prior_marginal"):
+        prepare_co2_inputs(canonical, reduction, aggregation_error_rank=1, latent_correlation_floor=1e-6)
+    with pytest.raises(ValueError, match=r"latent_correlation_floor must be in \(0, 0.1\]"):
+        prepare_co2_inputs(
+            canonical, reduction, aggregation_error_rank=1, prior_marginal=marginal, latent_correlation_floor=0.2
+        )
+
+
 @pytest.mark.parametrize("likelihood_kind", ["additive_sigma", "fixed_ou"])
 def test_shared_inference_preserves_coherent_equations_and_products(
     tmp_path, monkeypatch, likelihood_kind,
@@ -100,6 +278,9 @@ def test_shared_inference_preserves_coherent_equations_and_products(
             "kind": "fixed_ou", "tau_hours": 24.0,
             "site_amplitude_prior": {"pdf": "gamma", "alpha": 2.0, "beta": 3.0},
         }
+        # This is the CO2 family's one real multi-chain sampling check.
+        params["sampling"]["chains"] = 2
+    chains = params["sampling"]["chains"]
     choices = {name: params[name] for name in ("model", "likelihood")}
     model = Co2ModelConfig.from_params(choices).model_arguments()
     sampling = _resolve_co2_sampling(params, model=model)
@@ -133,6 +314,8 @@ def test_shared_inference_preserves_coherent_equations_and_products(
     assert {"basic", "concentration_components", "native_flux", "country_flux",
             "paris_concentration", "paris_flux"} == set(result.outputs)
     assert actual["draws"] == 12
+    assert actual["chains"] == chains
+    assert trace.posterior.sizes["chain"] == chains
     if likelihood_kind == "fixed_ou":
         assert actual["algorithm"] == "cached_ou_sigma_then_state_nuts"
         assert actual["nuts_sampler"] == "pymc"
@@ -249,7 +432,7 @@ def test_co2_execution_adapters_forward_inference_and_preserve_trace(tmp_path, m
             )
         trace[name] = dataset
     params = {
-        "prepared_inputs": {"start_date": START_DATE, "end_date": END_DATE, "domain": "EUROPE"},
+        "data": {"start_date": START_DATE, "end_date": END_DATE, "domain": "EUROPE"},
         "likelihood": {"kind": likelihood_kind},
         "sampling": {"draws": 3, "tune": 2, "chains": 2, "random_seed": 17},
         "outputs": {"output_format": "none", "output_path": str(tmp_path / "unopened")},
@@ -296,7 +479,7 @@ def test_co2_execution_adapters_forward_inference_and_preserve_trace(tmp_path, m
         assert not list(tmp_path.glob("**/*manifest*"))
     else:
         preparation = handoffs.save_preparation(
-            prepared, output_dir=tmp_path / "prepared", **params["prepared_inputs"],
+            prepared, output_dir=tmp_path / "prepared", **params["data"],
         )
         before = preparation.read_bytes()
         monkeypatch.setattr(handoffs, "sample_co2_inference", sample)
@@ -333,6 +516,25 @@ def test_configured_full_uses_output_policy_before_sampling(tmp_path, monkeypatc
     with pytest.raises(ValueError, match="support"):
         run_co2(params=params, prepared=prepared, affine_artifact=affine)
     assert not (tmp_path / "unsupported").exists()
+
+
+def test_marginalised_country_loading_is_checked_before_sampling(tmp_path, monkeypatch):
+    """An affected country mask cannot trigger a full fit or write its outputs."""
+    from openghg_inversions.rhime.co2 import execution
+
+    _, _, prepared, affine, countries = synthetic_inputs(tmp_path)
+    inputs = prepared.inv_inputs.assign_coords(basis_group=("region", ["inner", "outer"]))
+    prepared = replace(prepared, rhime_inputs=replace(prepared.rhime_inputs, inv_inputs=inputs))
+    params = configuration(tmp_path / "rejected", countries)
+    params["model"]["outer_flux"] = {"mode": "marginalise", "outer_groups": ["outer"]}
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Country validation must precede sampling.")
+
+    monkeypatch.setattr(execution, "sample_co2_inference", forbidden)
+    with pytest.raises(ValueError, match="zero loading on every marginalised outer state"):
+        execution.run_co2(params=params, prepared=prepared, affine_artifact=affine)
+    assert not (tmp_path / "rejected").exists()
 
 
 @pytest.mark.parametrize("country_output", [False, True], ids=["native", "native-country"])
@@ -416,9 +618,9 @@ def test_full_rejects_supplied_preparation_with_an_unrelated_saved_affine_pair(t
         prepared.aggregation_error_mode, prepared.provenance,
     )
     params = configuration(tmp_path / "rejected", countries)
-    params["prepared_inputs"]["path"] = str(source)
+    params["data"]["path"] = str(source)
     params["outputs"]["output_format"] = "none"
-    params["prepared_inputs"]["reconstruction_path"] = str(companion)
+    params["data"]["reconstruction_path"] = str(companion)
 
     def forbidden(*args, **kwargs):
         raise AssertionError("A conflicting prepared/affine pair must fail before inference")
