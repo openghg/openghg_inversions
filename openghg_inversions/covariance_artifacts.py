@@ -81,13 +81,13 @@ is nonnegative.
 
 Schema evolution
 ----------------
-Readers accept only the schema versions they know. Any change to the layout,
-required content, meaning or digest canonicalization increments
-``schema_version``. Strict validation makes even additive metadata a version
-change. A reader for the previous version is kept, at least until the
-following minor release, and decodes into the current in-memory types. The
-embedded covariance configuration and the MultiIndex metadata keep their own
-independent versions.
+These are internal artifacts with no compatibility guarantee. Any change to
+the layout, required content, meaning or digest canonicalization increments
+``schema_version``; strict validation makes even additive metadata a version
+change. Readers accept only the current version and keep no readers for
+earlier ones: an artifact from another version fails with an instruction to
+save it again. The embedded covariance configuration and the MultiIndex
+metadata keep their own independent versions.
 """
 
 from __future__ import annotations
@@ -937,7 +937,10 @@ def _check_root(tree: xr.DataTree, schema: str, attrs: set[str], *, axes_node: s
     if tree.attrs.get("schema") != schema:
         raise ValueError(f"Expected schema {schema!r}; got {tree.attrs.get('schema')!r}")
     if tree.attrs.get("schema_version") != SCHEMA_VERSION:
-        raise ValueError(f"Unsupported {schema} schema_version {tree.attrs.get('schema_version')!r}")
+        raise ValueError(
+            f"Unsupported {schema} schema_version {tree.attrs.get('schema_version')!r}; this version reads "
+            f"only version {SCHEMA_VERSION}. Recompute the products or reduction and save it again."
+        )
     _require_keys(set(tree.attrs), attrs, "root attribute")
     _require_keys(set(tree.children), {"covariance", axes_node}, "root child")
     if tree.to_dataset(inherit=False).variables:

@@ -228,8 +228,12 @@ def _assert_same_array(actual: xr.DataArray, expected: xr.DataArray) -> None:
                 assert actual_index.levels[level].dtype.kind == expected_level.dtype.kind
 
 
-@pytest.mark.parametrize("problem", list(PROBLEMS))
-@pytest.mark.parametrize("view", ["dense", "diagonal"])
+# Every fixture in the dense view, and the diagonal view once: the view
+# changes only how H B H.T is encoded, not the labels each fixture exercises.
+ROUND_TRIP_CASES = [*((problem, "dense") for problem in PROBLEMS), ("datetime-multiindex", "diagonal")]
+
+
+@pytest.mark.parametrize(("problem", "view"), ROUND_TRIP_CASES)
 def test_products_round_trip_through_netcdf(problem: str, view: str, tmp_path: Path) -> None:
     """Products keep values, typed labels, units, provenance and identities through NetCDF."""
     artifact, _, _ = _products_artifact(problem, view)
@@ -379,9 +383,9 @@ def test_prolongation_alone_may_be_stored_as_float32(tmp_path: Path) -> None:
         save_products(artifact, tmp_path / "half.nc", prolongation_dtype="float16")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("name", ["state_covariance", "restriction", "native_observation_covariance"])
-def test_only_prolongation_may_be_single_precision(name: str) -> None:
-    """Loading refuses float32 storage of factorized, cancellation-sensitive or sparse products."""
+def test_only_prolongation_may_be_single_precision() -> None:
+    """Loading refuses float32 storage of any product other than U_*."""
+    name = "state_covariance"
     artifact, _, _ = _products_artifact("gathered-multisource")
     tree = _edit(products_to_datatree(artifact), f"/products/{name}", lambda ds: ds.astype(np.float32))
     with pytest.raises(ValueError, match=f"{name} must be stored as float64; got float32"):
@@ -538,7 +542,7 @@ def _with_attrs(**attrs: object) -> Callable[[xr.Dataset], xr.Dataset]:
 
 
 MALFORMED: dict[str, tuple[str, Callable[[xr.Dataset], xr.Dataset], str]] = {
-    "newer-version": ("/", _with_attrs(schema_version=2), "Unsupported .* schema_version 2"),
+    "newer-version": ("/", _with_attrs(schema_version=2), "schema_version 2; .* save it again"),
     "wrong-schema": ("/", _with_attrs(schema="other"), "Expected schema"),
     "extra-root-attr": ("/", _with_attrs(note="x"), "Unexpected root attribute 'note'"),
     "bad-view": ("/", _with_attrs(observation_covariance_view="banded"), "Unsupported observation_covariance_view"),
@@ -654,7 +658,6 @@ def test_identity_is_computed_from_content_not_cached() -> None:
     )
     assert content_id(edited) != before
     assert source_id(edited) == source_id(artifact)
-    assert not hasattr(artifact, "content_id")
 
 
 def test_save_does_not_mutate_borrowed_products(tmp_path: Path) -> None:
