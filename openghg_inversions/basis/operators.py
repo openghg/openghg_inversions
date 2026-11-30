@@ -1418,7 +1418,8 @@ class MultiSourceBucketBasisOperator(BasisOperator):
 
         Raises:
             ValueError: If required basis data or source coordinates are
-                missing, or legacy source-order metadata is malformed or
+                missing, stored state metadata does not have one row per
+                state, or legacy source-order metadata is malformed or
                 inconsistent with stored source children.
         """
         meta = BasisMeta(
@@ -1448,6 +1449,11 @@ class MultiSourceBucketBasisOperator(BasisOperator):
                 stored = dt.children["state_metadata"].to_dataset(inherit=False)
                 sizes = [np.unique(np.asarray(basis.values)).size for basis in basis_flat.values()]
                 bounds = np.cumsum([0, *sizes])
+                if stored.sizes.get(meta.state_dim) != bounds[-1]:
+                    raise ValueError(
+                        f"Stored state_metadata has {stored.sizes.get(meta.state_dim, 0)} {meta.state_dim!r} "
+                        f"rows, but the source partitions define {bounds[-1]} states."
+                    )
                 state_metadata = {
                     source: stored.isel({meta.state_dim: slice(start, stop)}).rename(
                         {meta.state_dim: region_in_source_dim}

@@ -666,8 +666,9 @@ generated inner regions. Earlier versions used the outer-region map label plus
 one for outer regions and placed inner regions above the largest outer label,
 so labels could have gaps.
 
-In most runs only the label values change. The states, their order and the
-PARIS outputs are the same. The values differ only in the flat basis map written to
+In most runs only the label values change. The states and their order are
+the same, so with the same cell-to-state assignment the PARIS outputs are
+too. The values differ only in the flat basis map written to
 ``basic`` and ``legacy`` outputs (and in a saved basis), and only for
 outer-region maps whose labels have gaps or whose inner label is not the
 largest, such as EUHROB. The standard EUROPE map gives the same values as
@@ -683,13 +684,15 @@ outer state, ``region_in_partition`` is the old label value.
 :func:`~openghg_inversions.basis.fixed_outer_regions_basis_from_data` still
 returns the earlier numbering if you need the old map itself.
 
-Two rarer cases also change which cells belong to which state, not just the
-label values. If the map's inner region is not a rectangle, outer cells inside
-its bounding rectangle used to take inner labels; they now stay in their outer
-region. With ``basis_algorithm = "region_constrained"``, inner cells with no
-region class used to share a label with the largest outer region; they now
-form one extra inner state. Runs in either case have different states from
-earlier versions, so compare them by region rather than by state.
+One rarer case changes which cells belong to which state, not just the
+label values: with ``basis_algorithm = "region_constrained"``, inner cells
+with no region class used to share a label with the largest outer region;
+they now form one extra inner state. Such runs have different states from
+earlier versions, and so can have different outputs, including PARIS
+outputs; compare them by region rather than by state.
+
+Fixed-outer basis preparation supports rectangular inner regions on the
+model grid. Nonrectangular inner regions are outside the supported workflow.
 
 Removed Python helper APIs
 --------------------------

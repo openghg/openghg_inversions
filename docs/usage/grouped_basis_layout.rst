@@ -193,11 +193,13 @@ Fixed outer regions
    every other map region as one fixed region.
    :func:`~openghg_inversions.basis.prepare_basis` assembles this as a
    ``BasisLayout`` with two partitions and passes the layout's metadata to
-   the operator. The fixed outer partition is every cell outside the map's
-   inner region, including cells inside the fitted bounding rectangle of a
-   nonrectangular inner region. The inner partition holds the generated
-   labels; inner cells that a region-constrained fit leaves unmapped form
-   one extra inner region. Basis labels are numbered outer regions first,
+   the operator. Fixed-outer basis preparation supports rectangular inner
+   regions on the model grid. Nonrectangular inner regions are outside the
+   supported workflow. The fixed outer partition is every mapped cell
+   outside the inner region; cells the outer-region map leaves missing
+   (``NaN``) stay unassigned, as before. The inner partition holds the
+   generated labels; inner cells that a region-constrained fit leaves
+   unmapped form one extra inner region. Basis labels are numbered outer regions first,
    then inner regions, so the label minus one is the state's position:
 
    .. list-table::
@@ -243,11 +245,15 @@ Everything derived from that axis keeps them:
    covariance and reduced ``H`` carry them.
 3. Prepared CO2 inputs hold these as ``alpha_prior_mean``,
    ``alpha_prior_covariance`` and ``H``, and save and reload them with the
-   prepared inputs. The affine flux map saved beside them does not store
-   the labels; it takes them from the prepared inputs it is bound to.
+   prepared inputs. The affine flux map saved beside them stores the
+   labels with a bucket prolongation, in ``prolongation/state_metadata``.
+   An explicit prolongation array does not store them; it takes them from
+   the prepared inputs it is bound to.
 
-Output products are not affected: PARIS flux and concentration files are
-the same with and without state labels. ``basic`` and ``legacy`` outputs
+Adding the labels does not change output products: for the same
+assignment of grid cells to states, PARIS flux and concentration files are
+the same with and without state labels. A change to which cells belong to
+which state changes the inversion, and so can change its outputs. ``basic`` and ``legacy`` outputs
 include the flat basis map, whose values follow the numbering above.
 
 What selects by the labels

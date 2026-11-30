@@ -131,6 +131,23 @@ def test_basis_layout_rejects_unmapped_grid_cells():
         layout.to_flat_basis()
 
 
+def test_basis_layout_can_leave_unmapped_cells_unassigned():
+    """With allow_unmapped, uncovered cells are NaN and belong to no state."""
+    first = _basis_grid([[1, 1], [0, 0]], name="first")
+    second = _basis_grid([[0, 0], [1, 0]], name="second")
+    layout = BasisLayout(
+        partitions=(
+            BasisPartition(name="first", labels=first, group="first"),
+            BasisPartition(name="second", labels=second, group="second"),
+        )
+    )
+
+    result = layout.to_flat_basis(allow_unmapped=True)
+
+    np.testing.assert_array_equal(result.basis_flat.values, [[1, 1], [2, np.nan]])
+    assert result.state_metadata[BASIS_LABEL_DIM].values.tolist() == [1, 2]
+
+
 def test_basis_layout_rejects_non_integer_labels():
     """Partition labels must be integer-valued before global relabeling."""
     labels = _basis_grid([[1, 1], [0, 0]], name="labels").astype(float)

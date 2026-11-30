@@ -1137,6 +1137,17 @@ def test_grouped_fixed_outer_gives_unmapped_inner_cells_their_own_inner_state(mo
     assert flat[1, 2] not in flat[np.asarray(outer_values) != 1].tolist() + [flat[1, 1], flat[2, 1]]
 
 
+def test_grouped_fixed_outer_leaves_missing_outer_map_cells_unassigned(monkeypatch, tmp_path):
+    """A NaN cell outside the fitted rectangle stays unassigned, as in the legacy map."""
+    outer_values = [[np.nan, 0, 2, 2], [0, 1, 1, 2], [0, 1, 1, 2], [0, 0, 2, 2]]
+    legacy, operator = _fixed_outer_with_fake_fit(monkeypatch, tmp_path, outer_values, [[1, 1], [2, 2]])
+
+    flat = operator.basis_flat.squeeze(drop=True).values
+    assert np.isnan(legacy.values[0, 0]) and np.isnan(flat[0, 0])
+    np.testing.assert_array_equal(np.isnan(flat), np.isnan(legacy.values))
+    assert operator.basis_matrix.basis_group.values.tolist() == ["outer", "outer", "inner", "inner"]
+
+
 def test_seeded_fixed_outer_quadtree_is_reproducible_and_labelled(monkeypatch, tmp_path):
     """A seed reaches the fixed-outer inner fit, which then repeats with the same groups."""
     sites, fluxes, region_classes = _tiny_region_constrained_inputs()

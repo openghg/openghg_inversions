@@ -659,7 +659,11 @@ def basis_functions_from_flat_basis(
             selected_basis = {source: selected_basis[source] for source in selected_sources}
         source_metadata = None
         if state_metadata is not None:
-            source_metadata = {source: cast(Mapping, state_metadata)[source] for source in selected_basis}
+            source_state_metadata = cast(Mapping, state_metadata)
+            missing_metadata = [source for source in selected_basis if source not in source_state_metadata]
+            if missing_metadata:
+                raise ValueError(f"State metadata is missing sources: {missing_metadata!r}.")
+            source_metadata = {source: source_state_metadata[source] for source in selected_basis}
         return FluxWeightedBasis.from_multi_source_flat_basis(
             basis_flat=selected_basis,
             flux=flux,

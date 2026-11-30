@@ -96,6 +96,51 @@ def test_multisource_state_labels_survive_the_datatree() -> None:
     assert single.basis_partition.values.tolist() == ["fixed_outer", "inner"]
     assert single.region_in_partition.values.tolist() == [7, 8]
 
+
+def test_multisource_state_labels_reject_extra_stored_rows() -> None:
+    """Reload rejects stored state labels that no longer have one row per state."""
+    coords = {"lat": [50.0, 51.0], "lon": [-2.0, -1.0]}
+    shared = xr.DataArray([[1, 1], [2, 2]], dims=("lat", "lon"), coords=coords)
+    metadata = xr.Dataset(
+        {
+            "basis_group": ("basis_label", ["outer", "inner"]),
+            "basis_partition": ("basis_label", ["fixed_outer", "inner"]),
+            "region_in_partition": ("basis_label", [1, 1]),
+        },
+        coords={"basis_label": [1, 2]},
+    )
+    tree = MultiSourceBucketBasisOperator(
+        {"ff": shared, "bio": shared}, state_dim="region", state_metadata={"ff": metadata, "bio": metadata},
+    ).to_datatree()
+    stored = tree["state_metadata"].to_dataset(inherit=False)
+    tree["state_metadata"] = xr.DataTree(xr.concat([stored.isel(region=[0]), stored], dim="region"))
+
+    with pytest.raises(ValueError, match="5 'region' rows, but the source partitions define 4 states"):
+        BasisOperator.decode_datatree(tree)
+
+def test_flat_basis_names_sources_missing_state_labels() -> None:
+    """Source-keyed state labels must cover every selected source partition."""
+    from openghg_inversions.basis import basis_functions_from_flat_basis
+
+    coords = {"lat": [50.0, 51.0], "lon": [-2.0, -1.0]}
+    shared = xr.DataArray([[1, 1], [2, 2]], dims=("lat", "lon"), coords=coords)
+    metadata = xr.Dataset(
+        {
+            "basis_group": ("basis_label", ["outer", "inner"]),
+            "basis_partition": ("basis_label", ["fixed_outer", "inner"]),
+            "region_in_partition": ("basis_label", [1, 1]),
+        },
+        coords={"basis_label": [1, 2]},
+    )
+
+    with pytest.raises(ValueError, match=r"State metadata is missing sources: \['bio'\]"):
+        basis_functions_from_flat_basis(
+            flux=xr.ones_like(shared, dtype=float).expand_dims(source=["ff", "bio"]),
+            basis_flat={"ff": shared, "bio": shared},
+            state_metadata={"ff": metadata},
+        )
+
+
 def test_multisource_basis_operator_decodes_legacy_per_source_children(basis_func, basis_func2):
     """The previous per-source-child layout remains readable after write-format revision."""
     legacy = xr.DataTree()

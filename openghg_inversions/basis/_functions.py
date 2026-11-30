@@ -1073,10 +1073,11 @@ def _fixed_outer_layout(
         start_date: Date of the flat basis's singleton ``time`` axis.
 
     Returns:
-        Layout whose fixed outer partition covers every cell outside
-        ``inner_mask``, with local labels shifted to start at one. Inner cells
-        that the fit left unmapped form one extra inner region after the
-        generated ones.
+        Layout whose fixed outer partition covers every mapped cell outside
+        ``inner_mask``, with local labels shifted to start at one. Cells the
+        outer map leaves as ``NaN`` stay unassigned, as in the legacy map.
+        Inner cells that the fit left unmapped form one extra inner region
+        after the generated ones.
     """
     if fitted is None:
         inner_labels = inner_mask.astype(int)
@@ -1091,7 +1092,7 @@ def _fixed_outer_layout(
             BasisPartition(name="inner", labels=inner_labels, group="inner"),
         ),
         state_dim="region",
-    ).to_flat_basis()
+    ).to_flat_basis(allow_unmapped=True)
     return BasisLayoutResult(
         basis_flat=result.basis_flat.expand_dims({"time": [pd.to_datetime(start_date)]}),
         state_metadata=result.state_metadata,
