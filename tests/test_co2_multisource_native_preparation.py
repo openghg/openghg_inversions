@@ -629,6 +629,39 @@ def test_diagnostic_only_calibration_targets_are_saved_as_null(
     assert record["status"][1] == "diagnostic"
     assert record["achieved_to_target_ratio"][0] == pytest.approx(1.0)
     assert record["achieved_to_target_ratio"][1] is None
+    # The diagnostic-only country still reports the SD the fitted prior implies.
+    assert record["target_sd"][1] is None and record["achieved_sd"][1] > 0.0
+    assert record["achieved_sd"][0] == pytest.approx(record["target_sd"][0])
+
+
+def test_source_labelled_functional_weights_are_selected_per_source(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    """Each source is calibrated with its own weights from a source-labelled targets file."""
+    classes = _classes()
+    area = areagrid(np.asarray(LAT), np.asarray(LON))[None]
+    west_east = np.stack([(classes.values == 1) * 1.0, (classes.values == 2) * 1.0]) * area
+    by_row = np.stack([np.isin(np.arange(3), [0])[:, None] * np.ones((3, 4)),
+                       np.isin(np.arange(3), [1, 2])[:, None] * np.ones((3, 4))]) * area
+    weights = xr.DataArray(
+        np.stack([west_east, by_row]), dims=("source", "functional", "lat", "lon"),
+        coords={"source": ["gpp", "ter"], "functional": ["a", "b"], "lat": LAT, "lon": LON},
+    )
+    target = xr.DataArray([[0.5, 0.3], [0.4, 0.6]], dims=("source", "functional"),
+                          coords={"source": ["gpp", "ter"], "functional": ["a", "b"]})
+    path = tmp_path / "targets.nc"
+    xr.Dataset({"functional_weights": weights, "target_relative_sd": target}).to_netcdf(path)
+    table = _native_prior(files, calibration={"targets_path": str(path), "statistic": "geometric-mean", "cancellation_floor": 0.0})
+    del table["sources"]["gpp"]["sigma"], table["sources"]["ter"]["sigma"]
+    prepared = handoffs.load_preparation(_prepare(tmp_path, _request(files, table), merged, "per-source")).prepared
+    record = prepared.provenance["native_preparation"]["native_source_priors"]["sources"]
+    kernel = _separable(BIO_LENGTHS, classes.values)
+    for source in ("gpp", "ter"):
+        q = weights.sel(source=source).values.reshape(2, -1) * merged.flux_data[source].flux.isel(time=0).values.ravel()
+        unit_sd = np.sqrt(np.einsum("fi,ij,fj->f", q, kernel, q))
+        target_sd = target.sel(source=source).values * np.abs(q.sum(axis=1))
+        sigma = float(np.exp(np.mean(np.log(target_sd / unit_sd))))
+        assert record[source]["sigma"] == pytest.approx(sigma, rel=1e-10)
 
 
 def test_multisource_preparation_samples_through_the_runner(

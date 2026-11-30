@@ -860,12 +860,17 @@ Sources without ``sigma`` are calibrated with
 against their own unit-amplitude kernel (separable or geodesic, with their class
 labels) and the window-mean prior flux, so the calibrated amplitude is the
 ``sigma`` of the covariance the preparation uses; the targets file holds
-``functional_weights`` on ``(functional, lat, lon)`` and ``target_sd`` or
+``functional_weights`` on ``(functional, lat, lon)``, or on ``(source,
+functional, lat, lon)`` for per-source weights, and ``target_sd`` or
 ``target_relative_sd`` on ``(source, functional)``. ``statistic`` and
 ``cancellation_floor`` have no defaults (see :doc:`native_covariance`). The
-geometric mean over country totals reproduces the A1-style gross anchor. A
-source fit is reported ``met`` only when every targeted country is within
-tolerance; the provenance records the worst and the RMS log residual.
+geometric mean over country totals reproduces the A1-style gross anchor.
+Calibration fits one amplitude per source for each preparation window, from
+that window's mean prior flux, so monthly runs refit ``sigma`` every month even
+with the same targets file. A source fit is reported ``met`` only when every
+targeted country is within tolerance. The provenance records the worst and the
+RMS log residual, and for each country its status, target SD, achieved SD and
+their ratio (``null`` where undefined, such as a country without a target).
 
 ``restriction = "bucket"`` keeps the basis buckets as the conditional-mean lift
 and the bucket affine companion. ``"absolute_flux_weighted_mean"`` uses

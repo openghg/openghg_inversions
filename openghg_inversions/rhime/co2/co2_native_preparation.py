@@ -418,6 +418,9 @@ def _source_sigmas(
     A calibrated source is calibrated against its own unit-amplitude kernel,
     separable or geodesic and class-blocked as configured, so the calibrated
     amplitude is the ``sigma`` of exactly the covariance the preparation uses.
+    Functional weights with a ``source`` dimension are selected per source,
+    like the targets. Each functional's status, target SD, achieved SD and
+    their ratio are recorded, with JSON ``null`` for undefined values.
     """
     sigmas: dict[str, float] = {}
     record: dict[str, Any] | None = None
@@ -428,6 +431,11 @@ def _source_sigmas(
             continue
         assert prior.calibration is not None and targets is not None
         weights = force_align(targets["functional_weights"], grid, dims=("lat", "lon"))
+        if "source" in weights.dims:
+            # Keep a one-label source axis so it aligns with the one-source flux below.
+            if source not in {str(item) for item in weights.indexes["source"]}:
+                raise ValueError(f"Calibration targets have no functional_weights for source {source!r}.")
+            weights = weights.sel(source=[source])
         name = "target_sd" if "target_sd" in targets else "target_relative_sd"
         target = targets[name]
         if "source" in target.dims:
@@ -456,6 +464,8 @@ def _source_sigmas(
             "fit_rms_log_residual": _finite_or_none(diagnostics["fit_rms_log_residual"].values),
             "functionals": [str(item) for item in diagnostics.indexes["functional"]],
             "status": [str(item) for item in np.ravel(diagnostics["status"].values)],
+            "target_sd": [_finite_or_none(item) for item in np.ravel(diagnostics["target_sd"].values)],
+            "achieved_sd": [_finite_or_none(item) for item in np.ravel(diagnostics["achieved_sd"].values)],
             "achieved_to_target_ratio": [
                 _finite_or_none(item) for item in np.ravel(diagnostics["achieved_to_target_ratio"].values)
             ],
