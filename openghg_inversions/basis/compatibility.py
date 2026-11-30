@@ -1,10 +1,9 @@
 """Deprecated basis discovery, artifact adaptation, and filename conventions."""
 
-from collections.abc import Mapping, Sequence
-from enum import Enum
+from collections.abc import Mapping
 from pathlib import Path
 import warnings
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 import pandas as pd
 import xarray as xr
@@ -26,13 +25,6 @@ from ._functions import (
 _VALID_BASIS_OUTPUT_FORMATS = ("legacy", "datatree")
 
 
-class _Unset(Enum):
-    TOKEN = 0
-
-
-_UNSET = _Unset.TOKEN
-
-
 def make_basis_functions(
     *,
     site_data: Mapping[str, xr.Dataset],
@@ -41,8 +33,6 @@ def make_basis_functions(
     species: str,
     domain: str,
     start_date: str,
-    flux_sources: Sequence[str] | None | _Unset = _UNSET,
-    emissions_name: Sequence[str] | None | _Unset = _UNSET,
     nbasis: int,
     basis_algorithm: str | None = None,
     fix_outer_regions: bool = False,
@@ -81,11 +71,9 @@ def make_basis_functions(
     follows the historical relative-path convention. Inputs remain borrowed;
     selected support maps are loaded eagerly.
 
-    ``emissions_name`` aliases ``flux_sources`` and cannot be supplied with it.
     Generated weights use the sites' retained responses: the total
     ``fp_x_flux`` magnitude, or summed ``fp_x_flux_sectoral`` magnitudes when
-    ``split_by_sectors=True``; ``flux_sources`` no longer selects them. All
-    runtime sources are retained, separately in mapping order when
+    ``split_by_sectors=True``. All runtime sources are retained, separately in mapping order when
     ``split_by_sectors=True`` and combined otherwise.
     ``output_path`` is a historical root directory, with a domain subdirectory
     and filename derived from ``species``, algorithm, month and ``outputname``.
@@ -102,14 +90,6 @@ def make_basis_functions(
         DeprecationWarning,
         stacklevel=2,
     )
-    if emissions_name is not _UNSET:
-        if flux_sources is not _UNSET:
-            raise ValueError("Supply only `flux_sources`; `emissions_name` and `flux_sources` cannot be supplied together.")
-        warnings.warn("`emissions_name` is deprecated; use `flux_sources` instead.", DeprecationWarning, stacklevel=2)
-        flux_sources = emissions_name
-    elif flux_sources is _UNSET:
-        flux_sources = None
-    flux_sources = cast(Sequence[str] | None, flux_sources)
     if basis_output_format not in _VALID_BASIS_OUTPUT_FORMATS:
         raise ValueError(f"Unknown basis_output_format {basis_output_format!r}.")
     if fp_basis_case is None and basis_algorithm is not None:

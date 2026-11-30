@@ -778,7 +778,6 @@ def test_make_basis_functions_accepts_region_constrained_algorithm():
         nbasis=4,
         basis_algorithm="region_constrained",
         region_classes=region_classes,
-        flux_sources=["total"],
     )
 
     labels = basis_object.flat_basis()
@@ -877,7 +876,6 @@ def test_fixed_outer_regions_accepts_direct_outer_map_path(tmp_path):
         fix_outer_regions=True,
         outer_regions_path=outer_path,
         region_classes=region_classes,
-        flux_sources=["total"],
     )
     assert isinstance(retained, BasisFunctions)
     assert bool((retained.flat_basis() > 0).all())
@@ -1019,7 +1017,6 @@ def test_fixed_outer_regions_keeps_empty_inner_region_fixed_when_allowed(tmp_pat
         fix_outer_regions=True,
         outer_regions_path=outer_path,
         allow_empty_inner_region=True,
-        flux_sources=["total"],
     )
     assert isinstance(retained, BasisFunctions)
 
@@ -2568,7 +2565,6 @@ def test_make_basis_functions_records_saved_generated_basis_path(tmp_path):
         outputname="path-check",
         output_path=str(tmp_path),
         basis_output_format="datatree",
-        flux_sources=["emissions"],
     )
 
     assert basis_object.basis_artifact_source == "generated"

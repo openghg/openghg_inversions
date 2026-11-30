@@ -823,6 +823,11 @@ error otherwise. API changes:
 * ``paired_abs_response_weights`` is removed; use ``basis_weights_from_data``.
 * ``MergedData.validate_scientific_inputs`` and ``merged_site_schema`` no longer
   accept ``require_footprints``.
+* The deprecated ``basis.compatibility.make_basis_functions`` adapter no longer
+  accepts ``flux_sources`` or its ``emissions_name`` alias. They only chose the
+  weighting source, and every retained source in ``flux_data`` now contributes;
+  drop the argument, or pass only the wanted sources in ``flux_data`` and the
+  matching responses in ``site_data``.
 
 Retained basis and prepared-input capabilities
 -----------------------------------------------
