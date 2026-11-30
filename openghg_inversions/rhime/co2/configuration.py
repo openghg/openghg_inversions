@@ -451,14 +451,16 @@ class Co2NativeBCalibration:
     """Calibrate unset source amplitudes against functional SD targets.
 
     The targets file holds ``functional_weights`` on ``(functional, lat, lon)``
-    (for example a country mask times cell area) and either ``target_sd`` in
-    the units of ``flux * functional_weights`` or dimensionless
-    ``target_relative_sd``, on ``(source, functional)`` or ``(functional,)``.
+    or ``(source, functional, lat, lon)`` (for example a country mask times
+    cell area) and either ``target_sd`` in the units of
+    ``flux * functional_weights`` or dimensionless ``target_relative_sd``, on
+    ``(source, functional)`` or ``(functional,)``.
     Each calibrated source gets one amplitude
     (:func:`~openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes`)
     using its own unit-amplitude kernel (separable or geodesic, with its class
     labels) and the window-mean prior flux, so the amplitude is the ``sigma`` of
-    the covariance the preparation uses.
+    the covariance the preparation uses. The amplitude is refitted for every
+    preparation window, so monthly runs fit one amplitude per source and month.
 
     Attributes:
         targets_path: NetCDF file with the functionals and their targets.
