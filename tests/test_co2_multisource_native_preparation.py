@@ -721,12 +721,7 @@ def test_fixed_outer_basis_labels_per_source_states(
 def test_seeded_fixed_outer_basis_repeats_per_source_states(
     tmp_path: Path, merged: MergedData, files: dict[str, Path], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A basis seed reaches the shared fixed-outer fit and gives the same labelled per-source states.
-
-    The CO2 basis table has no seed key, so the seed is set on the resolved options.
-    """
-    from dataclasses import replace
-
+    """A configured basis seed reaches the shared fixed-outer fit and gives the same labelled per-source states."""
     import openghg_inversions.basis._functions as basis_module
 
     seeds = []
@@ -738,11 +733,9 @@ def test_seeded_fixed_outer_basis_repeats_per_source_states(
 
     monkeypatch.setattr(basis_module, "quadtree_basis_from_weights", recording_quadtree)
     config = _request(files, _native_prior(files, "bucket"))
-    config["data"]["preparation"]["basis"] = _fixed_outer_basis(tmp_path)
+    config["data"]["preparation"]["basis"] = {**_fixed_outer_basis(tmp_path), "seed": 7}
     arguments = Co2PreparationConfig.from_params(load_co2_params(params=config), require_source=True)
     arguments = arguments.preparation_arguments()
-    native = arguments["native"]
-    arguments["native"] = replace(native, basis=replace(native.basis, basis_seed=7))
     operators = [
         handoffs.load_preparation(
             handoffs.prepare(**arguments, merged_data=merged, output_dir=tmp_path / f"seeded_{run}")
