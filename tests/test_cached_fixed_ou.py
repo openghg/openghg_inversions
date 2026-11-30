@@ -206,6 +206,24 @@ def test_fixed_ou_saving_uses_retained_draws_and_honours_toml_opt_out(monkeypatc
     )
 
 
+def test_fixed_ou_saving_keeps_exact_path_for_other_observed_variables():
+    """A cached ``y`` likelihood must not drop other requested observed likelihoods."""
+    with pm.Model() as model:
+        mean = pm.Normal("x")
+        pm.Normal("y", mu=mean, sigma=1.0, observed=[0.1, -0.2])
+        pm.Normal("calibration", mu=mean, sigma=2.0, observed=[0.3])
+    sampler = RhimeSampler(
+        draws=2, tune=1, chains=1, sample_prior_predictive=False, sample_posterior_predictive=False,
+        sample_kwargs={"cores": 1, "random_seed": 5, "progressbar": False},
+    )
+    # A sentinel that would replace ``y`` if the cached route were taken.
+    trace = sampler._sample(model, defer_deterministics=True, fixed_ou_logp=pt.as_tensor_variable(123.0))
+
+    reference = pm.compute_log_likelihood(trace, model=model, extend_inferencedata=False, progressbar=False)
+    assert set(trace.log_likelihood.data_vars) == {"y", "calibration"}
+    xr.testing.assert_allclose(trace.log_likelihood.to_dataset(), reference)
+
+
 @pytest.mark.usefixtures("double_precision")
 def test_single_species_fixed_state_cost_matches_plain_model_and_dense_oracle():
     cached = _fixed_co2()

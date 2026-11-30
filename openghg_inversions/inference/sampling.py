@@ -672,10 +672,12 @@ class RhimeSampler:
         )
         deferred_log_likelihood: bool | Sequence[str] = False
         selection = idata_kwargs["log_likelihood"]
+        requested = (
+            [rv.name for rv in model.observed_RVs] if selection is True else list(selection or ())
+        )
+        # The cached expression replaces only ``y``; other requests take PyMC's exact path.
         if fixed_ou_logp is not None and (
-            not selection
-            or (selection is not True and list(selection) != ["y"])
-            or idata_kwargs.get("model", model) is not model
+            requested != ["y"] or idata_kwargs.get("model", model) is not model
         ):
             fixed_ou_logp = None
         if compact:
