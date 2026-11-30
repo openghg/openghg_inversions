@@ -205,7 +205,8 @@ def prepare_co2_from_merged_data(
         operator = cast(MultiSourceBucketBasisOperator, basis_functions.operator)
         sensitivity = _native_source_sensitivity(filtered, canonical, operator.source_labels)
         return prepare_multisource_native_co2_inputs(
-            canonical, prior, native_sensitivity=sensitivity, resources=resources.multisource,
+            canonical, prior, native_sensitivity=sensitivity, start_date=start_date, end_date=end_date,
+            resources=resources.multisource,
             aggregation_error_rank=config.aggregation_error_rank,
             bc_centering_weights=resources.bc_centering_weights,
             provenance={

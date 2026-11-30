@@ -485,6 +485,30 @@ def test_retained_regions_marginalize_the_others(
     assert prepared.provenance["native_preparation"]["native_source_priors"]["sources"]["ter"]["retained_states"] == 1
 
 
+def test_flux_before_the_window_does_not_change_the_prior(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    """Transport-support intervals ending at the window start do not enter the prior flux mean."""
+    def with_earlier_interval(dataset: xr.Dataset) -> xr.Dataset:
+        """Prepend a very different flux interval ending at the window start."""
+        # A spatial pattern: a uniform rescaling would leave normalized restriction weights unchanged.
+        pattern = xr.DataArray(np.arange(1.0, 13.0).reshape(3, 4) ** 2, dims=("lat", "lon"))
+        earlier = (dataset.isel(time=[0]) * pattern).assign_coords(time=[pd.Timestamp("2020-01-15T21:00")])
+        earlier.flux.attrs = dataset.flux.attrs
+        return xr.concat([earlier, dataset], dim="time")
+
+    extended = dataclasses.replace(
+        merged, flux_data={source: with_earlier_interval(data) for source, data in merged.flux_data.items()},
+    )
+    table = _native_prior(files, "absolute_flux_weighted_mean")
+    covariances = [
+        handoffs.load_preparation(_prepare(tmp_path, _request(files, table), data, name)).prepared
+        .inv_inputs.alpha_prior_covariance.values
+        for data, name in ((merged, "window"), (extended, "extended"))
+    ]
+    np.testing.assert_allclose(covariances[1], covariances[0], rtol=1e-12, atol=0)
+
+
 @pytest.mark.parametrize("geodesic", [False, True])
 def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
     tmp_path: Path, merged: MergedData, files: dict[str, Path], geodesic: bool,
