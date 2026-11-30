@@ -217,6 +217,37 @@ def test_missing_response_and_empty_selection_are_reported():
         basis_weights_from_data({})
 
 
+@pytest.mark.parametrize(
+    ("response", "match"),
+    [
+        (lambda site: site.fp_x_flux.isel(time=0, drop=True), "needs a 'time' dimension"),
+        (lambda site: site.fp_x_flux.rename(lat="y", lon="x"), "reduce to 'lat'/'lon' weights"),
+        (lambda site: site.fp_x_flux_sectoral, "reduce to 'lat'/'lon' weights"),
+    ],
+    ids=["no-time", "renamed-grid", "unreduced-source"],
+)
+def test_malformed_responses_are_reported(response, match):
+    """Responses must reduce over observations to one latitude/longitude field."""
+    site = _cancelling_site()
+    with pytest.raises(ValueError, match=match):
+        basis_weights_from_data({"SITE": xr.Dataset({"fp_x_flux": response(site)})})
+
+
+@pytest.mark.parametrize(
+    "mask",
+    [
+        xr.DataArray([[0, 1], [0, 1]], dims=("lat", "lon")),
+        xr.DataArray([True, False], dims=("lat",)),
+        xr.DataArray([[True, False, True]] * 2, dims=("lat", "lon")),
+    ],
+    ids=["integer", "missing-dim", "wrong-shape"],
+)
+def test_invalid_masks_are_rejected(mask):
+    """Masks are matched by position, so only Boolean masks on the weights' grid are accepted."""
+    with pytest.raises(ValueError, match="mask"):
+        basis_weights_from_data({"SITE": _cancelling_site()}, mask=mask)
+
+
 def test_sparse_responses_are_densified_at_the_fitting_boundary():
     """Sparse payloads (eager and Dask-chunked) yield dense eager weights."""
     site = _cancelling_site()

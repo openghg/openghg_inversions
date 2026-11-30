@@ -159,7 +159,7 @@ Ledger
      - #949 converter; #951 support maps; #719 removal.
 
 Basis adapter disposition, 30 November 2026
------------------------------------------
+-------------------------------------------
 
 `PR 1158 <https://github.com/openghg/openghg_inversions/pull/1158>`_ removes
 the standalone ``basis.compatibility`` adapter under #951. The pinned

@@ -122,25 +122,26 @@ def basis_weights_from_data(
     Args:
         site_data: Non-empty mapping of filtered site datasets. Each contains
             ``fp_x_flux`` (or ``fp_x_flux_sectoral`` with a ``source``
-            dimension when ``multisector``) with ``time`` and the same spatial
-            coordinates at every site. Sites may have no retained observations,
+            dimension when ``multisector``) with ``time`` and ``lat``/``lon``
+            dimensions, with the same spatial coordinates at every site. Sites may have no retained observations,
             provided at least one observation remains overall.
         multisector: Weight source-resolved responses for sectors with separate
             scaling states instead of the shared total response.
         weight_rule: ``"abs_of_sum"`` or ``"sum_of_abs"``; None selects the
             state-layout default. ``"sum_of_abs"`` requires ``multisector``.
-        mask: Optional Boolean spatial mask with the weights' spatial sizes;
-            its coordinates are overridden by the response grid. Cells outside
-            it are dropped.
+        mask: Optional Boolean mask with exactly the ``lat``/``lon``
+            dimensions and sizes of the weights. Cells are matched by
+            position: the mask's coordinates are replaced by the response
+            grid's. Cells outside it are dropped.
 
     Returns:
-        Eager spatial weights on the response grid, in ``lat``/``lon`` order
-        when those dimensions are present.
+        Eager ``(lat, lon)`` weights on the response grid.
 
     Raises:
         ValueError: If the rule is invalid for the layout, no site or retained
-            observation is supplied, a response is missing, or site response
-            grids differ.
+            observation is supplied, a response is missing or lacks ``time``,
+            responses do not reduce to ``lat``/``lon`` weights, site response
+            grids differ, or the mask is not Boolean on the weights' grid.
     """
     weight_rule = _resolve_weight_rule(weight_rule, multisector=multisector)
     name = "fp_x_flux_sectoral" if multisector else "fp_x_flux"
@@ -152,6 +153,11 @@ def basis_weights_from_data(
         if name not in dataset:
             raise ValueError(f"site_data[{site!r}] requires {name!r} for generated basis weights.")
         response = dataset[name]
+        if "time" not in response.dims:
+            raise ValueError(
+                f"site_data[{site!r}][{name!r}] needs a 'time' dimension of retained observations; "
+                f"got dimensions {response.dims}."
+            )
         magnitude_sums.append(
             _summed_response_magnitude(response, weight_rule, sector_dim="source" if multisector else None)
         )
@@ -164,11 +170,24 @@ def basis_weights_from_data(
     except ValueError as error:
         raise ValueError(f"Site {name!r} responses must share exact spatial coordinates.") from error
     weights = cast(xr.DataArray, sum(magnitude_sums)) / n_observations
-    weights = weights.transpose("lat", "lon", ..., missing_dims="ignore")
+    if set(weights.dims) != {"lat", "lon"}:
+        raise ValueError(
+            f"Site {name!r} responses must reduce to 'lat'/'lon' weights; "
+            f"got dimensions {weights.dims} after removing 'time'"
+            + (" and 'source'." if multisector else ".")
+        )
+    weights = weights.transpose("lat", "lon")
     weights = to_dense(weights).compute()
 
     if mask is not None:
-        weights, mask = xr.align(weights, mask.transpose(*weights.dims), join="override")
+        if set(mask.dims) != {"lat", "lon"} or mask.dtype.kind != "b":
+            raise ValueError(
+                f"mask must be a Boolean 'lat'/'lon' array; got {mask.dtype} with dimensions {mask.dims}."
+            )
+        mask = mask.transpose("lat", "lon")
+        if mask.shape != weights.shape:
+            raise ValueError(f"mask shape {mask.shape} does not match the weights' grid {weights.shape}.")
+        weights, mask = xr.align(weights, mask, join="override")
         weights = weights.where(mask, drop=True)
     return weights
 
