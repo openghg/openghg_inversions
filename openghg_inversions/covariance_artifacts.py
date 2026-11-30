@@ -922,8 +922,27 @@ def _check_mirrors(axes: xr.Dataset, registry: Mapping[str, Any]) -> None:
             raise ValueError(f"Column axis {column_dim!r} does not mirror every coordinate of {row_dim!r}")
         for row_name, column_name in names.items():
             row, mirror = axes.coords[row_name], axes.coords[column_name]
-            if not np.array_equal(row.values, mirror.values) or row.attrs != mirror.attrs:
+            if not np.array_equal(row.values, mirror.values) or not _attrs_equal(row.attrs, mirror.attrs):
                 raise ValueError(f"Column coordinate {column_name!r} is not an exact copy of {row_name!r}")
+
+
+def _attrs_equal(first: Mapping[Any, Any], second: Mapping[Any, Any]) -> bool:
+    """Compare attribute mappings, treating array-valued attributes by value.
+
+    ``!=`` on dicts holding NumPy arrays raises instead of comparing. NetCDF
+    returns list and tuple attributes as arrays, so sequences and arrays
+    compare equal when their elements and shapes are.
+    """
+    if set(first) != set(second):
+        return False
+    for key, value in first.items():
+        other = second[key]
+        if isinstance(value, np.ndarray | list | tuple) or isinstance(other, np.ndarray | list | tuple):
+            if not np.array_equal(np.asarray(value), np.asarray(other)):
+                return False
+        elif value != other:
+            return False
+    return True
 
 
 def _check_label_types(axes: xr.Dataset) -> None:

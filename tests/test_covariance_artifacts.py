@@ -720,6 +720,42 @@ def test_unsigned_values_beyond_int64_hash_apart_from_wrapped_signed_values() ->
     assert _normalized_values(large, "x") != _normalized_values(large.view(np.int64), "x")
 
 
+@pytest.mark.parametrize("value", [(1, 2), np.array([1, 2])], ids=["tuple", "ndarray"])
+@pytest.mark.parametrize("suffix", [".nc", ".zarr"])
+def test_array_valued_axis_attributes_round_trip(value: object, suffix: str, tmp_path: Path) -> None:
+    """Sequence and array attributes on mirrored axes save, load and keep their identity.
+
+    NetCDF returns a tuple attribute as an array, so the stored type differs
+    from the one saved; the mirror check and the identities must not depend
+    on it.
+    """
+    covariance, strategy, sensitivity, _ = _single_source_problem()
+    sensitivity = sensitivity.assign_coords(observation=sensitivity["observation"].assign_attrs(valid=value))
+    basis = xr.DataArray(strategy.basis_prolongation)
+    basis = basis.assign_coords(state=basis["state"].assign_attrs(flag_values=value))
+    products = project_native_covariance(
+        covariance=covariance,
+        strategy=PreserveBucketProlongation(basis),
+        state_dim="state",
+        native_sensitivity=sensitivity,
+        observation_dim="observation",
+    )
+    artifact = NativeCovarianceProductsArtifact(products, covariance, "sha256:prepared-inputs")
+    path = tmp_path / f"products{suffix}"
+    save_products(artifact, path)
+    loaded = load_products(path)
+
+    np.testing.assert_array_equal(
+        loaded.products.native_observation_covariance["observation"].attrs["valid"], [1, 2]
+    )
+    np.testing.assert_array_equal(
+        loaded.products.native_observation_covariance["observation_cov"].attrs["valid"], [1, 2]
+    )
+    np.testing.assert_array_equal(loaded.products.state_covariance["state"].attrs["flag_values"], [1, 2])
+    assert source_id(loaded) == source_id(artifact)
+    assert content_id(loaded) == content_id(artifact)
+
+
 def test_identity_is_computed_from_content_not_cached() -> None:
     """Editing a product changes content_id; the artifact never holds a stale identity."""
     artifact, _, _ = _products_artifact("single-source")
