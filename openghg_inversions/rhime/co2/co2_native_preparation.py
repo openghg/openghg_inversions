@@ -43,6 +43,7 @@ from openghg_inversions.utils import areagrid
 
 from .co2_affine_output import import_explicit_affine_flux_map, produce_bucket_affine_flux_map
 from .co2_preparation import Co2PreparedInputs, prepare_co2_inputs
+from .temporal_aggregation import temporal_aggregation_covariance
 
 if TYPE_CHECKING:
     from .configuration import (
@@ -122,6 +123,9 @@ def prepare_multisource_native_co2_inputs(
     bc_centering_weights: xr.DataArray | None = None,
     provenance: Mapping[str, Any] | None = None,
     observation_batch_size: int = 64,
+    temporal_aggregation_stdev: float | None = None,
+    temporal_site_data: Mapping[str, xr.Dataset] | None = None,
+    temporal_flux_data: Mapping[str, xr.Dataset] | None = None,
 ) -> tuple[Co2PreparedInputs, AffineFluxMapArtifact]:
     """Reduce per-source native priors jointly into the CO2 artifact.
 
@@ -131,6 +135,12 @@ def prepare_multisource_native_co2_inputs(
     stacked ``(native_source, lat, lon)`` state gives the retained (source,
     region) prior ``C_alpha`` with its GPP/TER cross blocks, ``H_alpha`` and
     the unresolved covariance ``A`` that includes every cross-source term.
+
+    With ``temporal_aggregation_stdev``, the fixed mass-conserving hourly term
+    of :func:`~openghg_inversions.rhime.co2.temporal_aggregation.temporal_aggregation_covariance`
+    is added to ``A``. Each source's hourly innovations use that source's own
+    unit kernel, separable or class-mixed geodesic, scaled to the configured
+    fractional SD; the geodesic blocks are shared with the prior, not rebuilt.
 
     Args:
         canonical: Canonical inputs whose basis is a
@@ -147,6 +157,12 @@ def prepare_multisource_native_co2_inputs(
         bc_centering_weights: Optional additive-boundary centering weights.
         provenance: Extra JSON-safe provenance recorded with the artifact.
         observation_batch_size: Covariance right-hand sides per block.
+        temporal_aggregation_stdev: Fractional hourly error SD relative to
+            monthly RMS flux, or ``None`` to omit the temporal term.
+        temporal_site_data: Site datasets with retained hourly footprints,
+            required with ``temporal_aggregation_stdev``.
+        temporal_flux_data: Hourly reference flux datasets keyed by source,
+            required with ``temporal_aggregation_stdev``.
 
     Returns:
         The CO2 prepared inputs and their unsaved affine companion: the
@@ -155,8 +171,11 @@ def prepare_multisource_native_co2_inputs(
 
     Raises:
         ValueError: If sources, grids, class labels, regions or targets do
-            not match, or a reduction contract fails.
+            not match, a reduction contract fails, or the temporal term lacks
+            its hourly inputs.
     """
+    if temporal_aggregation_stdev is not None and (temporal_site_data is None or temporal_flux_data is None):
+        raise ValueError("Temporal aggregation error needs hourly site and flux data.")
     resources = resources or MultiSourceNativeResources()
     basis = canonical.basis_functions
     operator = basis.operator
@@ -203,6 +222,20 @@ def prepare_multisource_native_co2_inputs(
     if restriction is not None:
         canonical = _retained_canonical(canonical, reduction.retained_mean.indexes[state_dim], state_dim)
 
+    temporal = None
+    if temporal_aggregation_stdev is not None:
+        assert temporal_site_data is not None and temporal_flux_data is not None
+        temporal = temporal_aggregation_covariance(
+            template=reduction.unresolved_observation_covariance,
+            site_data=temporal_site_data,
+            flux_data=temporal_flux_data,
+            spatial={
+                source: cast(SourceSpatialCovariance, _with_sigma(unit_actions[source], temporal_aggregation_stdev))
+                for source in sources
+            },
+            observation_units=canonical.inv_inputs.mf.attrs["units"],
+        )
+
     record = _multisource_record(prior, sources, sigmas, calibration, classes, covariance, reduction, state_dim)
     metadata = {**dict(provenance or {})}
     native_record = {**dict(metadata.get("native_preparation", {})), **record}
@@ -210,6 +243,7 @@ def prepare_multisource_native_co2_inputs(
     prepared = prepare_co2_inputs(
         canonical, reduction, aggregation_error_rank=aggregation_error_rank,
         bc_centering_weights=bc_centering_weights, provenance=metadata,
+        temporal_aggregation_covariance=temporal,
         prior_marginal=_retained_marginal(prior, reduction.retained_mean),
         latent_correlation_floor=prior.latent_correlation_floor,
     )
