@@ -116,7 +116,8 @@ def merged_site_schema(
 
         Observation units must have a finite positive mole-fraction scale and
         match the supplied concentration scale, when specified. Explicit error,
-        response and ordinary-BC units must share the observation scale. Source
+        total or sectoral response and ordinary-BC units must share the
+        observation scale. Source
         labels must be nonempty strings identifying exactly the requested sources,
         when specified. These checks inspect metadata and eager indexes only.
         """
@@ -132,7 +133,9 @@ def merged_site_schema(
                 raise ValueError("data_vars.mf.attrs.units must have a finite positive mole-fraction scale.")
             if concentration_units is not None:
                 _check_unit_scale(units, concentration_units, name="data_vars.mf")
-            for name in (*_UNCERTAINTIES, response, *((f"bc_{d}" for d in "nesw") if use_bc and not centered_bc else ())):
+            # Both response layouts are checked: per-source priors read the sectoral response of a total layout.
+            responses = ("fp_x_flux", "fp_x_flux_sectoral")
+            for name in (*_UNCERTAINTIES, *responses, *((f"bc_{d}" for d in "nesw") if use_bc and not centered_bc else ())):
                 if name in dataset and "units" in dataset[name].attrs:
                     _check_unit_scale(dataset[name].attrs["units"], units, name=f"data_vars.{name}")
         if split_by_sectors and "source" in dataset.indexes:

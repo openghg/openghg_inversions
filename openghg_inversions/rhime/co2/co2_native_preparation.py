@@ -299,7 +299,12 @@ def _sectoral_response_only(site_data: dict[str, xr.Dataset]) -> dict[str, xr.Da
 def _native_source_sensitivity(
     site_data: dict[str, xr.Dataset], canonical: PreparedInputs, sources: Sequence[str],
 ) -> xr.DataArray:
-    """Gather each retained row's per-source ``fp_x_flux_sectoral`` in canonical order."""
+    """Gather each retained row's per-source ``fp_x_flux_sectoral`` in canonical order.
+
+    Merged-data validation has already checked that explicit response units
+    share the observation scale, so the gathered response takes the canonical
+    observation units; absent site units inherit them.
+    """
     index = cast(pd.MultiIndex, canonical.inv_inputs.indexes["nmeasure"])
     sites, times = index.get_level_values("site"), index.get_level_values("time")
     parts = []
@@ -314,7 +319,7 @@ def _native_source_sensitivity(
         raise ValueError("Canonical CO2 rows are not grouped by retained site.")
     return gathered.drop_vars("time").rename(time="observation", source=NATIVE_SOURCE_DIM).assign_coords(
         xr.Coordinates.from_pandas_multiindex(index, "observation")
-    )
+    ).assign_attrs(units=canonical.inv_inputs.mf.attrs["units"])
 
 
 def _source_flux(

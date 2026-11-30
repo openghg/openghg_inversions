@@ -9,6 +9,7 @@ a dense reference assembled here from the defining formulas.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -390,6 +391,33 @@ def test_multisource_prepare_matches_dense_reference(
     native = bound.state_to_native(alpha).transpose("native_source", "lat", "lon").values.ravel()
     m = np.concatenate([np.full(len(LAT) * len(LON), MEAN[s]) for s in SOURCES])
     np.testing.assert_allclose(native, m + expected["lift"] @ (1.3 - expected["mean"]), rtol=1e-8, atol=1e-10)
+
+
+def _with_sectoral_response(merged: MergedData, scale: float, units: str | None) -> MergedData:
+    """Re-express the sectoral response with the given scale and units (None drops them)."""
+    site = merged.site_data["TOY"]
+    response = site.fp_x_flux_sectoral * scale
+    response.attrs = {key: value for key, value in site.fp_x_flux_sectoral.attrs.items() if key != "units"}
+    if units is not None:
+        response.attrs["units"] = units
+    return dataclasses.replace(merged, site_data={"TOY": site.assign(fp_x_flux_sectoral=response)})
+
+
+def test_sectoral_response_units_must_share_the_observation_scale(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    # Physically identical, but concatenation would keep one site's scale for every row.
+    ppb = _with_sectoral_response(merged, 1e3, "1e-9")
+    with pytest.raises(ValueError, match="fp_x_flux_sectoral.attrs.units must have the same numeric scale"):
+        _prepare(tmp_path, _request(files, _native_prior(files)), ppb, "ppb")
+
+
+def test_sectoral_response_without_units_inherits_observation_units(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    unitless = _with_sectoral_response(merged, 1.0, None)
+    manifest = _prepare(tmp_path, _request(files, _native_prior(files)), unitless, "unitless")
+    assert handoffs.load_preparation(manifest).prepared.inv_inputs.H.attrs["units"] == "1e-06"
 
 
 @pytest.mark.parametrize("restriction", ["bucket", "absolute_flux_weighted_mean"])
