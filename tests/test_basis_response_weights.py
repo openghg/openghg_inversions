@@ -308,7 +308,7 @@ def test_fixed_outer_inner_weights_follow_the_state_layout(monkeypatch, multisec
                          dims=("lat", "lon"), coords={"lat": lat, "lon": lon}, name="region")
     seen = {}
 
-    def fake_quadtree(weights, start_date, domain, nbasis=100):
+    def fake_quadtree(weights, start_date, domain, nbasis=100, seed=None):
         seen["weights"] = weights
         inner = xr.ones_like(weights, dtype=int)
         return inner.expand_dims(time=[pd.Timestamp(start_date)], axis=-1)
