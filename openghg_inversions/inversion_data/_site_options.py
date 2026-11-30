@@ -89,7 +89,7 @@ def expand_site_boolean_option(
 
 def is_surface_platform(platform: object) -> bool:
     """Return whether supplied metadata or a selector names continuous surface data."""
-    return str(platform).lower() in {"surface", "insitu", "in-situ", "continuous", "tower"}
+    return str(platform).lower() in {"surface", "surface-insitu", "insitu", "in-situ", "continuous", "tower"}
 
 
 def is_column_observation(inlet: object, platform: object) -> bool:

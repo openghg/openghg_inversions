@@ -184,11 +184,15 @@ def run_co2(
             merged_data = acquire_co2_data(
                 preparation.acquisition, flux_sources=preparation.flux_sources,
                 domain=domain, start_date=window_start, end_date=window_end,
+                retain_temporal_footprints=native.temporal_aggregation_stdev is not None,
             )
         prepared, affine_artifact = prepare_co2_from_merged_data(
             merged_data, native, flux_sources=preparation.flux_sources, resources=resources,
             domain=domain, start_date=window_start, end_date=window_end,
             boundary=preparation.boundary, boundary_representation=preparation.boundary_representation,
+            bc_time_method=(
+                preparation.acquisition.get("bc_time_method", "release_time") if preparation.acquisition is not None else None
+            ),
         )
         consumed_paths += native.resource_paths()
     elif canonical_inputs is not None and reduction is not None:
