@@ -3,8 +3,12 @@ Native Covariance Projection
 
 The native covariance projection API prepares labelled covariance and
 observation product blocks for reducing a gridded scaling state. It keeps basis
-geometry, native covariance, and retained-state semantics separate, and never
-constructs a dense native-grid covariance matrix. This low-level operation is
+geometry, native covariance, and retained-state semantics separate. The
+projection itself never constructs a dense native-grid covariance matrix; the
+separable action stores only axis factors, while the class-mixed action holds
+a dense block for each class it is asked to make non-separable (see
+:ref:`geodesic-class-blocks`), which spans the whole grid if one such class
+covers it. This low-level operation is
 not connected to RHIME input preparation or likelihoods, and
 its product blocks are inputs to the separate :doc:`coherent_reduction`
 operation rather than a complete coherent-reduction result by themselves.
@@ -37,10 +41,15 @@ The classes have the following distinct roles.
      - Concrete latitude/longitude covariance action. Optional class labels
        set cross-class covariance to zero; this alone does not assert
        probabilistic independence outside a joint Gaussian model.
+   * - ``ClassMixedExponentialCovariance``
+     - Class-blocked covariance with a kernel chosen per class: classes named
+       in ``class_kernels`` use a dense ``GeodesicExponentialKernel``, the
+       others the separable kernel. See :ref:`geodesic-class-blocks`.
    * - ``IndependentSourceCovariance``
      - Composes ordered, source-specific spatial covariances into a
-       block-diagonal native covariance. Its blocks currently must be
-       ``SeparableExponentialCovariance`` instances. Covariance application
+       block-diagonal native covariance. Its blocks must be
+       ``SeparableExponentialCovariance`` or
+       ``ClassMixedExponentialCovariance`` instances. Covariance application
        and solves use the common action interface; only multisource basis
        expansion needs a separate source-aware path.
    * - ``RetainedProjectionStrategy``
@@ -277,6 +286,78 @@ persisted as though they were already the complete result. Arbitrary
 reporting-function products :math:`Q`, low-rank-plus-diagonal numerical views,
 and likelihood integration are also outside this API.
 
+.. _geodesic-class-blocks:
+
+Dense geodesic class blocks
+---------------------------
+
+``SeparableExponentialCovariance`` uses
+:math:`\exp(-|\Delta\phi|/\ell_\phi - |\Delta\lambda|/\ell_\lambda)` in
+degrees. That distance is an L1 distance, so diagonal correlations decay
+faster than north-south or east-west ones, and a longitude length fixed in
+degrees means a shorter east-west length in km at high latitude.
+``ClassMixedExponentialCovariance`` replaces the kernel of chosen classes by
+
+.. math::
+
+   K_c(i, j) = \exp\!\left(-\frac{d_{\mathrm{gc}}(i, j)}{\ell_c}\right),
+
+with :math:`d_{\mathrm{gc}}` the haversine great-circle distance between cell
+centres on a sphere of radius ``earth_radius_km`` (by default
+:math:`111 \cdot 180/\pi` km, so one degree of arc is 111 km, matching the
+km-to-degree conversion of separable lengths). This kernel is positive definite
+on the sphere for every :math:`\ell_c > 0`, isotropic in local km, and
+non-separable. Other classes keep the separable kernel, and cells in different
+classes stay uncorrelated:
+
+.. math::
+
+   B = \sigma^2 \sum_c M_c K_c M_c .
+
+.. code-block:: python
+
+   from openghg_inversions.native_covariance import (
+       ClassMixedExponentialCovariance,
+       GeodesicExponentialKernel,
+   )
+
+   gpp = ClassMixedExponentialCovariance(
+       lat, lon,
+       class_labels=basis_class,            # e.g. 1 inner land, 2 sea, 4xx outer land
+       class_kernels={1: GeodesicExponentialKernel(500.0)},
+       sigma=0.5,
+       latitude_correlation_length=500 / 111,
+       longitude_correlation_length=500 / (111 * np.cos(np.deg2rad(50))),
+   )
+   ter = gpp.with_sigma(0.6)  # same kernel, shared dense factor
+
+Per-source configuration goes through ``IndependentSourceCovariance``, whose
+blocks may mix separable and class-mixed sources with their own lengths.
+
+Each dense class of :math:`n` cells is built once and stored as one
+Fortran-ordered :math:`n \times n` float64 array, :math:`8n^2` bytes (1.1 GB
+for 11,832 cells), that holds :math:`K_c` in its upper triangle and the unit
+lower-triangular Cholesky factor in its lower triangle, so no second dense copy
+is kept. Construction runs the Cholesky factorization and a LAPACK reciprocal
+condition estimate, and raises ``numpy.linalg.LinAlgError`` if the block
+is not numerically positive definite; ``geodesic_diagnostics`` reports the
+estimate and ``minimum_eigenvalues()`` the smallest eigenvalue by Lanczos
+iterations on the cached factor. Apply costs :math:`2n^2` flops per right-hand
+side (``dsymm``); solve uses two triangular solves for dense classes and the
+matrix-free conjugate gradients of the class-blocked separable action,
+restricted to the separable classes. Apply and solve reject non-numeric,
+complex or non-finite right-hand sides with ``ValueError``, because the class masks would
+otherwise spread a non-finite value from one class into the others.
+``with_sigma`` changes the amplitude
+without rebuilding the block. ``to_dataset`` records the separable
+configuration, class labels and class kernels, keyed by the class labels found
+in the grid and ordered by class. ``same_unit_kernel`` (also a method) tells
+whether two actions have the same unit-variance kernel, ignoring ``sigma`` and
+class-label metadata. ``IndependentSourceCovariance`` writes schema version 2
+when any source is class-mixed (version 1, unchanged, otherwise), and on
+restore sources with the same unit kernel share one dense factor while
+keeping their own separable configuration and class-label metadata.
+
 Units and persistence
 ---------------------
 
@@ -294,8 +375,11 @@ serialization concerns.
 Memory use and lazy inputs
 --------------------------
 
-The structured covariance action stores axis factors rather than dense native
-:math:`B`, but the product calculation is otherwise eager. Callers may pass a
+``SeparableExponentialCovariance`` stores axis factors rather than dense native
+:math:`B`. ``ClassMixedExponentialCovariance`` stores the same axis factors for
+its separable classes plus one dense :math:`8n^2`-byte block for each dense
+class of :math:`n` cells (see :ref:`geodesic-class-blocks`). The product
+calculation is otherwise eager. Callers may pass a
 sensitivity with sparse or Dask-backed data; ``project_native_covariance``
 densifies and computes it. The covariance action owns the native grid: each
 application of :math:`B` aligns its right-hand side exactly, so the

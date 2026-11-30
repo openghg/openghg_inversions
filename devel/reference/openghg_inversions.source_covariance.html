@@ -599,8 +599,10 @@
 <p>The multisource covariance represented here is block diagonal by source. Each
 configured source owns a
 <a class="reference internal" href="openghg_inversions.native_covariance.html#openghg_inversions.native_covariance.SeparableExponentialCovariance" title="openghg_inversions.native_covariance.SeparableExponentialCovariance"><code class="xref py py-class docutils literal notranslate"><span class="pre">SeparableExponentialCovariance</span></code></a>
-on the same labelled spatial grid, while amplitudes, correlation lengths, and
-optional class masks may differ by source. Applying or solving the composite
+or a
+<a class="reference internal" href="openghg_inversions.native_covariance.html#openghg_inversions.native_covariance.ClassMixedExponentialCovariance" title="openghg_inversions.native_covariance.ClassMixedExponentialCovariance"><code class="xref py py-class docutils literal notranslate"><span class="pre">ClassMixedExponentialCovariance</span></code></a>
+on the same labelled spatial grid, while amplitudes, correlation lengths,
+optional class masks, and dense per-class kernels may differ by source. Applying or solving the composite
 action dispatches to each source block independently, preserves all labelled
 right-hand-side dimensions, and never constructs a dense cross-source matrix.</p>
 <p>Source labels are non-empty strings whose insertion order defines the canonical
@@ -613,7 +615,10 @@ prolongation array.</p>
 <p><a class="reference internal" href="#openghg_inversions.source_covariance.IndependentSourceCovariance" title="openghg_inversions.source_covariance.IndependentSourceCovariance"><code class="xref py py-class docutils literal notranslate"><span class="pre">IndependentSourceCovariance</span></code></a> can serialize its complete reproducible
 configuration, including typed class labels, to an xarray dataset. Restoration
 validates the schema, source labels, required variables, and spatial coordinate
-metadata before reconstructing the component actions.</p>
+metadata before reconstructing the component actions. A configuration with
+only separable blocks is written as schema version 1, exactly as before
+class-mixed blocks existed; any class-mixed block adds its dense class kernels
+over a <code class="docutils literal notranslate"><span class="pre">geodesic_class</span></code> dimension and writes schema version 2.</p>
 <p>Source dispatch intentionally uses eager per-source <code class="docutils literal notranslate"><span class="pre">sel</span></code>, component
 operator, and <code class="docutils literal notranslate"><span class="pre">concat</span></code> calls. A source-only <code class="docutils literal notranslate"><span class="pre">apply_ufunc</span></code> or source
 chunking is not equivalent: each component consumes the full labelled spatial
@@ -631,8 +636,9 @@ ordinary access.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>source_covariances</strong> (<em>Mapping</em><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference internal" href="openghg_inversions.native_covariance.html#openghg_inversions.native_covariance.SeparableExponentialCovariance" title="openghg_inversions.native_covariance.SeparableExponentialCovariance"><em>SeparableExponentialCovariance</em></a><em>]</em>) – Non-empty insertion-ordered mapping from source
-labels to separable spatial covariance actions on the same grid.</p></li>
+<li><p><strong>source_covariances</strong> (<em>Mapping</em><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference internal" href="#openghg_inversions.source_covariance.SourceSpatialCovariance" title="openghg_inversions.source_covariance.SourceSpatialCovariance"><em>SourceSpatialCovariance</em></a><em>]</em>) – Non-empty insertion-ordered mapping from source
+labels to separable or class-mixed spatial covariance actions on
+the same grid.</p></li>
 <li><p><strong>source_dim</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Explicit native source dimension. It should not collide
 with a level name on the retained state MultiIndex.</p></li>
 </ul>
@@ -640,8 +646,9 @@ with a level name on the retained state MultiIndex.</p></li>
 <dt class="field-even">Raises<span class="colon">:</span></dt>
 <dd class="field-even"><ul class="simple">
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#TypeError" title="(in Python v3.15)"><strong>TypeError</strong></a> – If a source block is not a
-    <code class="xref py py-class docutils literal notranslate"><span class="pre">SeparableExponentialCovariance</span></code> or the source mapping cannot
-    be copied.</p></li>
+    <code class="xref py py-class docutils literal notranslate"><span class="pre">SeparableExponentialCovariance</span></code> or
+    <code class="xref py py-class docutils literal notranslate"><span class="pre">ClassMixedExponentialCovariance</span></code>, or the source mapping
+    cannot be copied.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If the mapping is empty, source labels or <code class="docutils literal notranslate"><span class="pre">source_dim</span></code>
     are invalid, or block spatial dimensions or grids differ.</p></li>
 </ul>
@@ -649,10 +656,14 @@ with a level name on the retained state MultiIndex.</p></li>
 </dl>
 <p class="rubric">Notes</p>
 <p>The source mapping and source-dimension properties are read-only.
+<code class="docutils literal notranslate"><span class="pre">schema_version</span></code> is the newest version written and read (2).
+Serialization writes it when any block is class-mixed and keeps the
+unchanged version-1 layout when every block is separable; both
+versions can be restored.
 Changed configuration requires explicit reconstruction.</p>
 <dl class="py property">
 <dt class="sig sig-object py" id="openghg_inversions.source_covariance.IndependentSourceCovariance.source_covariances">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">source_covariances</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><span class="pre">Mapping</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference internal" href="openghg_inversions.native_covariance.html#openghg_inversions.native_covariance.SeparableExponentialCovariance" title="openghg_inversions.native_covariance.SeparableExponentialCovariance"><span class="pre">SeparableExponentialCovariance</span></a><span class="p"><span class="pre">]</span></span></span><a class="headerlink" href="#openghg_inversions.source_covariance.IndependentSourceCovariance.source_covariances" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">source_covariances</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><span class="pre">Mapping</span></a><span class="p"><span class="pre">[</span></span><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><span class="pre">str</span></a><span class="p"><span class="pre">,</span></span><span class="w"> </span><a class="reference internal" href="openghg_inversions.native_covariance.html#openghg_inversions.native_covariance.SeparableExponentialCovariance" title="openghg_inversions.native_covariance.SeparableExponentialCovariance"><span class="pre">SeparableExponentialCovariance</span></a><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><a class="reference internal" href="openghg_inversions.native_covariance.html#openghg_inversions.native_covariance.ClassMixedExponentialCovariance" title="openghg_inversions.native_covariance.ClassMixedExponentialCovariance"><span class="pre">ClassMixedExponentialCovariance</span></a><span class="p"><span class="pre">]</span></span></span><a class="headerlink" href="#openghg_inversions.source_covariance.IndependentSourceCovariance.source_covariances" title="Link to this definition">#</a></dt>
 <dd><p>Return the read-only source-to-covariance mapping.</p>
 </dd></dl>
 
@@ -782,6 +793,12 @@ values, name, and JSON-compatible attributes restored.</p>
 
 </dd></dl>
 
+<dl class="py data">
+<dt class="sig sig-object py" id="openghg_inversions.source_covariance.SourceSpatialCovariance">
+<span class="sig-name descname"><span class="pre">SourceSpatialCovariance</span></span><span class="property"><span class="w"> </span><span class="p"><span class="pre">=</span></span><span class="w"> </span><span class="pre">openghg_inversions.native_covariance.SeparableExponentialCovariance</span> <span class="pre">|</span> <span class="pre">openghg_inversions.native_covariance.ClassMixedExponentialCovariance</span></span><a class="headerlink" href="#openghg_inversions.source_covariance.SourceSpatialCovariance" title="Link to this definition">#</a></dt>
+<dd><p>Spatial covariance actions accepted as independent source blocks.</p>
+</dd></dl>
+
 </section>
 
 
@@ -842,6 +859,7 @@ values, name, and JSON-compatible attributes restored.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.source_covariance.IndependentSourceCovariance.from_dataset"><code class="docutils literal notranslate"><span class="pre">IndependentSourceCovariance.from_dataset()</span></code></a></li>
 </ul>
 </li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.source_covariance.SourceSpatialCovariance"><code class="docutils literal notranslate"><span class="pre">SourceSpatialCovariance</span></code></a></li>
 </ul>
   </nav></div>
 

@@ -479,8 +479,12 @@
 <h1>Native Covariance Projection<a class="headerlink" href="#native-covariance-projection" title="Link to this heading">#</a></h1>
 <p>The native covariance projection API prepares labelled covariance and
 observation product blocks for reducing a gridded scaling state. It keeps basis
-geometry, native covariance, and retained-state semantics separate, and never
-constructs a dense native-grid covariance matrix. This low-level operation is
+geometry, native covariance, and retained-state semantics separate. The
+projection itself never constructs a dense native-grid covariance matrix; the
+separable action stores only axis factors, while the class-mixed action holds
+a dense block for each class it is asked to make non-separable (see
+<a class="reference internal" href="#geodesic-class-blocks"><span class="std std-ref">Dense geodesic class blocks</span></a>), which spans the whole grid if one such class
+covers it. This low-level operation is
 not connected to RHIME input preparation or likelihoods, and
 its product blocks are inputs to the separate <a class="reference internal" href="coherent_reduction.html"><span class="doc">Coherent Gaussian Reduction</span></a>
 operation rather than a complete coherent-reduction result by themselves.</p>
@@ -518,46 +522,52 @@ contract rather than globally certifying a matrix-free action.</p></td>
 set cross-class covariance to zero; this alone does not assert
 probabilistic independence outside a joint Gaussian model.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">IndependentSourceCovariance</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">ClassMixedExponentialCovariance</span></code></p></td>
+<td><p>Class-blocked covariance with a kernel chosen per class: classes named
+in <code class="docutils literal notranslate"><span class="pre">class_kernels</span></code> use a dense <code class="docutils literal notranslate"><span class="pre">GeodesicExponentialKernel</span></code>, the
+others the separable kernel. See <a class="reference internal" href="#geodesic-class-blocks"><span class="std std-ref">Dense geodesic class blocks</span></a>.</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">IndependentSourceCovariance</span></code></p></td>
 <td><p>Composes ordered, source-specific spatial covariances into a
-block-diagonal native covariance. Its blocks currently must be
-<code class="docutils literal notranslate"><span class="pre">SeparableExponentialCovariance</span></code> instances. Covariance application
+block-diagonal native covariance. Its blocks must be
+<code class="docutils literal notranslate"><span class="pre">SeparableExponentialCovariance</span></code> or
+<code class="docutils literal notranslate"><span class="pre">ClassMixedExponentialCovariance</span></code> instances. Covariance application
 and solves use the common action interface; only multisource basis
 expansion needs a separate source-aware path.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">RetainedProjectionStrategy</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">RetainedProjectionStrategy</span></code></p></td>
 <td><p>Pi-first policy interface that chooses the authoritative labelled
 restriction <span class="math notranslate nohighlight">\(\Pi\)</span>. Each strategy owns the inputs that define
 <span class="math notranslate nohighlight">\(\Pi\)</span>; the calculation derives its covariance-natural
 prolongation <span class="math notranslate nohighlight">\(U_*\)</span>.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">PreserveBucketProlongation</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">PreserveBucketProlongation</span></code></p></td>
 <td><p>Compatibility strategy holding a basis operator’s
 <span class="math notranslate nohighlight">\(U_{\mathrm{bucket}}\)</span>. It derives the compatible authoritative
 restriction <span class="math notranslate nohighlight">\(\Pi_U\)</span>; the calculation still derives <span class="math notranslate nohighlight">\(U_*\)</span> from
 that returned restriction.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">SuppliedRestriction</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">SuppliedRestriction</span></code></p></td>
 <td><p>Supplied-<span class="math notranslate nohighlight">\(\Pi\)</span>-first strategy holding a physical restriction
 chosen independently of <span class="math notranslate nohighlight">\(B\)</span>. It checks the restriction’s labels
 and values, optionally requires it to preserve positivity, and records
 that provenance on the returned restriction.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">absolute_weighted_regional_mean_restriction</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">absolute_weighted_regional_mean_restriction</span></code></p></td>
 <td><p>Builds the sparse source-blocked regional mean weighted by
 <span class="math notranslate nohighlight">\(|q|\)</span>, the production policy described below, for use with
 <code class="docutils literal notranslate"><span class="pre">SuppliedRestriction</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">RetainedProjection</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">RetainedProjection</span></code></p></td>
 <td><p>Frozen value dataclass returned by a strategy. It carries
 <span class="math notranslate nohighlight">\(\Pi\)</span> and the strategy identifier; it is not a protocol, and its
 contained xarray object remains mutable.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">project_native_covariance</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">project_native_covariance</span></code></p></td>
 <td><p>Validates and combines <span class="math notranslate nohighlight">\(H\)</span>, <span class="math notranslate nohighlight">\(B\)</span>, and a projection
 strategy.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">NativeCovarianceProducts</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">NativeCovarianceProducts</span></code></p></td>
 <td><p>Frozen in-memory result dataclass containing the labelled product
 blocks. Its contained xarray objects remain mutable. Durable identity,
 schema design, and persistence are not part of this API.</p></td>
@@ -727,6 +737,67 @@ persisted as though they were already the complete result. Arbitrary
 reporting-function products <span class="math notranslate nohighlight">\(Q\)</span>, low-rank-plus-diagonal numerical views,
 and likelihood integration are also outside this API.</p>
 </section>
+<section id="dense-geodesic-class-blocks">
+<span id="geodesic-class-blocks"></span><h2>Dense geodesic class blocks<a class="headerlink" href="#dense-geodesic-class-blocks" title="Link to this heading">#</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">SeparableExponentialCovariance</span></code> uses
+<span class="math notranslate nohighlight">\(\exp(-|\Delta\phi|/\ell_\phi - |\Delta\lambda|/\ell_\lambda)\)</span> in
+degrees. That distance is an L1 distance, so diagonal correlations decay
+faster than north-south or east-west ones, and a longitude length fixed in
+degrees means a shorter east-west length in km at high latitude.
+<code class="docutils literal notranslate"><span class="pre">ClassMixedExponentialCovariance</span></code> replaces the kernel of chosen classes by</p>
+<div class="math notranslate nohighlight">
+\[K_c(i, j) = \exp\!\left(-\frac{d_{\mathrm{gc}}(i, j)}{\ell_c}\right),\]</div>
+<p>with <span class="math notranslate nohighlight">\(d_{\mathrm{gc}}\)</span> the haversine great-circle distance between cell
+centres on a sphere of radius <code class="docutils literal notranslate"><span class="pre">earth_radius_km</span></code> (by default
+<span class="math notranslate nohighlight">\(111 \cdot 180/\pi\)</span> km, so one degree of arc is 111 km, matching the
+km-to-degree conversion of separable lengths). This kernel is positive definite
+on the sphere for every <span class="math notranslate nohighlight">\(\ell_c &gt; 0\)</span>, isotropic in local km, and
+non-separable. Other classes keep the separable kernel, and cells in different
+classes stay uncorrelated:</p>
+<div class="math notranslate nohighlight">
+\[B = \sigma^2 \sum_c M_c K_c M_c .\]</div>
+<div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">openghg_inversions.native_covariance</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+    <span class="n">ClassMixedExponentialCovariance</span><span class="p">,</span>
+    <span class="n">GeodesicExponentialKernel</span><span class="p">,</span>
+<span class="p">)</span>
+
+<span class="n">gpp</span> <span class="o">=</span> <span class="n">ClassMixedExponentialCovariance</span><span class="p">(</span>
+    <span class="n">lat</span><span class="p">,</span> <span class="n">lon</span><span class="p">,</span>
+    <span class="n">class_labels</span><span class="o">=</span><span class="n">basis_class</span><span class="p">,</span>            <span class="c1"># e.g. 1 inner land, 2 sea, 4xx outer land</span>
+    <span class="n">class_kernels</span><span class="o">=</span><span class="p">{</span><span class="mi">1</span><span class="p">:</span> <span class="n">GeodesicExponentialKernel</span><span class="p">(</span><span class="mf">500.0</span><span class="p">)},</span>
+    <span class="n">sigma</span><span class="o">=</span><span class="mf">0.5</span><span class="p">,</span>
+    <span class="n">latitude_correlation_length</span><span class="o">=</span><span class="mi">500</span> <span class="o">/</span> <span class="mi">111</span><span class="p">,</span>
+    <span class="n">longitude_correlation_length</span><span class="o">=</span><span class="mi">500</span> <span class="o">/</span> <span class="p">(</span><span class="mi">111</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">cos</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">deg2rad</span><span class="p">(</span><span class="mi">50</span><span class="p">))),</span>
+<span class="p">)</span>
+<span class="n">ter</span> <span class="o">=</span> <span class="n">gpp</span><span class="o">.</span><span class="n">with_sigma</span><span class="p">(</span><span class="mf">0.6</span><span class="p">)</span>  <span class="c1"># same kernel, shared dense factor</span>
+</pre></div>
+</div>
+<p>Per-source configuration goes through <code class="docutils literal notranslate"><span class="pre">IndependentSourceCovariance</span></code>, whose
+blocks may mix separable and class-mixed sources with their own lengths.</p>
+<p>Each dense class of <span class="math notranslate nohighlight">\(n\)</span> cells is built once and stored as one
+Fortran-ordered <span class="math notranslate nohighlight">\(n \times n\)</span> float64 array, <span class="math notranslate nohighlight">\(8n^2\)</span> bytes (1.1 GB
+for 11,832 cells), that holds <span class="math notranslate nohighlight">\(K_c\)</span> in its upper triangle and the unit
+lower-triangular Cholesky factor in its lower triangle, so no second dense copy
+is kept. Construction runs the Cholesky factorization and a LAPACK reciprocal
+condition estimate, and raises <code class="docutils literal notranslate"><span class="pre">numpy.linalg.LinAlgError</span></code> if the block
+is not numerically positive definite; <code class="docutils literal notranslate"><span class="pre">geodesic_diagnostics</span></code> reports the
+estimate and <code class="docutils literal notranslate"><span class="pre">minimum_eigenvalues()</span></code> the smallest eigenvalue by Lanczos
+iterations on the cached factor. Apply costs <span class="math notranslate nohighlight">\(2n^2\)</span> flops per right-hand
+side (<code class="docutils literal notranslate"><span class="pre">dsymm</span></code>); solve uses two triangular solves for dense classes and the
+matrix-free conjugate gradients of the class-blocked separable action,
+restricted to the separable classes. Apply and solve reject non-numeric,
+complex or non-finite right-hand sides with <code class="docutils literal notranslate"><span class="pre">ValueError</span></code>, because the class masks would
+otherwise spread a non-finite value from one class into the others.
+<code class="docutils literal notranslate"><span class="pre">with_sigma</span></code> changes the amplitude
+without rebuilding the block. <code class="docutils literal notranslate"><span class="pre">to_dataset</span></code> records the separable
+configuration, class labels and class kernels, keyed by the class labels found
+in the grid and ordered by class. <code class="docutils literal notranslate"><span class="pre">same_unit_kernel</span></code> (also a method) tells
+whether two actions have the same unit-variance kernel, ignoring <code class="docutils literal notranslate"><span class="pre">sigma</span></code> and
+class-label metadata. <code class="docutils literal notranslate"><span class="pre">IndependentSourceCovariance</span></code> writes schema version 2
+when any source is class-mixed (version 1, unchanged, otherwise), and on
+restore sources with the same unit kernel share one dense factor while
+keeping their own separable configuration and class-label metadata.</p>
+</section>
 <section id="units-and-persistence">
 <h2>Units and persistence<a class="headerlink" href="#units-and-persistence" title="Link to this heading">#</a></h2>
 <p>Native and retained scaling perturbations are dimensionless. Accordingly,
@@ -742,8 +813,11 @@ serialization concerns.</p>
 </section>
 <section id="memory-use-and-lazy-inputs">
 <h2>Memory use and lazy inputs<a class="headerlink" href="#memory-use-and-lazy-inputs" title="Link to this heading">#</a></h2>
-<p>The structured covariance action stores axis factors rather than dense native
-<span class="math notranslate nohighlight">\(B\)</span>, but the product calculation is otherwise eager. Callers may pass a
+<p><code class="docutils literal notranslate"><span class="pre">SeparableExponentialCovariance</span></code> stores axis factors rather than dense native
+<span class="math notranslate nohighlight">\(B\)</span>. <code class="docutils literal notranslate"><span class="pre">ClassMixedExponentialCovariance</span></code> stores the same axis factors for
+its separable classes plus one dense <span class="math notranslate nohighlight">\(8n^2\)</span>-byte block for each dense
+class of <span class="math notranslate nohighlight">\(n\)</span> cells (see <a class="reference internal" href="#geodesic-class-blocks"><span class="std std-ref">Dense geodesic class blocks</span></a>). The product
+calculation is otherwise eager. Callers may pass a
 sensitivity with sparse or Dask-backed data; <code class="docutils literal notranslate"><span class="pre">project_native_covariance</span></code>
 densifies and computes it. The covariance action owns the native grid: each
 application of <span class="math notranslate nohighlight">\(B\)</span> aligns its right-hand side exactly, so the
@@ -1213,6 +1287,7 @@ the presence of covariance product blocks.</p></td>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#projection-and-centring">Projection and centring</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#supplied-physical-restriction">Supplied physical restriction</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#what-projection-does-not-construct">What projection does not construct</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#dense-geodesic-class-blocks">Dense geodesic class blocks</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#units-and-persistence">Units and persistence</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#memory-use-and-lazy-inputs">Memory use and lazy inputs</a></li>
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#calibrating-native-amplitudes">Calibrating native amplitudes</a><ul class="nav section-nav flex-column">
