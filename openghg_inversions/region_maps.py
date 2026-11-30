@@ -58,7 +58,9 @@ def open_region_map_dataset(path: str | Path) -> xr.Dataset:
 
     Variable names are kept as stored, so a file may provide ``region`` rather
     than ``country``; see :func:`load_country_dataset` for the canonical
-    reporting view.
+    reporting view. The direct HDF5 reader requires spatial dimension scales
+    or the legacy country-file layout, which stores arrays in latitude-longitude
+    order with a country name lookup.
 
     Args:
         path: Exact NetCDF file.
@@ -148,7 +150,7 @@ def _h5py_attrs(attrs: Any) -> dict[str, Any]:
     """Copy user attributes, dropping HDF5 and netCDF bookkeeping entries."""
     result: dict[str, Any] = {}
     for key, value in attrs.items():
-        if key in _HDF5_BOOKKEEPING_ATTRS or key.startswith("_"):
+        if key in _HDF5_BOOKKEEPING_ATTRS or (key.startswith("_") and key not in {"_FillValue", "_Unsigned"}):
             continue
         if isinstance(value, bytes):
             value = value.decode()
@@ -159,11 +161,10 @@ def _h5py_attrs(attrs: Any) -> dict[str, Any]:
 
 
 def _read_region_map_with_h5py(path: Path) -> xr.Dataset:
-    """Read the known region-map variables without HDF5 dimension-scale decoding.
+    """Read the known region-map variables without the HDF5 dimension-scale API.
 
-    Values are returned as stored, without CF decoding of fill values or
-    scaling. Only ``lat``, ``lon``, the class-code variables and the lookup
-    variables are read.
+    Only ``lat``, ``lon``, the class-code variables and the lookup variables
+    are read. CF masking and scaling are applied after reading.
     """
     import h5py
 
@@ -173,8 +174,20 @@ def _read_region_map_with_h5py(path: Path) -> xr.Dataset:
                 raise KeyError(f"Region map {path} is missing required variable {name!r}.")
         data_vars: dict[str, Any] = {}
         for name in REGION_MAP_VARIABLES:
-            if name in file:
-                data_vars[name] = (("lat", "lon"), _read_h5py_values(file[name]), _h5py_attrs(file[name].attrs))
+            if name not in file:
+                continue
+            data = file[name]
+            # Read scale references directly to bypass H5DSget_num_scales.
+            scales = data.attrs.get("DIMENSION_LIST")
+            if scales is not None and len(scales) == 2 and all(len(axis) == 1 for axis in scales):
+                dims = tuple(file[axis[0]].name.removeprefix("/") for axis in scales)
+            elif scales is None and "name" in file and "_Netcdf4Coordinates" not in data.attrs:
+                dims = ("lat", "lon")
+            else:
+                dims = ()
+            if dims not in {("lat", "lon"), ("lon", "lat")}:
+                raise ValueError(f"Cannot establish latitude and longitude dimensions for {data.name!r}.")
+            data_vars[name] = (dims, _read_h5py_values(data), _h5py_attrs(data.attrs))
         if not data_vars:
             raise KeyError(f"Region map {path} has none of the variables {REGION_MAP_VARIABLES!r}.")
         for name in _LOOKUP_VARIABLES:
@@ -185,4 +198,5 @@ def _read_region_map_with_h5py(path: Path) -> xr.Dataset:
         }
         attrs = _h5py_attrs(file.attrs)
 
-    return xr.Dataset(data_vars=data_vars, coords=coords, attrs=attrs)
+    dataset = xr.Dataset(data_vars=data_vars, coords=coords, attrs=attrs)
+    return xr.decode_cf(dataset, decode_coords="all").load()

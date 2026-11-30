@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 import xarray as xr
@@ -118,6 +119,40 @@ def test_region_map_is_the_same_from_every_reader(monkeypatch, region_file, fail
     assert regions.name == "region"
     assert regions.attrs["inner_region_label"] == 1
     assert regions.attrs["title"] == "test map"
+
+
+def test_h5py_region_map_preserves_packed_values_and_axis_order(monkeypatch, tmp_path):
+    """Match decoded NetCDF codes and the stored axis order on a square grid."""
+    path = tmp_path / "packed_map.nc"
+    expected = xr.DataArray(
+        [[0.0, np.nan], [1.0, 0.0]],
+        dims=("lon", "lat"),
+        coords={"lat": [50.0, 51.0], "lon": [0.0, 1.0]},
+        name="country",
+    )
+    expected.to_dataset().to_netcdf(
+        path,
+        engine="h5netcdf",
+        encoding={"country": {"dtype": "int16", "add_offset": -5, "_FillValue": -999}},
+    )
+    _fail_engines(monkeypatch, None, "h5netcdf")
+    with pytest.warns(RuntimeWarning, match="direct HDF5 reader 'h5py'"):
+        actual = load_basis_support_map(path, "country")
+
+    xr.testing.assert_identical(actual, expected)
+
+
+def test_h5py_region_map_refuses_unknown_spatial_axis_order(monkeypatch, tmp_path):
+    """Report an unreadable support map when its spatial axes are ambiguous."""
+    path = tmp_path / "ambiguous_map.nc"
+    with h5py.File(path, "w") as file:
+        file["lat"] = [50.0, 51.0]
+        file["lon"] = [0.0, 1.0]
+        file["country"] = [[0, 1], [0, 0]]
+
+    _fail_engines(monkeypatch, None, "h5netcdf")
+    with pytest.raises(OSError, match="Cannot establish latitude and longitude dimensions"):
+        load_basis_support_map(path, "country")
 
 
 @pytest.mark.parametrize("failing", [(), (None, "h5netcdf")], ids=["default", "h5py"])
