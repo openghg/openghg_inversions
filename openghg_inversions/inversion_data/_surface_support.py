@@ -66,7 +66,15 @@ def required_flux_support(
 def _flux_interval_offset(
     times: pd.DatetimeIndex, period: str | None, *, name: str,
 ) -> pd.offsets.BaseOffset | pd.Timedelta | None:
-    """Resolve a declared inventory cadence or infer it from its time labels."""
+    """Resolve a declared inventory cadence or infer it from its time labels.
+
+    Missing-value sentinels (``None``, ``NaN``, ``"nan"``, empty) count as no
+    declaration, as they do for the flux getters.
+    """
+    from openghg_inversions.utils import _flux_period_is_missing
+
+    if _flux_period_is_missing(period):
+        period = None
     offsets: dict[str, pd.offsets.BaseOffset | pd.Timedelta] = {
         "yearly": pd.DateOffset(years=1),
         "monthly": pd.DateOffset(months=1),

@@ -209,8 +209,7 @@ def prepare_co2_from_merged_data(
         operator = cast(MultiSourceBucketBasisOperator, basis_functions.operator)
         sensitivity = _native_source_sensitivity(filtered, canonical, operator.source_labels)
         flux_time_periods = {
-            source: dataset.flux.attrs.get("time_period", dataset.attrs.get("time_period"))
-            for source, dataset in merged_data.flux_data.items()
+            source: _declared_time_period(dataset) for source, dataset in merged_data.flux_data.items()
         }
         return prepare_multisource_native_co2_inputs(
             canonical, prior, native_sensitivity=sensitivity, start_date=start_date, end_date=end_date,
@@ -307,6 +306,17 @@ def prepare_co2_from_merged_data(
     )
     affine = produce_bucket_affine_flux_map(prepared, native_mean, prepared_inputs_id="unsaved")
     return prepared, affine
+
+
+def _declared_time_period(dataset: xr.Dataset) -> str | None:
+    """Return the flux variable's declared ``time_period``, else the dataset's; missing values count as absent."""
+    from openghg_inversions.utils import _flux_period_is_missing
+
+    for attrs in (dataset.flux.attrs, dataset.attrs):
+        period = attrs.get("time_period")
+        if not _flux_period_is_missing(period):
+            return str(period)
+    return None
 
 
 def _without_centered_boundary(site_data: dict[str, xr.Dataset]) -> dict[str, xr.Dataset]:
