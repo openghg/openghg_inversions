@@ -570,12 +570,15 @@ def prepare_fixed_ou_low_rank(
     for site, indices, correlation in _ou_correlation_blocks(
         observation_times, group_index, tau_by_site, labels
     ):
-        try:
-            correlation_cholesky = np.linalg.cholesky(correlation)
-        except np.linalg.LinAlgError as error:
+        # The template is the metric of the generalized eigenproblem below, so
+        # it must be safely invertible, not merely factorizable.
+        correlation_cholesky = conditioned_cholesky(correlation, np.sqrt(np.finfo(np.float64).eps))
+        if correlation_cholesky is None:
             raise ValueError(
-                f"OU correlation template for site {labels[site]!r} must be positive definite."
-            ) from error
+                f"OU correlation template for site {labels[site]!r} must be positive definite "
+                "and well conditioned; observations at this site may be too closely spaced "
+                "for its correlation timescale."
+            )
         base_logdet += cholesky_logdet(correlation_cholesky)
 
         raw_values, vectors = eigh(

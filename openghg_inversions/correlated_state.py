@@ -39,6 +39,8 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from openghg_inversions._linalg import check_symmetric, roundoff_tolerance
+
 
 _SERIALIZED_VARIABLE_NAMES = frozenset(
     {
@@ -247,11 +249,6 @@ def _covariance_array(
     return _copy_state_auxiliary_coords(result, mean, state_dim=state_dim)
 
 
-def _matrix_tolerance(values: np.ndarray) -> float:
-    """Return a scale-aware numerical validation tolerance."""
-    return 1e-10 * max(float(np.max(np.abs(values))), 1.0)
-
-
 def _warn_large_dense_state(state_size: int, *, stacklevel: int = 3) -> None:
     """Warn when a dense reduced state exceeds the operational size threshold.
 
@@ -338,14 +335,7 @@ def _validate_arithmetic_moments(
         covariance_dim=covariance_dim,
     )
     covariance_values = np.asarray(covariance.values, dtype=np.float64)
-    tolerance = _matrix_tolerance(covariance_values)
-    if not np.allclose(
-        covariance_values,
-        covariance_values.T,
-        rtol=1e-10,
-        atol=tolerance,
-    ):
-        raise ValueError("Arithmetic covariance must be symmetric.")
+    tolerance = check_symmetric(covariance_values, owner="Arithmetic covariance")
     covariance_values = 0.5 * (covariance_values + covariance_values.T)
     covariance = covariance.copy(data=covariance_values)
     if float(np.linalg.eigvalsh(covariance_values).min()) < -tolerance:
@@ -499,14 +489,7 @@ class _CorrelatedLognormalPrior:
             latent_covariance_values = np.log1p(relative_covariance)
         if not np.isfinite(latent_covariance_values).all():
             raise ValueError("Derived latent covariance must contain only finite values.")
-        latent_tolerance = _matrix_tolerance(latent_covariance_values)
-        if not np.allclose(
-            latent_covariance_values,
-            latent_covariance_values.T,
-            rtol=1e-10,
-            atol=latent_tolerance,
-        ):
-            raise ValueError("Derived latent covariance must be symmetric.")
+        check_symmetric(latent_covariance_values, owner="Derived latent covariance")
         try:
             latent_cholesky_values = np.linalg.cholesky(latent_covariance_values)
         except np.linalg.LinAlgError as exc:
@@ -1092,7 +1075,7 @@ class CorrelatedPrior:
                 "Latent correlation must be a symmetric unit-diagonal matrix on the prior's states."
             )
         implied = _implied_covariance(family, mean_values, shape, coefficients, sd, correlation)
-        if not np.allclose(implied, covariance_values, rtol=1e-8, atol=_matrix_tolerance(covariance_values)):
+        if not np.allclose(implied, covariance_values, rtol=1e-8, atol=roundoff_tolerance(covariance_values)):
             raise ValueError(
                 "Latent correlation does not reproduce the arithmetic covariance with these marginals."
             )

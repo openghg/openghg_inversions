@@ -289,7 +289,8 @@ def test_correlated_lognormal_rejects_covariance_dimension_coord_collision() -> 
 def test_correlated_lognormal_canonicalizes_tolerance_level_asymmetry() -> None:
     """Store the symmetric matrix actually used by the Cholesky factorization."""
     covariance = _arithmetic_covariance()
-    covariance[0, 1] += 5.0e-11
+    # Half the relative roundoff allowance, on the covariance's own scale.
+    covariance[0, 1] += 5.0e-11 * np.abs(covariance).max()
     prior = CorrelatedPrior(_gathered_mean(), covariance)
 
     np.testing.assert_array_equal(

@@ -510,6 +510,19 @@ def test_duplicate_times_within_site_are_rejected_without_jitter() -> None:
         )
 
 
+def test_nearly_coincident_times_give_an_ill_conditioned_template() -> None:
+    """A template that factors but is nearly singular is rejected, not inverted."""
+    with pytest.raises(ValueError, match="'MHD' must be positive definite and well conditioned"):
+        prepare_fixed_ou_low_rank(
+            np.empty((2, 0)),
+            np.ones(2),
+            np.array([0.0, 1e-9]),
+            np.array([0, 0]),
+            1000.0,
+            site_labels=("MHD",),
+        )
+
+
 def test_labelled_tau_requires_exact_site_coverage() -> None:
     with pytest.raises(ValueError, match="exactly match site_labels"):
         prepare_fixed_ou_low_rank(

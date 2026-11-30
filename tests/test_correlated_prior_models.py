@@ -293,3 +293,12 @@ def assert_normalized_density_and_gradient(model, point, prior, kwargs, *, linke
         f"density error={abs(model.compile_logp()(point) - density(point)):.3g}, "
         f"gradient max error={np.max(np.abs(actual_gradient - gradient)):.3g}"
     )
+
+
+@pytest.mark.parametrize("mean_scale", [1.0, 1e-9], ids=["unit-scale", "small-unit"])
+def test_correlated_prior_symmetry_check_does_not_depend_on_units(mean_scale):
+    """An asymmetric covariance is rejected whatever the units of the mean."""
+    mean = xr.DataArray([1.0, 1.0], dims="state", coords={"state": ["a", "b"]}) * mean_scale
+    relative = np.array([[0.1, 0.02], [0.021, 0.1]])
+    with pytest.raises(ValueError, match="Arithmetic covariance must be symmetric"):
+        CorrelatedPrior(mean, relative * mean_scale**2)
