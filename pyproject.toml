@@ -40,8 +40,7 @@ dependencies = [
     "pandas<3.0",
     "matplotlib",
     "scipy",
-    # Temporary until a release includes the Numba fp_x_flux algorithm.
-    "openghg @ git+https://github.com/openghg/openghg.git@b9a9d1f21f22d2f8dcca714283eb936c22338c57",
+    "openghg>=0.20.0",
     "openghg-defs!=0.0.13",
     "cf_xarray>=0.10.6",
     "sparse",
@@ -51,6 +50,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# TensorFlow Probability supplies JAX implementations of PyTensor ops used by
+# NumPyro/BlackJAX sampling of gamma copula marginals and truncated-normal
+# priors. Only the nightly works with JAX >= 0.5, so it is not a core dependency.
+jax = [
+  "tfp-nightly>=0.26.0.dev20261101",
+]
 jupyter = [
   "ipykernel",
   "jupyterlab",
@@ -83,7 +88,7 @@ test = [
   "pytest-xdist",
 ]
 uv_dev = [
-  "openghg_inversions[jupyter,dev]",
+  "openghg_inversions[jupyter,dev,jax]",
   "sphinx>=4",
   "pydata-sphinx-theme",
   "jupyter-sphinx>=0.5.3",
@@ -134,7 +139,7 @@ openghg_inversions = { path = ".", editable = true }
 
 [tool.pixi.environments]
 default = { features = [], solve-group = "default" }
-dev = { features = ["dev", "jupyter"], solve-group = "default" }
+dev = { features = ["dev", "jupyter", "jax"], solve-group = "default" }
 
 [tool.pixi.feature.dev.tasks]
 test = "pytest"

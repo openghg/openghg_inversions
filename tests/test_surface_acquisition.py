@@ -241,7 +241,7 @@ def resolved_inputs(inputs, representation="split"):
 @pytest.mark.parametrize("species", ["co2", "o2"])
 def test_actual_resolved_kernel_counts_residual_once(inputs, species, compatible_provider):
     obs, fp, flux = resolved_inputs(inputs)
-    obs = obs.rename(
+    obs = obs.assign_attrs(platform="surface-insitu").rename(
         {
             "co2": "mf",
             "co2_repeatability": "mf_repeatability",
@@ -325,7 +325,7 @@ def test_invalid_inputs_fail_clearly(inputs, change, message):
     obs, fp, flux = inputs
     species, mode, transport = "co2", "integrated", None
     if change == "platform":
-        obs.attrs["platform"] = "flask"
+        obs.attrs["platform"] = "surface-flask"
     elif change == "species":
         species = "ch4"
     elif change == "mode":
@@ -504,6 +504,32 @@ def test_year_boundary_varying_flux_matches_independent_history_and_residual(inp
     # H_back 0/1 contract the current/previous hour; residual uses all January.
     expected = np.array([2.0 + 1.0, 2.1 + 2.0, 2.2 + 2.1]) + 5 * (2 + 0.1 * 743 / 2)
     np.testing.assert_allclose(result.mf_mod, expected, rtol=1.0e-14)
+
+
+@pytest.mark.parametrize("representation", ["split", "legacy"])
+def test_hourly_float32_surface_uses_bounded_numba_with_unit_conversion(inputs, monkeypatch, representation):
+    """Stock surface preparation uses the released kernel on the archive-style inputs."""
+    from openghg import analyse
+
+    obs, fp, flux = resolved_inputs(inputs, representation)
+    fp = fp.astype(np.float32)
+    names = ["fp_HiTRes"] if representation == "legacy" else ["fp_time_resolved", "fp_residual"]
+    for name in names:
+        fp[name] = (fp[name] * np.float32(1e-6)).assign_attrs(units="s km2 / mol")
+    flux["flux"] = (flux.flux * 1e6).astype(np.float32).transpose("lon", "lat", "time").assign_attrs(units="umol / m2 / s")
+    kernel = analyse.fp_x_flux_time_resolved_numba
+    calls = []
+
+    def record(*args, **kwargs):
+        result = kernel(*args, **kwargs)
+        calls.append((result.attrs["kernel"], kwargs["time_chunk"]))
+        return result
+
+    monkeypatch.setattr(analyse, "fp_x_flux_time_resolved_numba", record)
+    result = prepare_surface_site(obs, fp, {"a": flux}, species="co2", transport={"a": "time_resolved"})
+    assert calls == [("numba_block", 24)]
+    assert result.fp_x_flux.dims == ("lon", "lat", "time")
+    np.testing.assert_allclose(result.mf_mod, [14., 14., 14.], rtol=2e-6)
 
 
 def test_error_components_without_units_use_original_observation_units(inputs):

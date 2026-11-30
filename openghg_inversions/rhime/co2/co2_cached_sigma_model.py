@@ -16,7 +16,7 @@ from pymc.pytensorf import floatX
 from pytensor.graph.traversal import graph_inputs
 from pytensor.tensor.variable import TensorVariable
 
-from openghg_inversions.correlated_state import CorrelatedLognormalPrior, CorrelatedPrior
+from openghg_inversions.correlated_state import CorrelatedPrior
 from openghg_inversions.inference.cached_sigma import PytensorMarginalQuadraticCache
 from openghg_inversions.array_ops import to_dense_tree
 from openghg_inversions.models.boundary import Bound, Outputs
@@ -81,6 +81,7 @@ class Co2CachedSigmaModel:
     quadratic for the whole run and the sampler has no amplitude step.
     ``boundary_outputs`` and ``outer_flux_outputs`` declare the bound
     boundary's and outer-flux option's roles, units and metadata.
+    ``prior_metadata`` describes the actual retained prior when available.
     """
 
     model: pm.Model
@@ -95,6 +96,7 @@ class Co2CachedSigmaModel:
     boundary_outputs: Outputs | None = None
     fixed_amplitudes: bool = False
     outer_flux_outputs: Outputs | None = None
+    prior_metadata: dict[str, Any] | None = None
 
 
 def _materialize_cached_linear_projection(
@@ -423,7 +425,7 @@ def _finish_cached_likelihood(
 def build_co2_cached_sigma_model(
     flux_sensitivity: xr.DataArray,
     *,
-    retained_prior: CorrelatedLognormalPrior | CorrelatedPrior,
+    retained_prior: CorrelatedPrior,
     fixed_prior_contribution: xr.DataArray,
     observations: xr.DataArray,
     observation_error: xr.DataArray,
@@ -554,7 +556,7 @@ def build_co2_cached_sigma_model(
 def _build_co2_cached_sigma_model(
     flux_sensitivity: xr.DataArray,
     *,
-    retained_prior: CorrelatedLognormalPrior | CorrelatedPrior,
+    retained_prior: CorrelatedPrior,
     fixed_prior_contribution: xr.DataArray,
     observations: xr.DataArray,
     observation_error: xr.DataArray,
@@ -733,6 +735,7 @@ def _build_co2_cached_sigma_model(
             cached,
             boundary_outputs=None if boundary is None else boundary.outputs(),
             outer_flux_outputs=None if outer_flux is None else outer_flux.outputs(),
+            prior_metadata=retained_prior.metadata(),
         )
 
 

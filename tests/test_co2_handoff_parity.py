@@ -213,6 +213,59 @@ def test_saved_marginalised_outer_flux_reports_only_verified_inner_totals(tmp_pa
 
 
 @pytest.mark.parametrize("likelihood_kind", ["additive_sigma", "fixed_ou"])
+@pytest.mark.parametrize("suffix", [".nc", ".zarr"])
+def test_saved_copula_prior_records_the_marginals_actually_used(tmp_path, likelihood_kind, suffix):
+    """Both ordinary and cached fits preserve the fitted prior in replay metadata."""
+    from openghg_inversions.rhime.co2 import handoffs, prepare_co2_inputs
+
+    if likelihood_kind == "additive_sigma":
+        # Additive sigma samples with NumPyro, where gamma needs the 'jax' extra.
+        pytest.importorskip("tensorflow_probability", reason="gamma under JAX needs the 'jax' extra")
+
+    canonical, reduction, _, _, countries = synthetic_inputs(tmp_path)
+    marginal = reduction.retained_mean.copy(data=np.array(["weibull", "gamma"], dtype=np.dtypes.StringDType()))
+    prepared = prepare_co2_inputs(canonical, reduction, aggregation_error_rank=1, prior_marginal=marginal)
+    path = tmp_path / f"prepared{suffix}"
+    prepared.save(path)
+    manifest = handoffs.prepare(
+        prepared_path=path, output_dir=tmp_path / "prepare", start_date=START_DATE, end_date=END_DATE, domain="EUROPE",
+    )
+    params = configuration(tmp_path / "reports", countries)
+    params["sampling"].update(draws=4, tune=4, sample_prior_predictive=0, sample_posterior_predictive=False)
+    if likelihood_kind == "fixed_ou":
+        params["likelihood"] = {"kind": "fixed_ou", "tau_hours": 24.0, "fixed_site_amplitudes": 0.5}
+    samples = handoffs.sample(
+        manifest, model=Co2ModelConfig.from_params(params), sampling=params["sampling"], output_dir=tmp_path / "sample",
+    )
+    replay = handoffs.postprocess(samples, output=Co2OutputOptions())
+
+    np.testing.assert_array_equal(replay.prepared.inv_inputs.alpha_prior_marginal, marginal)
+    for attrs in (replay.idata.attrs, replay.outputs["basic"].attrs):
+        metadata = json.loads(attrs["rhime_model_metadata"])
+        assert metadata["prior"] == "correlated arithmetic-moment Gaussian copula"
+        assert metadata["prior_marginals"] == {"gamma": 1, "weibull": 1}
+
+
+def test_co2_preparation_takes_the_latent_correlation_floor_explicitly(tmp_path):
+    """The floor is an argument with the copula prior's range check, stored beside the marginals."""
+    from openghg_inversions.rhime.co2 import prepare_co2_inputs
+    from openghg_inversions.rhime.co2.co2_preparation import retained_prior_options
+
+    canonical, reduction, _, _, _ = synthetic_inputs(tmp_path)
+    marginal = reduction.retained_mean.copy(data=np.array(["weibull", "gamma"], dtype=object))
+    prepared = prepare_co2_inputs(
+        canonical, reduction, aggregation_error_rank=1, prior_marginal=marginal, latent_correlation_floor=1e-6
+    )
+    assert retained_prior_options(prepared.inv_inputs)["latent_correlation_floor"] == 1e-6
+    with pytest.raises(ValueError, match="latent_correlation_floor requires prior_marginal"):
+        prepare_co2_inputs(canonical, reduction, aggregation_error_rank=1, latent_correlation_floor=1e-6)
+    with pytest.raises(ValueError, match=r"latent_correlation_floor must be in \(0, 0.1\]"):
+        prepare_co2_inputs(
+            canonical, reduction, aggregation_error_rank=1, prior_marginal=marginal, latent_correlation_floor=0.2
+        )
+
+
+@pytest.mark.parametrize("likelihood_kind", ["additive_sigma", "fixed_ou"])
 def test_shared_inference_preserves_coherent_equations_and_products(
     tmp_path, monkeypatch, likelihood_kind,
 ):
