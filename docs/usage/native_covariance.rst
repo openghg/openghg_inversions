@@ -345,8 +345,8 @@ estimate and ``minimum_eigenvalues()`` the smallest eigenvalue by Lanczos
 iterations on the cached factor. Apply costs :math:`2n^2` flops per right-hand
 side (``dsymm``); solve uses two triangular solves for dense classes and the
 matrix-free conjugate gradients of the class-blocked separable action,
-restricted to the separable classes. Apply and solve reject complex or
-non-finite right-hand sides with ``ValueError``, because the class masks would
+restricted to the separable classes. Apply and solve reject non-numeric,
+complex or non-finite right-hand sides with ``ValueError``, because the class masks would
 otherwise spread a non-finite value from one class into the others.
 ``with_sigma`` changes the amplitude
 without rebuilding the block. ``to_dataset`` records the separable

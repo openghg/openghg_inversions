@@ -707,24 +707,32 @@ def test_restored_sources_keep_their_own_configuration_when_sharing_blocks() -> 
     xr.testing.assert_identical(restored.to_dataset(), sources.to_dataset())
 
 
-def test_reserved_class_label_coordinate_is_rejected() -> None:
-    """Class-label coordinates would collide with serialized kernel variables."""
+@pytest.mark.parametrize("owner", ["latitude", "longitude", "class-label"])
+def test_reserved_axis_or_class_label_coordinate_is_rejected(owner) -> None:
+    """Axis and class-label coordinates would collide with serialized kernel variables."""
     latitude, longitude = _grid()
     labels = _labels(latitude, longitude)
-    labels = labels.assign_coords(geodesic_class_kernel=(("lat", "lon"), np.zeros(labels.shape)))
-    with pytest.raises(ValueError, match="class-label coordinate 'geodesic_class_kernel' is reserved"):
-        _covariance(class_labels=labels)
+    if owner == "latitude":
+        latitude = latitude.assign_coords(geodesic_class_kernel=("lat", np.zeros(latitude.size)))
+    elif owner == "longitude":
+        longitude = longitude.assign_coords(geodesic_class_kernel=("lon", np.zeros(longitude.size)))
+    else:
+        labels = labels.assign_coords(geodesic_class_kernel=(("lat", "lon"), np.zeros(labels.shape)))
+    with pytest.raises(ValueError, match=f"{owner} coordinate 'geodesic_class_kernel' is reserved"):
+        ClassMixedExponentialCovariance(
+            latitude, longitude, class_labels=labels, class_kernels={1: GeodesicExponentialKernel(500.0)}
+        )
 
 
 @pytest.mark.parametrize(
     ("operation", "bad_value"),
-    [("apply", np.nan), ("solve", np.inf), ("solve", 1.0 + 2.0j)],
-    ids=["apply-nan", "solve-inf", "solve-complex"],
+    [("apply", np.nan), ("solve", np.inf), ("solve", 1.0 + 2.0j), ("apply", "x")],
+    ids=["apply-nan", "solve-inf", "solve-complex", "apply-string"],
 )
-def test_non_finite_or_complex_rhs_is_rejected(operation, bad_value) -> None:
+def test_non_numeric_non_finite_or_complex_rhs_is_rejected(operation, bad_value) -> None:
     """Masks would spread a bad dense-class value into separable classes, so it is rejected."""
     covariance = _covariance()
-    rhs = xr.ones_like(covariance.class_labels, dtype=np.result_type(float, type(bad_value)))
+    rhs = xr.ones_like(covariance.class_labels, dtype=float).astype(np.asarray([1.0, bad_value]).dtype)
     rhs[2, 2] = bad_value
     with pytest.raises(ValueError, match="finite real"):
         getattr(covariance, operation)(rhs)

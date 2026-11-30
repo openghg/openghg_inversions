@@ -1222,8 +1222,8 @@ class ClassMixedExponentialCovariance:
         Raises:
             ValueError: If the class kernels are empty, name absent classes,
                 name one class twice or use a Boolean key for a non-Boolean
-                label, or a native dimension or class-label coordinate is
-                reserved.
+                label, or a native dimension or an axis or class-label
+                coordinate is reserved.
             TypeError: If a kernel is not a :class:`GeodesicExponentialKernel`.
         """
         reserved = _MIXED_SERIALIZED_NAMES.intersection(separable.native_dims)
@@ -1231,13 +1231,19 @@ class ClassMixedExponentialCovariance:
             raise ValueError(f"native dimension {sorted(reserved)[0]!r} is reserved by the serialized schema")
         labels = separable._class_labels
         assert labels is not None
-        # Class-label coordinates are carried into ``to_dataset`` output, where
-        # a reserved name would clash with the serialized kernel variables.
-        reserved = _MIXED_SERIALIZED_NAMES.intersection(str(name) for name in labels.coords)
-        if reserved:
-            raise ValueError(
-                f"class-label coordinate {sorted(reserved)[0]!r} is reserved by the serialized schema"
-            )
+        # Axis and class-label coordinates are carried into ``to_dataset``
+        # output, where a reserved name would clash with the serialized kernel
+        # variables.
+        for owner, array in (
+            ("latitude", separable._latitude),
+            ("longitude", separable._longitude),
+            ("class-label", labels),
+        ):
+            reserved = _MIXED_SERIALIZED_NAMES.intersection(str(name) for name in array.coords)
+            if reserved:
+                raise ValueError(
+                    f"{owner} coordinate {sorted(reserved)[0]!r} is reserved by the serialized schema"
+                )
         kernels = dict(class_kernels)
         if not kernels:
             raise ValueError(
@@ -1461,10 +1467,13 @@ class ClassMixedExponentialCovariance:
         the dense BLAS paths and conjugate-gradient work buffer are real.
 
         Raises:
-            ValueError: If alignment fails or values are complex or non-finite.
+            ValueError: If alignment fails or values are non-numeric, complex
+                or non-finite.
         """
         matrix, original_dims, rhs_dims = self._separable._aligned_matrix(rhs)
-        if np.iscomplexobj(matrix) or not np.all(np.isfinite(matrix)):
+        # Check the dtype first: ``isfinite`` raises TypeError for strings and
+        # objects, and complex values would be silently truncated.
+        if matrix.dtype.kind not in "biuf" or not np.all(np.isfinite(matrix)):
             raise ValueError("rhs values must be finite real numbers")
         return matrix, original_dims, rhs_dims
 
