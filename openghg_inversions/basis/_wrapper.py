@@ -32,6 +32,7 @@ def prepare_basis(
     start_date: str,
     nbasis: int,
     multisector: bool = False,
+    separate_source_states: bool = False,
     weight_rule: BasisWeightRule | None = None,
     basis_algorithm: str | None = None,
     fix_outer_regions: bool = False,
@@ -80,11 +81,12 @@ def prepare_basis(
         start_date: Date attached to a generated partition's singleton time axis.
         nbasis: Requested generated-region count; with fixed outer regions,
             this counts inner regions only.
-        multisector: Sectors keep separate scaling states on the generated
-            partition, as in multisector RHIME, so weights sum each sector's
-            response magnitude. Otherwise sectors share one state and weights
-            use the magnitude of their total response. Follow the model's
-            state layout.
+        multisector: Weight generation by the sum of the retained sector
+            response magnitudes. The default uses the magnitude of the total
+            response.
+        separate_source_states: Bind a shared partition separately to each
+            source of ``runtime_flux``. Use with a supplied partition or
+            with generation without fixed outer regions.
         weight_rule: Override the layout's sector reduction with
             ``"abs_of_sum"`` (``mean_o(abs(sum_s R_s))``) or ``"sum_of_abs"``
             (``sum_s mean_o(abs(R_s))``, multisector only). None keeps the
@@ -94,8 +96,9 @@ def prepare_basis(
         fix_outer_regions: Fit only the inner region of ``outer_regions``.
         basis_path: Exact retained .nc or .zarr artifact to load. Mutually
             exclusive with ``basis_partition``; either bypasses generation.
-        basis_partition: Labelled partition, or source-keyed partitions, to
-            bind to runtime flux. Spatial coordinates must match the flux grid.
+        basis_partition: Labelled partition, optionally with a ``source``
+            axis, or source-keyed partitions. Spatial coordinates must match
+            the flux grid.
         landsea_classes: Resolved labelled map required for weighted fitting.
             Values 0 and 1 are split separately; other cells retain label 0.
         outer_regions: Resolved fixed-outer map on the flux grid, required when
@@ -131,10 +134,12 @@ def prepare_basis(
     """
     if basis_path is not None and basis_partition is not None:
         raise ValueError("Supply either basis_path or basis_partition.")
+    if separate_source_states and (basis_path is not None or (basis_partition is None and fix_outer_regions)):
+        raise ValueError("Separate source states require a supplied partition or generation without fixed outer regions.")
     if basis_path is None and basis_partition is None and basis_algorithm is not None:
         _validate_basis_algorithm(basis_algorithm)
         _resolve_weight_rule(weight_rule, multisector=multisector)
-    basis_data_array: xr.DataArray | None = None
+    flat_partition: xr.DataArray | Mapping[str, xr.DataArray] | None = None
     basis_start = time()
 
     if basis_path is not None:
@@ -146,18 +151,14 @@ def prepare_basis(
             }
         )
     elif basis_partition is not None:
-        basis_functions_object = basis_functions_from_flat_basis(
-            flux=runtime_flux,
-            basis_flat=basis_partition,
-            metadata={BASIS_ARTIFACT_SOURCE_ATTR: "partition"},
-        )
+        flat_partition = basis_partition
     elif basis_algorithm is None:
         raise ValueError("One of basis_path or basis_algorithm must be specified.")
     elif fix_outer_regions is True:
         if outer_regions is None:
             raise ValueError("outer_regions must be resolved before fixed-outer basis construction.")
         print("Using fixed outer regions for basis functions.")
-        basis_data_array = fixed_outer_regions_basis_from_data(
+        flat_partition = fixed_outer_regions_basis_from_data(
             site_data,
             runtime_flux,
             start_date,
@@ -184,12 +185,6 @@ def prepare_basis(
         )
         print(f"Using InTEM regions with {basis_algorithm} to derive basis functions for inner region.")
         print("Using generated in-memory basis artifact.")
-        basis_functions_object = basis_functions_from_flat_basis(
-            flux=runtime_flux,
-            basis_flat=basis_data_array,
-            metadata={BASIS_ARTIFACT_SOURCE_ATTR: "generated"},
-        )
-
     else:
         algorithm_kwargs: dict[str, Any] = {"landsea_classes": landsea_classes}
         if basis_algorithm == "region_constrained":
@@ -209,7 +204,7 @@ def prepare_basis(
                 }
             )
         weights = basis_weights_from_data(site_data, multisector=multisector, weight_rule=weight_rule)
-        basis_data_array = basis_from_weights(
+        flat_partition = basis_from_weights(
             weights,
             start_date,
             domain,
@@ -219,10 +214,14 @@ def prepare_basis(
             **algorithm_kwargs,
         )
         print("Using generated in-memory basis artifact.")
+
+    if basis_path is None:
+        assert flat_partition is not None
         basis_functions_object = basis_functions_from_flat_basis(
             flux=runtime_flux,
-            basis_flat=basis_data_array,
-            metadata={BASIS_ARTIFACT_SOURCE_ATTR: "generated"},
+            basis_flat=flat_partition,
+            metadata={BASIS_ARTIFACT_SOURCE_ATTR: "partition" if basis_partition is not None else "generated"},
+            separate_source_states=separate_source_states,
         )
 
     print(f"Computing basis took {time() - basis_start}s.")

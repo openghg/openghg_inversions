@@ -17,9 +17,8 @@ import pandas as pd
 import xarray as xr
 
 from openghg_inversions.array_ops import force_align
-from openghg_inversions.basis import prepare_basis
 from openghg_inversions.basis.affine_flux_map_io import AffineFluxMapArtifact
-from openghg_inversions.basis.basis_functions import FluxWeightedBasis, basis_functions_from_flat_basis
+from openghg_inversions.basis.basis_functions import FluxWeightedBasis
 from openghg_inversions.basis.covariance_products import (
     PreserveBucketProlongation,
     RetainedProjectionStrategy,
@@ -44,8 +43,6 @@ from .co2_affine_output import import_explicit_affine_flux_map, produce_bucket_a
 from .co2_preparation import Co2PreparedInputs, prepare_co2_inputs
 
 if TYPE_CHECKING:
-    from openghg_inversions.basis.options import FluxBasisOptions
-
     from .configuration import (
         Co2MultiSourceNativePrior, Co2NativeSourcePrior,
     )
@@ -239,52 +236,6 @@ def prepare_multisource_native_co2_inputs(
             source_provenance=source_provenance,
         )
     return prepared, affine
-
-
-def _multisource_basis(
-    basis: FluxBasisOptions,
-    basis_inputs: Mapping[str, Any],
-    site_data: dict[str, xr.Dataset],
-    sectoral_flux: xr.DataArray,
-    *,
-    domain: str,
-    start_date: str,
-) -> FluxWeightedBasis:
-    """Give every flux source its own copy, or its own layer, of the basis partition.
-
-    A partition with a ``source`` dimension supplies one layer per source.
-    A shared partition, supplied or generated from the sum of response
-    magnitudes across sources, gives each source its own retained states.
-    """
-    sources = [str(source) for source in sectoral_flux.indexes["source"]]
-    partition = basis_inputs.get("basis_partition")
-    if isinstance(partition, xr.DataArray):
-        if "source" in partition.dims:
-            missing = sorted(set(sources) - {str(source) for source in partition.indexes["source"]})
-            if missing:
-                raise ValueError(f"The basis partition has no layer for flux source(s) {missing!r}.")
-            layers = {source: partition.sel(source=source, drop=True) for source in sources}
-        else:
-            layers = {source: partition for source in sources}
-        return prepare_basis(
-            site_data=site_data, runtime_flux=sectoral_flux,
-            domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
-            nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
-            **{**basis_inputs, "basis_partition": layers},
-        )
-    generated = prepare_basis(
-        site_data=site_data, runtime_flux=sectoral_flux, multisector=True,
-        domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
-        nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
-        **basis_inputs,
-    )
-    shared = getattr(generated.operator, "basis_flat", None)
-    if not isinstance(shared, xr.DataArray):
-        raise ValueError("Per-source native priors need a bucket partition to repeat for each source.")
-    return basis_functions_from_flat_basis(
-        flux=sectoral_flux, basis_flat={source: shared for source in sources},
-        metadata=getattr(generated, "metadata", None),
-    )
 
 
 def _sectoral_response_only(site_data: dict[str, xr.Dataset]) -> dict[str, xr.Dataset]:
