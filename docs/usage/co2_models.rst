@@ -772,7 +772,8 @@ value you choose, such as a typical background. ``bc_reference`` stores that
 physical reference converted to the observation concentration units (see
 :doc:`surface_preparation`). These options are checked when the configuration
 is read, before any retrieval. All sources share one dimensionless native
-scaling field. The first entry in ``data.flux_sources`` weights basis design.
+scaling field. Generated bases use the mean magnitude of the total response
+across retained observations.
 The requested window and domain also belong to ``[data]``.
 
 Under ``[data.preparation]``, ``filters`` selects observations and
@@ -836,7 +837,9 @@ The sources must match the configured ``data.flux_sources`` (here
 ``["co2_BASE_GPP", "co2_BASE_TER", "co2_BASE_FF"]``). A basis partition
 with a ``source`` dimension gives each source its own regions; a shared
 partition or generated basis is repeated per source (``basis.path`` is not
-supported). Each source accepts ``mean``, ``sigma``, ``correlation_length``,
+supported). Basis generation fits one partition to the sum of each source's
+mean response magnitude over retained observations.
+Each source accepts ``mean``, ``sigma``, ``correlation_length``,
 ``latitude_correlation_length``, ``longitude_correlation_length`` (degrees) and
 ``geodesic_correlation_length_km``: a number makes every class a dense
 great-circle kernel, a table ``{class = km}`` only those classes (a dense class
@@ -871,11 +874,15 @@ tolerance; the provenance records the worst and the RMS log residual.
 
 ``restriction = "bucket"`` keeps the basis buckets as the conditional-mean lift
 and the bucket affine companion. ``"absolute_flux_weighted_mean"`` uses
-regional means weighted by ``|flux| * cell area`` and saves the exact
+regional means weighted by ``|window-mean flux| * cell area`` and saves the exact
 covariance-natural lift ``U_* = B Pi.T C_alpha^-1`` as the affine companion; it
 alone accepts ``retained_regions_path`` (a JSON mapping from source to
 partition labels), and other regions are marginalized into the aggregation
-error. Every retained region needs nonzero window-mean prior flux of its own
+error. For both restriction and calibration, the window mean weights each
+inventory slice by its overlap duration with the inversion window. If no
+cadence is declared or inferable, each timestamp marks a change in flux and
+the final value holds through the window end. Every retained region needs
+nonzero window-mean prior flux of its own
 source; a shared or generated partition repeated per source usually has regions
 without it (biosphere over sea, ocean over land), which preparation reports by
 source and label. Leave them out with ``retained_regions_path`` or use a
@@ -883,6 +890,43 @@ source-specific partition. ``basis.fix_outer_regions`` with a generated basis
 gives every source the same ``outer`` and ``inner`` states, labelled with
 ``basis_group`` (see :ref:`grouped-basis-label-sources`). The prepared provenance records every source's mean, amplitude (and
 whether it was calibrated), kernel and the calibration diagnostics.
+
+.. _co2-temporal-aggregation:
+
+Temporal aggregation error
+""""""""""""""""""""""""""
+
+Set ``temporal_aggregation_stdev`` under ``[data.preparation]`` to include
+fixed hourly flux uncertainty around the monthly scaling field. The value
+is a fractional standard deviation relative to each cell and source's
+monthly RMS hourly reference flux. The hourly innovations use the spatial
+correlation lengths from ``native_prior``. They are independent across
+hours and sources before subtracting the cell's mean innovation in each
+emission calendar month. This preserves monthly flux mass per cell and
+source, including across country masks. The mean forward calculation still
+uses the resolved hourly reference flux.
+
+The calculation uses up to the first 24 resolved footprint ages. It requires
+hourly ages starting at zero, observation bins coinciding with native
+releases on UTC hour boundaries, and complete hourly flux inventories for
+all contributing source months. Fresh acquisition retrieves extra flux
+support for the temporal term when needed. Basis fitting and native flux
+reporting use the ordinary support window. For supplied site inputs, use
+:func:`~openghg_inversions.inversion_data.prepare_surface_site` with
+``retain_temporal_footprints=True`` and provide the same complete inventories.
+Older integrated footprint sensitivity enters the monthly forward calculation.
+Sources with integrated-only transport have no hourly contribution.
+
+The fixed temporal covariance is added to the spatial aggregation covariance
+during preparation. The saved pair and likelihood use the combined covariance
+with the configured exact or low-rank representation. Configured preparation
+reports country totals conditional on the retained flux state. Custom preparations
+that also provide country functionals use the combined covariance for complete
+country conditioning. Omit the setting to
+prepare spatial aggregation error alone.
+Temporal aggregation error is not yet available with per-source native
+priors; configuration rejects ``temporal_aggregation_stdev`` together with a
+``native_prior.sources`` table.
 
 Boundary representation
 """""""""""""""""""""""

@@ -41,6 +41,7 @@ from .co2_native_preparation import (
     prepare_multisource_native_co2_inputs,
 )
 from .configuration import Co2MultiSourceNativePrior, Co2NativePreparationConfig
+from .temporal_aggregation import temporal_aggregation_covariance
 
 
 @dataclass(frozen=True)
@@ -108,17 +109,19 @@ def prepare_co2_from_merged_data(
     end_date: str,
     boundary: Choice | None,
     boundary_representation: BoundaryRepresentation | None,
+    bc_time_method: str | None = None,
 ) -> tuple[Co2PreparedInputs, AffineFluxMapArtifact]:
     """Build coherent CO2 inputs and their affine companion from acquired data.
 
-    A shared prior uses the summed native response. Per-source priors jointly
-    reduce the source-resolved native responses. The first source weights basis design.
+    A shared prior uses the summed native response and its magnitude weights
+    basis generation. Per-source priors jointly reduce the source-resolved
+    responses and use their separate magnitudes to weight basis generation.
     The same operation handles supplied and freshly acquired merged data.
 
     Args:
         merged_data: Borrowed observations, transport and native flux.
         config: Resolved choices for native scientific preparation.
-        flux_sources: Requested inventories in basis-weighting order.
+        flux_sources: Requested inventories represented in the merged response.
         resources: Basis and centering resources resolved for these choices.
         domain: Requested transport domain.
         start_date: Requested window start.
@@ -126,6 +129,7 @@ def prepare_co2_from_merged_data(
         boundary: Configured boundary correction, if any.
         boundary_representation: Explicit representation, or None for the
             default required by the boundary correction.
+        bc_time_method: Expected timing of supplied boundary operands, when configured.
 
     Returns:
         Prepared CO2 inputs and their unsaved affine companion.
@@ -142,6 +146,25 @@ def prepare_co2_from_merged_data(
     merged_data.validate_for_preparation(
         species="co2", domain=domain, start_date=start_date, end_date=end_date, split_by_sectors=False,
     )
+    if use_bc:
+        recorded = {site: data.attrs.get("bc_time_method") for site, data in merged_data.site_data.items()}
+        undeclared = sorted(site for site, method in recorded.items() if method is None)
+        if undeclared:
+            raise ValueError(
+                f"Merged data for sites {undeclared} do not record bc_time_method; "
+                "acquire or prepare them again with this version."
+            )
+        if bc_time_method is None:
+            methods = set(recorded.values())
+            if len(methods) > 1:
+                raise ValueError(f"Merged data require one bc_time_method across sites; got {recorded}.")
+            bc_time_method = next(iter(methods))
+        conflicting = sorted(site for site, method in recorded.items() if method != bc_time_method)
+        if conflicting:
+            raise ValueError(
+                f"Merged data for sites {conflicting} use a different bc_time_method from the "
+                f"configured {bc_time_method!r}; acquire them with the configured boundary timing."
+            )
     if set(merged_data.flux_data) != set(flux_sources):
         raise ValueError(
             "Acquired CO2 flux sources must match the configured source set: "
@@ -149,20 +172,24 @@ def prepare_co2_from_merged_data(
         )
     merged_data.validate_scientific_inputs(
         split_by_sectors=False, use_bc=use_bc, flux_sources=flux_sources,
-        require_footprints=basis_inputs.get("basis_path") is None and basis_inputs.get("basis_partition") is None,
     )
-    site_data = merged_data.site_data
+    # Hourly operands are selected by the final retained labels after normal filtering.
+    site_data = {
+        site: dataset.drop_dims(("temporal_footprint", "temporal_source", "temporal_lag"), errors="ignore")
+        for site, dataset in merged_data.site_data.items()
+    }
     if use_bc:
         site_data = select_boundary_representation(site_data, representation)
     filtered, site_options = filter_observations(site_data, merged_data.site_options, filters=config.filters)
     filtered = prepare_observation_errors(filtered, averaging_error=config.averaging_error)
 
-    runtime_flux = resolve_runtime_flux(merged_data.flux_data, explicit_surface=True)
     prior = config.native_prior
+    runtime_flux = resolve_runtime_flux(
+        merged_data.flux_data, split_by_sectors=isinstance(prior, Co2MultiSourceNativePrior), explicit_surface=True,
+    )
     if isinstance(prior, Co2MultiSourceNativePrior):
         basis_functions = _multisource_basis(
-            config, basis_inputs, filtered, merged_data, runtime_flux, flux_sources=flux_sources,
-            domain=domain, start_date=start_date,
+            basis, basis_inputs, filtered, runtime_flux, domain=domain, start_date=start_date,
         )
         sensitivities = build_sensitivities(
             _sectoral_response_only(filtered), basis_functions, flux_sources=flux_sources,
@@ -179,7 +206,8 @@ def prepare_co2_from_merged_data(
         operator = cast(MultiSourceBucketBasisOperator, basis_functions.operator)
         sensitivity = _native_source_sensitivity(filtered, canonical, operator.source_labels)
         return prepare_multisource_native_co2_inputs(
-            canonical, prior, native_sensitivity=sensitivity, resources=resources.multisource,
+            canonical, prior, native_sensitivity=sensitivity, start_date=start_date, end_date=end_date,
+            resources=resources.multisource,
             aggregation_error_rank=config.aggregation_error_rank,
             bc_centering_weights=resources.bc_centering_weights,
             provenance={
@@ -192,7 +220,6 @@ def prepare_co2_from_merged_data(
         )
     basis_functions = prepare_basis(
         site_data=filtered, runtime_flux=runtime_flux,
-        weighting_flux=merged_data.flux_data[flux_sources[0]]["flux"],
         domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
         nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
         **basis_inputs,
@@ -235,10 +262,35 @@ def prepare_co2_from_merged_data(
         state_dim=basis_functions.operator.meta.state_dim, native_mean=native_mean,
         native_sensitivity=native_sensitivity, observation_dim="observation",
     )
+    temporal = None
+    temporal_provenance = {}
+    if config.temporal_aggregation_stdev is not None:
+        temporal = temporal_aggregation_covariance(
+            template=reduction.unresolved_observation_covariance,
+            site_data=merged_data.site_data,
+            flux_data={**merged_data.flux_data, **merged_data.temporal_flux_data},
+            spatial=SeparableExponentialCovariance(
+                native_sensitivity.lat, native_sensitivity.lon, sigma=config.temporal_aggregation_stdev,
+                correlation_length=prior.correlation_length,
+                latitude_correlation_length=prior.latitude_correlation_length,
+                longitude_correlation_length=prior.longitude_correlation_length,
+            ),
+            observation_units=inputs.mf.attrs["units"],
+        )
+        flux_identities = {**merged_data.provenance.flux, **merged_data.provenance.temporal_flux}
+        temporal_sources = {
+            str(source) for site in site_options.sites
+            for source in merged_data.site_data[site].indexes["temporal_source"]
+        }
+        temporal_provenance = {
+            "temporal_aggregation_stdev": config.temporal_aggregation_stdev,
+            "temporal_flux": {source: asdict(flux_identities[source]) for source in sorted(temporal_sources)},
+        }
     canonical = replace(canonical, inv_inputs=inputs.drop_dims(("lat", "lon")))
     prepared = prepare_co2_inputs(
         canonical, reduction, aggregation_error_rank=config.aggregation_error_rank,
         bc_centering_weights=resources.bc_centering_weights,
+        temporal_aggregation_covariance=temporal,
         provenance={
             "domain": domain, "start_date": start_date, "end_date": end_date,
             "native_preparation": {
@@ -246,6 +298,8 @@ def prepare_co2_from_merged_data(
                 "native_prior": asdict(prior),
                 "flux_sources": list(flux_sources),
                 "basis_algorithm": basis.basis_algorithm,
+                "bc_time_method": bc_time_method if use_bc else None,
+                **temporal_provenance,
             },
         },
     )

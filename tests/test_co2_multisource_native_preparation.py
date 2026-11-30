@@ -9,6 +9,7 @@ a dense reference assembled here from the defining formulas.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from openghg_inversions.rhime.co2.co2_affine_output import load_and_bind_affine_
 from openghg_inversions.rhime.co2.configuration import (
     Co2ModelConfig,
     Co2MultiSourceNativePrior,
+    Co2NativePreparationConfig,
     Co2NativePrior,
     Co2PreparationConfig,
 )
@@ -309,6 +311,31 @@ def test_multisource_configuration_rejects_inconsistent_options(
         Co2PreparationConfig.from_params(_request(files, table), require_source=True)
 
 
+@pytest.mark.parametrize("direct", [False, True])
+def test_multisource_configuration_rejects_temporal_aggregation(files: dict[str, Path], direct: bool) -> None:
+    """Both the parser and direct Python configuration reject the unsupported term."""
+    request = _request(files, _native_prior(files))
+    if direct:
+        native = Co2PreparationConfig.from_params(request, require_source=True).native
+        with pytest.raises(ValueError, match="temporal_aggregation_stdev is not yet available with per-source"):
+            dataclasses.replace(native, temporal_aggregation_stdev=0.1)
+        return
+    request["data"]["preparation"]["temporal_aggregation_stdev"] = 0.1
+    with pytest.raises(ValueError, match="temporal_aggregation_stdev is not yet available with per-source"):
+        Co2PreparationConfig.from_params(request, require_source=True)
+
+
+def test_native_preparation_parser_needs_flux_sources_only_for_per_source_priors(files: dict[str, Path]) -> None:
+    def preparation(native_prior: dict) -> dict:
+        """A fresh preparation table; the parser consumes it."""
+        return {"basis": {"partition_path": str(files["partition"])}, "native_prior": native_prior}
+
+    shared = Co2NativePreparationConfig.from_params(preparation({"stdev": 0.2}), domain="TOY", use_bc=True)
+    assert shared.native_prior == Co2NativePrior(stdev=0.2)
+    with pytest.raises(ValueError, match="sources requires the configured flux_sources"):
+        Co2NativePreparationConfig.from_params(preparation(_native_prior(files)), domain="TOY", use_bc=True)
+
+
 def test_single_field_options_reject_multisource_keys(files: dict[str, Path]) -> None:
     with pytest.raises(ValueError, match="requires per-source priors"):
         Co2PreparationConfig.from_params(_request(files, {"stdev": 0.2, "restriction": "bucket"}))
@@ -388,6 +415,33 @@ def test_multisource_prepare_matches_dense_reference(
     np.testing.assert_allclose(native, m + expected["lift"] @ (1.3 - expected["mean"]), rtol=1e-8, atol=1e-10)
 
 
+def _with_sectoral_response(merged: MergedData, scale: float, units: str | None) -> MergedData:
+    """Re-express the sectoral response with the given scale and units (None drops them)."""
+    site = merged.site_data["TOY"]
+    response = site.fp_x_flux_sectoral * scale
+    response.attrs = {key: value for key, value in site.fp_x_flux_sectoral.attrs.items() if key != "units"}
+    if units is not None:
+        response.attrs["units"] = units
+    return dataclasses.replace(merged, site_data={"TOY": site.assign(fp_x_flux_sectoral=response)})
+
+
+def test_sectoral_response_units_must_share_the_observation_scale(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    # Physically identical, but concatenation would keep one site's scale for every row.
+    ppb = _with_sectoral_response(merged, 1e3, "1e-9")
+    with pytest.raises(ValueError, match="fp_x_flux_sectoral.attrs.units must have the same numeric scale"):
+        _prepare(tmp_path, _request(files, _native_prior(files)), ppb, "ppb")
+
+
+def test_sectoral_response_without_units_inherits_observation_units(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    unitless = _with_sectoral_response(merged, 1.0, None)
+    manifest = _prepare(tmp_path, _request(files, _native_prior(files)), unitless, "unitless")
+    assert handoffs.load_preparation(manifest).prepared.inv_inputs.H.attrs["units"] == "1e-06"
+
+
 @pytest.mark.parametrize("restriction", ["bucket", "absolute_flux_weighted_mean"])
 def test_reduced_products_do_not_inherit_operand_metadata(
     tmp_path: Path, merged: MergedData, files: dict[str, Path], restriction: str,
@@ -453,6 +507,54 @@ def test_retained_regions_marginalize_the_others(
     assert prepared.provenance["native_preparation"]["native_source_priors"]["sources"]["ter"]["retained_states"] == 1
 
 
+def test_flux_before_the_window_does_not_change_the_prior(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    """Transport-support intervals ending at the window start do not enter the prior flux mean."""
+    def with_earlier_interval(dataset: xr.Dataset) -> xr.Dataset:
+        """Prepend a very different flux interval ending at the window start."""
+        # A spatial pattern: a uniform rescaling would leave normalized restriction weights unchanged.
+        pattern = xr.DataArray(np.arange(1.0, 13.0).reshape(3, 4) ** 2, dims=("lat", "lon"))
+        earlier = (dataset.isel(time=[0]) * pattern).assign_coords(time=[pd.Timestamp("2020-01-15T21:00")])
+        earlier.flux.attrs = dataset.flux.attrs
+        return xr.concat([earlier, dataset], dim="time")
+
+    extended = dataclasses.replace(
+        merged, flux_data={source: with_earlier_interval(data) for source, data in merged.flux_data.items()},
+    )
+    table = _native_prior(files, "absolute_flux_weighted_mean")
+    covariances = [
+        handoffs.load_preparation(_prepare(tmp_path, _request(files, table), data, name)).prepared
+        .inv_inputs.alpha_prior_covariance.values
+        for data, name in ((merged, "window"), (extended, "extended"))
+    ]
+    np.testing.assert_allclose(covariances[1], covariances[0], rtol=1e-12, atol=0)
+
+
+def test_partial_inventory_intervals_are_weighted_by_overlap(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    """A four-hour window uses three hours of one slice and one hour of the next."""
+    pattern = xr.DataArray(np.arange(1.0, 13.0).reshape(3, 4) ** 2, dims=("lat", "lon"))
+    fluxes = {source: data.isel(time=slice(0, 2)) for source, data in merged.flux_data.items()}
+    gpp = fluxes["gpp"].flux
+    first = gpp.isel(time=0, drop=True)
+    second = gpp.isel(time=1, drop=True) * pattern
+    changing = xr.concat([first, second], dim=gpp.time).assign_attrs(gpp.attrs)
+    weighted = ((3 * first + second) / 4).expand_dims(time=gpp.time).assign_attrs(gpp.attrs)
+    site_data = {"TOY": merged.site_data["TOY"].isel(time=slice(0, 2))}
+    config = _request(files, _native_prior(files, "absolute_flux_weighted_mean"))
+    config["data"]["end_date"] = "2020-01-16T04:00:00"
+    covariances = []
+    for name, flux in (("changing", changing), ("weighted", weighted)):
+        candidate = dataclasses.replace(
+            merged, site_data=site_data, flux_data={**fluxes, "gpp": flux.to_dataset(name="flux")},
+        )
+        manifest = _prepare(tmp_path, config, candidate, name)
+        covariances.append(handoffs.load_preparation(manifest).prepared.inv_inputs.alpha_prior_covariance.values)
+    np.testing.assert_allclose(covariances[0], covariances[1], rtol=1e-12, atol=0)
+
+
 @pytest.mark.parametrize("geodesic", [False, True])
 def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
     tmp_path: Path, merged: MergedData, files: dict[str, Path], geodesic: bool,
@@ -488,6 +590,29 @@ def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
         assert record["native_source_priors"]["sources"][source]["sigma_origin"] == "calibrated"
         assert record["calibration"]["sources"][source]["sigma"] == pytest.approx(sigma, rel=1e-10)
     assert record["native_source_priors"]["sources"]["ff"]["sigma_origin"] == "configured"
+
+
+def test_diagnostic_only_calibration_targets_are_saved_as_null(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    """A missing target is diagnostic-only; its NaN ratio is saved as null beside its status."""
+    weights = xr.DataArray(
+        np.stack([(_classes().values == label) * 1.0 for label in (1, 2)]) * areagrid(
+            np.asarray(LAT), np.asarray(LON))[None],
+        dims=("functional", "lat", "lon"), coords={"functional": ["west", "east"], "lat": LAT, "lon": LON},
+    )
+    target = xr.DataArray([[0.5, np.nan]], dims=("source", "functional"),
+                          coords={"source": ["gpp"], "functional": ["west", "east"]})
+    path = tmp_path / "targets.nc"
+    xr.Dataset({"functional_weights": weights, "target_relative_sd": target}).to_netcdf(path)
+    table = _native_prior(files, calibration={"targets_path": str(path), "statistic": "median", "cancellation_floor": 0.0})
+    del table["sources"]["gpp"]["sigma"]
+    prepared = handoffs.load_preparation(_prepare(tmp_path, _request(files, table), merged, "diagnostic")).prepared
+    record = prepared.provenance["native_preparation"]["calibration"]["sources"]["gpp"]
+    assert record["functionals"] == ["west", "east"]
+    assert record["status"][1] == "diagnostic"
+    assert record["achieved_to_target_ratio"][0] == pytest.approx(1.0)
+    assert record["achieved_to_target_ratio"][1] is None
 
 
 def test_multisource_preparation_samples_through_the_runner(
@@ -539,7 +664,7 @@ def test_single_field_route_is_bit_identical_to_the_direct_reduction(tmp_path: P
     filtered = prepare_observation_errors(filtered, averaging_error=True)
     basis = prepare_basis(
         site_data=filtered, runtime_flux=resolve_runtime_flux(pilot.flux_data, explicit_surface=True),
-        weighting_flux=pilot.flux_data["biosphere"]["flux"], domain="TOY", start_date=WINDOW["start_date"],
+        domain="TOY", start_date=WINDOW["start_date"],
         basis_algorithm=native.basis.basis_algorithm, nbasis=native.basis.nbasis,
         fix_outer_regions=False, **resolve_basis_inputs(native.basis),
     )
@@ -658,12 +783,30 @@ def test_shared_partition_is_repeated_per_source(
     np.testing.assert_allclose(inputs.aggregation_error_covariance.values, expected["A"], rtol=1e-7, atol=1e-10)
 
 
-def test_generated_basis_is_repeated_per_source(tmp_path: Path, merged: MergedData, files: dict[str, Path]) -> None:
+def test_generated_basis_is_repeated_per_source(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One partition fitted to the sector magnitudes supplies each source's states."""
+    from openghg_inversions.basis import _wrapper
     from openghg_inversions.basis.basis_functions import BASIS_ARTIFACT_SOURCE_ATTR
 
+    basis_from_weights = _wrapper.basis_from_weights
+    fitted_weights = []
+
+    def record_weights(weights, *args, **kwargs):
+        """Record the actual weights without replacing the fitting algorithm."""
+        fitted_weights.append(weights)
+        return basis_from_weights(weights, *args, **kwargs)
+
+    monkeypatch.setattr(_wrapper, "basis_from_weights", record_weights)
+    site = merged.site_data["TOY"].drop_vars("fp")
+    response_only = dataclasses.replace(merged, site_data={"TOY": site})
     config = _request(files, _native_prior(files))
     config["data"]["preparation"]["basis"] = {"algorithm": "quadtree", "nbasis": 4}
-    prepared = handoffs.load_preparation(_prepare(tmp_path, config, merged, "generated")).prepared
+    prepared = handoffs.load_preparation(_prepare(tmp_path, config, response_only, "generated")).prepared
+    expected_weights = abs(site.fp_x_flux_sectoral).sum("source").mean("time").transpose("lat", "lon")
+    assert len(fitted_weights) == 1
+    xr.testing.assert_allclose(fitted_weights[0], expected_weights)
     operator = prepared.basis_functions.operator
     assert operator.source_labels == SOURCES
     layers = [operator.basis_flat[s].values for s in SOURCES]

@@ -30,7 +30,8 @@ from openghg_inversions.basis.covariance_products import (
 from openghg_inversions.basis.layout import BASIS_LABEL_DIM
 from openghg_inversions.basis.operators import BucketBasisOperator, MultiSourceBucketBasisOperator
 from openghg_inversions.coherent_reduction import reduce_native_gaussian
-from openghg_inversions.inversion_data import MergedData, PreparedInputs
+from openghg_inversions.inversion_data import PreparedInputs
+from openghg_inversions.inversion_data._surface_support import _flux_interval_offset, _time_index
 from openghg_inversions.native_b_calibration import calibrate_native_b_amplitudes
 from openghg_inversions.source_covariance import IndependentSourceCovariance, SourceSpatialCovariance
 from openghg_inversions.native_covariance import (
@@ -39,15 +40,16 @@ from openghg_inversions.native_covariance import (
     InvertibleNativeCovarianceAction,
     SeparableExponentialCovariance,
 )
-from openghg_inversions.native_flux import resolve_runtime_flux
 from openghg_inversions.utils import areagrid
 
 from .co2_affine_output import import_explicit_affine_flux_map, produce_bucket_affine_flux_map
 from .co2_preparation import Co2PreparedInputs, prepare_co2_inputs
 
 if TYPE_CHECKING:
+    from openghg_inversions.basis.options import FluxBasisOptions
+
     from .configuration import (
-        Co2MultiSourceNativePrior, Co2NativePreparationConfig, Co2NativeSourcePrior,
+        Co2MultiSourceNativePrior, Co2NativeSourcePrior,
     )
 
 NATIVE_SOURCE_DIM = "native_source"
@@ -118,6 +120,8 @@ def prepare_multisource_native_co2_inputs(
     prior: Co2MultiSourceNativePrior,
     *,
     native_sensitivity: xr.DataArray,
+    start_date: str,
+    end_date: str,
     resources: MultiSourceNativeResources | None = None,
     aggregation_error_rank: int | None = 512,
     bc_centering_weights: xr.DataArray | None = None,
@@ -141,6 +145,10 @@ def prepare_multisource_native_co2_inputs(
         native_sensitivity: Native ``H`` on ``(observation, native_source,
             lat, lon)`` in canonical observation order and units, with the
             basis source order.
+        start_date: Inversion window start; naive values mean UTC.
+        end_date: Inversion window end (exclusive). For restriction and
+            calibration, timed flux slices are weighted by their duration
+            inside the window.
         resources: Class labels, retained regions and calibration targets
             read from the configured files.
         aggregation_error_rank: LRPD rank, or ``None`` for exact storage.
@@ -171,7 +179,7 @@ def prepare_multisource_native_co2_inputs(
     latitude, longitude = sensitivity["lat"], sensitivity["lon"]
     grid = xr.Dataset(coords={"lat": latitude, "lon": longitude})
 
-    flux = _source_flux(basis, operator, grid)
+    flux = _source_flux(basis, operator, grid, start_date=start_date, end_date=end_date)
     native_mean = xr.DataArray(
         np.stack([np.full((latitude.size, longitude.size), prior.sources[source].mean) for source in sources]),
         dims=(NATIVE_SOURCE_DIM, "lat", "lon"),
@@ -231,24 +239,21 @@ def prepare_multisource_native_co2_inputs(
 
 
 def _multisource_basis(
-    native: Co2NativePreparationConfig,
+    basis: FluxBasisOptions,
     basis_inputs: Mapping[str, Any],
     site_data: dict[str, xr.Dataset],
-    merged_data: MergedData,
-    runtime_flux: xr.DataArray,
+    sectoral_flux: xr.DataArray,
     *,
-    flux_sources: Sequence[str],
     domain: str,
     start_date: str,
 ) -> FluxWeightedBasis:
     """Give every flux source its own copy, or its own layer, of the basis partition.
 
-    A partition with a ``source`` dimension supplies one layer per source; a
-    shared partition, configured or generated from the first source's
-    weights, is repeated for each source so that each keeps its own regions.
+    A partition with a ``source`` dimension supplies one layer per source.
+    A shared partition, supplied or generated from the sum of response
+    magnitudes across sources, gives each source its own retained states.
     A generated fixed-outer basis also repeats its ``basis_group`` labels.
     """
-    sectoral_flux = resolve_runtime_flux(merged_data.flux_data, split_by_sectors=True, explicit_surface=True)
     sources = [str(source) for source in sectoral_flux.indexes["source"]]
     partition = basis_inputs.get("basis_partition")
     if isinstance(partition, xr.DataArray):
@@ -261,16 +266,19 @@ def _multisource_basis(
             layers = {source: partition for source in sources}
         return prepare_basis(
             site_data=site_data, runtime_flux=sectoral_flux,
-            weighting_flux=merged_data.flux_data[flux_sources[0]]["flux"],
-            domain=domain, start_date=start_date, basis_algorithm=native.basis.basis_algorithm,
-            nbasis=native.basis.nbasis, fix_outer_regions=native.basis.fix_basis_outer_regions, seed=native.basis.basis_seed,
+            domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
+            nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
             **{**basis_inputs, "basis_partition": layers},
         )
+    # Match the source selection used by the native reduction.
+    basis_sites = {
+        site: dataset.sel(source=sources) if "fp_x_flux_sectoral" in dataset else dataset
+        for site, dataset in site_data.items()
+    }
     generated = prepare_basis(
-        site_data=site_data, runtime_flux=runtime_flux,
-        weighting_flux=merged_data.flux_data[flux_sources[0]]["flux"],
-        domain=domain, start_date=start_date, basis_algorithm=native.basis.basis_algorithm,
-        nbasis=native.basis.nbasis, fix_outer_regions=native.basis.fix_basis_outer_regions, seed=native.basis.basis_seed,
+        site_data=basis_sites, runtime_flux=sectoral_flux, multisector=True,
+        domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
+        nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
         **basis_inputs,
     )
     operator = generated.operator
@@ -308,7 +316,12 @@ def _sectoral_response_only(site_data: dict[str, xr.Dataset]) -> dict[str, xr.Da
 def _native_source_sensitivity(
     site_data: dict[str, xr.Dataset], canonical: PreparedInputs, sources: Sequence[str],
 ) -> xr.DataArray:
-    """Gather each retained row's per-source ``fp_x_flux_sectoral`` in canonical order."""
+    """Gather each retained row's per-source ``fp_x_flux_sectoral`` in canonical order.
+
+    Merged-data validation has already checked that explicit response units
+    share the observation scale, so the gathered response takes the canonical
+    observation units; absent site units inherit them.
+    """
     index = cast(pd.MultiIndex, canonical.inv_inputs.indexes["nmeasure"])
     sites, times = index.get_level_values("site"), index.get_level_values("time")
     parts = []
@@ -323,18 +336,49 @@ def _native_source_sensitivity(
         raise ValueError("Canonical CO2 rows are not grouped by retained site.")
     return gathered.drop_vars("time").rename(time="observation", source=NATIVE_SOURCE_DIM).assign_coords(
         xr.Coordinates.from_pandas_multiindex(index, "observation")
-    )
+    ).assign_attrs(units=canonical.inv_inputs.mf.attrs["units"])
+
+
+def _utc_naive(value: str) -> pd.Timestamp:
+    """Parse a window date as a naive UTC timestamp, the convention of inventory time labels."""
+    timestamp = pd.Timestamp(value)
+    return timestamp.tz_convert("UTC").tz_localize(None) if timestamp.tzinfo is not None else timestamp
 
 
 def _source_flux(
     basis: FluxWeightedBasis, operator: MultiSourceBucketBasisOperator, grid: xr.Dataset,
+    *, start_date: str, end_date: str,
 ) -> xr.DataArray:
-    """Return the window-mean signed prior flux on ``(native_source, lat, lon)``."""
+    """Return the window-mean signed prior flux on ``(native_source, lat, lon)``.
+
+    Each inventory value is weighted by its interval's overlap with the window.
+    If the cadence is unknown, timestamps mark changes in flux and the final
+    value applies through the window end.
+    """
     flux = basis.flux
     if operator.source_dim not in flux.dims:
         raise ValueError("Per-source native priors require source-resolved basis flux.")
     if "time" in flux.dims:
-        flux = flux.mean("time", keep_attrs=True)
+        if not flux.get_index("time").is_monotonic_increasing:
+            flux = flux.sortby("time")
+        times = _time_index(flux, "Prior flux")
+        if times.tz is not None:
+            times = times.tz_convert(None)
+        start, end = _utc_naive(start_date), _utc_naive(end_date)
+        interval_end = times[1:].append(pd.DatetimeIndex([end]))
+        offset = _flux_interval_offset(times, flux.attrs.get("time_period"), name="Prior flux")
+        if offset is not None:
+            nominal_end = pd.DatetimeIndex([time + offset for time in times])
+            interval_end = interval_end.where(interval_end <= nominal_end, nominal_end)
+        clipped_start = times.where(times >= start, start).to_numpy()
+        clipped_end = interval_end.where(interval_end <= end, end).to_numpy()
+        seconds = (clipped_end - clipped_start) / np.timedelta64(1, "s")
+        selected = np.flatnonzero(seconds > 0)
+        if not selected.size:
+            raise ValueError(f"No prior flux interval overlaps the inversion window {start_date} to {end_date}.")
+        flux = flux.isel(time=selected)
+        weights = xr.DataArray(seconds[selected], dims="time", coords={"time": flux.time})
+        flux = flux.weighted(weights).mean("time", keep_attrs=True)
     flux = flux.rename({operator.source_dim: NATIVE_SOURCE_DIM}).sel({NATIVE_SOURCE_DIM: list(operator.source_labels)})
     return force_align(flux, grid, dims=("lat", "lon")).transpose(NATIVE_SOURCE_DIM, "lat", "lon").fillna(0.0)
 
@@ -397,14 +441,25 @@ def _source_sigmas(
         record["sources"][source] = {
             "sigma": sigmas[source],
             "fit_status": str(diagnostics["fit_status"].values),
-            "fit_max_abs_log_residual": float(diagnostics["fit_max_abs_log_residual"]),
-            "fit_rms_log_residual": float(diagnostics["fit_rms_log_residual"]),
+            "fit_max_abs_log_residual": _finite_or_none(diagnostics["fit_max_abs_log_residual"].values),
+            "fit_rms_log_residual": _finite_or_none(diagnostics["fit_rms_log_residual"].values),
             "functionals": [str(item) for item in diagnostics.indexes["functional"]],
+            "status": [str(item) for item in np.ravel(diagnostics["status"].values)],
             "achieved_to_target_ratio": [
-                float(item) for item in np.ravel(diagnostics["achieved_to_target_ratio"].values)
+                _finite_or_none(item) for item in np.ravel(diagnostics["achieved_to_target_ratio"].values)
             ],
         }
     return sigmas, record
+
+
+def _finite_or_none(value: object) -> float | None:
+    """Store a diagnostic as JSON: missing and impossible targets give NaN or infinity, recorded as null.
+
+    The per-functional ``status`` and the source ``fit_status`` saved beside
+    these values say which case each null is.
+    """
+    number = float(cast(Any, value))
+    return number if np.isfinite(number) else None
 
 
 def _unit_source_actions(
