@@ -393,14 +393,25 @@ def _source_sigmas(
         record["sources"][source] = {
             "sigma": sigmas[source],
             "fit_status": str(diagnostics["fit_status"].values),
-            "fit_max_abs_log_residual": float(diagnostics["fit_max_abs_log_residual"]),
-            "fit_rms_log_residual": float(diagnostics["fit_rms_log_residual"]),
+            "fit_max_abs_log_residual": _finite_or_none(diagnostics["fit_max_abs_log_residual"].values),
+            "fit_rms_log_residual": _finite_or_none(diagnostics["fit_rms_log_residual"].values),
             "functionals": [str(item) for item in diagnostics.indexes["functional"]],
+            "status": [str(item) for item in np.ravel(diagnostics["status"].values)],
             "achieved_to_target_ratio": [
-                float(item) for item in np.ravel(diagnostics["achieved_to_target_ratio"].values)
+                _finite_or_none(item) for item in np.ravel(diagnostics["achieved_to_target_ratio"].values)
             ],
         }
     return sigmas, record
+
+
+def _finite_or_none(value: object) -> float | None:
+    """Store a diagnostic as JSON: missing and impossible targets give NaN or infinity, recorded as null.
+
+    The per-functional ``status`` and the source ``fit_status`` saved beside
+    these values say which case each null is.
+    """
+    number = float(cast(Any, value))
+    return number if np.isfinite(number) else None
 
 
 def _unit_source_actions(

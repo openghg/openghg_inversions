@@ -522,6 +522,29 @@ def test_calibrated_amplitudes_meet_the_geometric_mean_anchor(
     assert record["native_source_priors"]["sources"]["ff"]["sigma_origin"] == "configured"
 
 
+def test_diagnostic_only_calibration_targets_are_saved_as_null(
+    tmp_path: Path, merged: MergedData, files: dict[str, Path],
+) -> None:
+    """A missing target is diagnostic-only; its NaN ratio is saved as null beside its status."""
+    weights = xr.DataArray(
+        np.stack([(_classes().values == label) * 1.0 for label in (1, 2)]) * areagrid(
+            np.asarray(LAT), np.asarray(LON))[None],
+        dims=("functional", "lat", "lon"), coords={"functional": ["west", "east"], "lat": LAT, "lon": LON},
+    )
+    target = xr.DataArray([[0.5, np.nan]], dims=("source", "functional"),
+                          coords={"source": ["gpp"], "functional": ["west", "east"]})
+    path = tmp_path / "targets.nc"
+    xr.Dataset({"functional_weights": weights, "target_relative_sd": target}).to_netcdf(path)
+    table = _native_prior(files, calibration={"targets_path": str(path), "statistic": "median", "cancellation_floor": 0.0})
+    del table["sources"]["gpp"]["sigma"]
+    prepared = handoffs.load_preparation(_prepare(tmp_path, _request(files, table), merged, "diagnostic")).prepared
+    record = prepared.provenance["native_preparation"]["calibration"]["sources"]["gpp"]
+    assert record["functionals"] == ["west", "east"]
+    assert record["status"][1] == "diagnostic"
+    assert record["achieved_to_target_ratio"][0] == pytest.approx(1.0)
+    assert record["achieved_to_target_ratio"][1] is None
+
+
 def test_multisource_preparation_samples_through_the_runner(
     merged: MergedData, files: dict[str, Path],
 ) -> None:
