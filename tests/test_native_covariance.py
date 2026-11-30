@@ -202,6 +202,13 @@ def test_class_label_metadata_roundtrips_through_storage(tmp_path, storage):
     xr.testing.assert_identical(covariance.class_labels, before)
 
 
+@pytest.mark.parametrize("operation", ["apply", "solve"])
+def test_action_rejects_unlabelled_numpy_rhs(operation: str) -> None:
+    """A bare NumPy array raises the documented TypeError, not AttributeError."""
+    with pytest.raises(TypeError, match="xarray.DataArray"):
+        getattr(_covariance(), operation)(np.ones((3, 2)))
+
+
 @pytest.mark.parametrize(
     ("bad_rhs", "message"),
     [
