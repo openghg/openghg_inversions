@@ -480,7 +480,7 @@ convert per-meg or APO observations. Column, satellite and flask preparation
 continue to use their existing owners.</p>
 <section id="dependency-and-precision">
 <h2>Dependency and precision<a class="headerlink" href="#dependency-and-precision" title="Link to this heading">#</a></h2>
-<p>OpenGHG supplies ordinary boundary sensitivities, observation alignment and
+<p>OpenGHG supplies ordinary release-time boundary sensitivities, observation alignment and
 flux convolution. OGI owns centered boundary normalization and anomaly/mass
 arithmetic. OGI requires OpenGHG 0.20.0 or newer. The lockfile uses the
 0.20.0 release, which provides the bounded Numba operator:</p>
@@ -552,7 +552,7 @@ reference arguments to obtain absolute <code class="docutils literal notranslate
 <code class="docutils literal notranslate"><span class="pre">boundary_representation=&quot;centered&quot;</span></code> plus the reference to retain accurate
 anomaly/mass operands instead. A reference alone never selects centered preparation.
 Centered preparation requires a justified mass tolerance. The ordinary
-producer uses OpenGHG’s existing baseline arithmetic without joint mass normalization.</p>
+producer uses raw curtain weights without joint mass normalization.</p>
 <p>Configured CO₂ acquires centered operands when boundaries are enabled. During
 scientific preparation it can reuse those operands directly, or reconstruct
 absolute contributions with
@@ -652,6 +652,23 @@ source’s flux units. Default acquisition retains source insertion order.
 Older-inventory relabelling and climatological year reuse are disabled.</p>
 <p>When a boundary period is declared, both acquisition routes include the interval
 governing a mid-period start and preserve its native timestamp.</p>
+<p>Surface boundary timing defaults to <code class="docutils literal notranslate"><span class="pre">bc_time_method=&quot;release_time&quot;</span></code>. Set
+<code class="docutils literal notranslate"><span class="pre">bc_time_method=&quot;mean_age&quot;</span></code> in <code class="docutils literal notranslate"><span class="pre">[data.acquisition]</span></code> for configured CO₂,
+or pass it to <code class="docutils literal notranslate"><span class="pre">MergedData.from_options</span></code>, <code class="docutils literal notranslate"><span class="pre">acquire_surface_data</span></code> or
+<code class="docutils literal notranslate"><span class="pre">prepare_surface_site</span></code>. With mean-age timing, each native curtain cell
+uses the boundary interval containing its release time minus its stored
+fractional <code class="docutils literal notranslate"><span class="pre">mean_age_particles_&lt;d&gt;</span></code>. This works with ordinary and
+centered surface boundaries. Ages must carry duration units and the
+curtains must cover all positive-weight lagged times. Fresh acquisition
+extends boundary retrieval to cover the earliest such time. The
+<code class="docutils literal notranslate"><span class="pre">ModelScenario</span></code> route supports release-time timing only.</p>
+<p>Surface products record <code class="docutils literal notranslate"><span class="pre">bc_time_method</span></code> and boundary projection copies it
+onto <code class="docutils literal notranslate"><span class="pre">H_bc</span></code>, <code class="docutils literal notranslate"><span class="pre">H_bc_anomaly</span></code> and <code class="docutils literal notranslate"><span class="pre">H_bc_mass</span></code>. Linked CO₂/O₂ preparation
+requires all channels’ boundary inputs to declare the same timing, or none to
+declare it; supplied provenance must agree and cannot label undeclared inputs.
+Ordinary mean-age operands convert scaled particle weights, such as percent,
+to fractions, and accept sparse weights. Configured CO₂ preparation requires
+merged site data to record <code class="docutils literal notranslate"><span class="pre">bc_time_method</span></code>; prepare older merged data again.</p>
 <p>For legacy footprints that lack height units, surface preparation assumes
 metres when the indexed height levels match a metre-labelled curtain grid
 and the declared vertical-coordinate conventions agree. It warns and stores

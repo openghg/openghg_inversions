@@ -633,6 +633,7 @@
 <dd><em class="sig-param"><span class="n"><span class="pre">end_date</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">boundary</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">boundary_representation</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">bc_time_method</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 </dl>
 
 <span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.rhime.co2.prepare_from_merged_data.prepare_co2_from_merged_data" title="Link to this definition">#</a></dt>
@@ -653,6 +654,7 @@ The same operation handles supplied and freshly acquired merged data.</p>
 <li><p><strong>boundary</strong> (<a class="reference internal" href="openghg_inversions.models.boundary.html#openghg_inversions.models.boundary.Choice" title="openghg_inversions.models.boundary.Choice"><em>Choice</em></a><em> | </em><em>None</em>) – Configured boundary correction, if any.</p></li>
 <li><p><strong>boundary_representation</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'ordinary'</em><em>, </em><em>'centered'</em><em>] </em><em>| </em><em>None</em>) – Explicit representation, or None for the
 default required by the boundary correction.</p></li>
+<li><p><strong>bc_time_method</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><em>None</em>) – Expected timing of supplied boundary operands, when configured.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>

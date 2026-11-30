@@ -621,6 +621,7 @@ on matching grids use its public Numba operator with bounded chunks.</p>
 <dd><em class="sig-param"><span class="n"><span class="pre">output_units</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">observation_variable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">retain_temporal_footprints</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">bc_time_method</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'release_time'</span></span></em>,</dd>
 </dl>
 
 <span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.inversion_data.surface.prepare_surface_site" title="Link to this definition">#</a></dt>
@@ -673,6 +674,11 @@ coincide with the aligned observations. The output adds
 <code class="docutils literal notranslate"><span class="pre">fp_temporal_aggregation(temporal_footprint,</span> <span class="pre">time,</span> <span class="pre">lat,</span> <span class="pre">lon,</span> <span class="pre">temporal_lag)</span></code>
 in <code class="docutils literal notranslate"><span class="pre">s</span> <span class="pre">m2</span> <span class="pre">/</span> <span class="pre">mol</span></code>, with a <code class="docutils literal notranslate"><span class="pre">temporal_lag_count</span></code> per footprint
 and <code class="docutils literal notranslate"><span class="pre">temporal_source_footprint</span></code> mapping sources to footprint positions.</p></li>
+<li><p><strong>bc_time_method</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'release_time'</em><em>, </em><em>'mean_age'</em><em>]</em>) – Boundary timing. <code class="docutils literal notranslate"><span class="pre">&quot;release_time&quot;</span></code> (default) uses each
+curtain at the native release time. <code class="docutils literal notranslate"><span class="pre">&quot;mean_age&quot;</span></code> uses each curtain
+cell at the release time minus its stored <code class="docutils literal notranslate"><span class="pre">mean_age_particles_&lt;d&gt;</span></code>,
+which site transport must then supply; <code class="docutils literal notranslate"><span class="pre">boundary_data</span></code> must cover
+the largest positive-weight particle age before the first release.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
@@ -703,6 +709,24 @@ last. Payloads stay lazy where supported; inputs are never mutated.</p>
 population and project native boundary operands before gathering.
 See <a class="reference internal" href="../usage/surface_preparation.html#surface-centered-boundary-contract"><span class="std std-ref">Centered preparation handoff</span></a> for projection and the
 prepared-input handoff and supported centered model routes.</p>
+</dd></dl>
+
+<dl class="py function">
+<dt class="sig sig-object py" id="openghg_inversions.inversion_data.surface.check_bc_time_method">
+<span class="sig-name descname"><span class="pre">check_bc_time_method</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">bc_time_method</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">use_bc</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.inversion_data.surface.check_bc_time_method" title="Link to this definition">#</a></dt>
+<dd><p>Validate the requested surface boundary timing.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Parameters<span class="colon">:</span></dt>
+<dd class="field-odd"><ul class="simple">
+<li><p><strong>bc_time_method</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#object" title="(in Python v3.15)"><em>object</em></a>) – Timing to validate.</p></li>
+<li><p><strong>use_bc</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Whether boundary conditions are part of the request.</p></li>
+</ul>
+</dd>
+<dt class="field-even">Raises<span class="colon">:</span></dt>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If <code class="docutils literal notranslate"><span class="pre">bc_time_method</span></code> is not <code class="docutils literal notranslate"><span class="pre">&quot;release_time&quot;</span></code> or
+    <code class="docutils literal notranslate"><span class="pre">&quot;mean_age&quot;</span></code>, or is <code class="docutils literal notranslate"><span class="pre">&quot;mean_age&quot;</span></code> without boundary conditions.</p>
+</dd>
+</dl>
 </dd></dl>
 
 </section>
@@ -755,6 +779,7 @@ prepared-input handoff and supported centered model routes.</p>
   <nav id="pst-page-toc-nav" class="page-toc" aria-labelledby="pst-page-navigation-heading-2">
     <ul class="pst-show_toc_level nav section-nav flex-column">
 <li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.inversion_data.surface.prepare_surface_site"><code class="docutils literal notranslate"><span class="pre">prepare_surface_site()</span></code></a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#openghg_inversions.inversion_data.surface.check_bc_time_method"><code class="docutils literal notranslate"><span class="pre">check_bc_time_method()</span></code></a></li>
 </ul>
   </nav></div>
 

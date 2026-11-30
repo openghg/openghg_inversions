@@ -811,6 +811,10 @@ infer the format from the destination’s .nc or .zarr suffix.</p></li>
 
 <span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.rhime.co2.co2_o2_preparation.prepare_co2_o2_inputs" title="Link to this definition">#</a></dt>
 <dd><p>Validate coherent-reduction channel products and form one joint likelihood.</p>
+<p>Boundary inputs either all declare one <code class="docutils literal notranslate"><span class="pre">bc_time_method</span></code> attribute, as
+surface products and their projections do, or none do. A declared timing
+must agree with <code class="docutils literal notranslate"><span class="pre">provenance</span></code> and is retained there; provenance alone
+cannot label undeclared inputs.</p>
 <p>The concrete recipe treats the O2 sensitivity as already containing fixed,
 signed O2-per-CO2 ratios for shared states. Supply their labelled values
 when they remain available, or an explicit reason why a native paired-flux
