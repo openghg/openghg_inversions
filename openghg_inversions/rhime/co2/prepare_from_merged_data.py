@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 import xarray as xr
@@ -26,7 +26,6 @@ from openghg_inversions.native_covariance import SeparableExponentialCovariance
 from openghg_inversions.native_flux import resolve_runtime_flux
 from openghg_inversions.rhime.preparation import (
     assemble_inputs,
-    build_sensitivities,
     filter_observations,
     resolve_basis_inputs,
     resolve_bc_basis,
@@ -35,10 +34,8 @@ from openghg_inversions.rhime.preparation import (
 from .co2_affine_output import produce_bucket_affine_flux_map
 from .co2_preparation import Co2PreparedInputs, prepare_co2_inputs
 from .co2_native_preparation import (
+    NATIVE_SOURCE_DIM,
     MultiSourceNativeResources,
-    _multisource_basis,
-    _native_source_sensitivity,
-    _sectoral_response_only,
     prepare_multisource_native_co2_inputs,
 )
 from .configuration import Co2MultiSourceNativePrior, Co2NativePreparationConfig
@@ -141,6 +138,7 @@ def prepare_co2_from_merged_data(
     """
     basis = config.basis
     prior = config.native_prior
+    per_source = isinstance(prior, Co2MultiSourceNativePrior)
     use_bc = config.use_bc
     representation = boundary_preparation(boundary, boundary_representation).representation
     basis_inputs = resources.basis_inputs
@@ -174,7 +172,7 @@ def prepare_co2_from_merged_data(
         )
     merged_data.validate_scientific_inputs(
         split_by_sectors=False, use_bc=use_bc, flux_sources=flux_sources,
-        require_sectoral_response=isinstance(prior, Co2MultiSourceNativePrior),
+        require_sectoral_response=per_source,
     )
     # Hourly operands are selected by the final retained labels after normal filtering.
     site_data = {
@@ -186,35 +184,53 @@ def prepare_co2_from_merged_data(
     filtered, site_options = filter_observations(site_data, merged_data.site_options, filters=config.filters)
     filtered = prepare_observation_errors(filtered, averaging_error=config.averaging_error)
 
-    runtime_flux = resolve_runtime_flux(
-        merged_data.flux_data, split_by_sectors=isinstance(prior, Co2MultiSourceNativePrior), explicit_surface=True,
+    runtime_flux = resolve_runtime_flux(merged_data.flux_data, split_by_sectors=per_source, explicit_surface=True)
+    basis_functions = prepare_basis(
+        site_data=filtered, runtime_flux=runtime_flux,
+        domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
+        nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
+        multisector=per_source, separate_source_states=per_source,
+        **basis_inputs,
     )
+    response: Literal["fp_x_flux", "fp_x_flux_sectoral"] = "fp_x_flux_sectoral" if per_source else "fp_x_flux"
+    sources = list(cast(MultiSourceBucketBasisOperator, basis_functions.operator).source_labels) if per_source else []
+    sensitivities = {}
+    for site, dataset in filtered.items():
+        # Avoid gathering unused grid diagnostics with the native response.
+        grid_coordinates = [
+            name for name, coord in dataset.coords.items()
+            if name not in dataset.xindexes and {"lat", "lon"}.intersection(coord.dims)
+        ]
+        view = dataset.drop_vars(("mf_mod", "mf_mod_sectoral", *grid_coordinates), errors="ignore")
+        if per_source:
+            # Only the native response keeps ``source``, gathered in the basis source order.
+            view = view.drop_vars([
+                name for name, value in view.data_vars.items() if "source" in value.dims and name != response
+            ]).sel(source=sources)
+        sensitivities[site] = view
+    if use_bc:
+        sensitivities = bc_sensitivity(sensitivities, bc_basis=resources.bc_basis)
+    else:
+        sensitivities = _without_centered_boundary(sensitivities)
+    canonical = assemble_inputs(
+        sensitivities, basis_functions, site_options=site_options,
+        domain=domain, start_date=start_date, use_bc=use_bc, flux_response=response,
+    )
+    inputs = canonical.inv_inputs
+    if not inputs.sizes["nmeasure"]:
+        raise ValueError("No usable observations remain for coherent CO2 reduction.")
+
+    native_sensitivity = inputs[response].reset_coords(drop=True).rename(nmeasure="observation")
+    native_sensitivity = native_sensitivity.assign_attrs(units=inputs.mf.attrs["units"])
+    canonical = replace(canonical, inv_inputs=inputs.drop_dims([dim for dim in ("lat", "lon", "source") if dim in inputs.dims]))
     if isinstance(prior, Co2MultiSourceNativePrior):
-        basis_functions = _multisource_basis(
-            basis, basis_inputs, filtered, runtime_flux, domain=domain, start_date=start_date,
-        )
-        sensitivities = build_sensitivities(
-            _sectoral_response_only(filtered), basis_functions, flux_sources=flux_sources,
-            use_bc=use_bc, bc_basis=resources.bc_basis, multisector=True,
-        )
-        if not use_bc:
-            sensitivities = _without_centered_boundary(sensitivities)
-        canonical = assemble_inputs(
-            sensitivities, basis_functions, site_options=site_options,
-            domain=domain, start_date=start_date, use_bc=use_bc,
-        )
-        if not canonical.inv_inputs.sizes["nmeasure"]:
-            raise ValueError("No usable observations remain for coherent CO2 reduction.")
-        operator = cast(MultiSourceBucketBasisOperator, basis_functions.operator)
-        sensitivity = _native_source_sensitivity(filtered, canonical, operator.source_labels)
         temporal_stdev = config.temporal_aggregation_stdev
         flux_time_periods = {
-            source: dataset.flux.attrs.get("time_period", dataset.attrs.get("time_period"))
-            for source, dataset in merged_data.flux_data.items()
+            source: _declared_time_period(dataset) for source, dataset in merged_data.flux_data.items()
         }
         return prepare_multisource_native_co2_inputs(
-            canonical, prior, native_sensitivity=sensitivity, start_date=start_date, end_date=end_date,
-            flux_time_periods=flux_time_periods,
+            canonical, prior, native_sensitivity=native_sensitivity.rename(source=NATIVE_SOURCE_DIM),
+            start_date=start_date, end_date=end_date, flux_time_periods=flux_time_periods,
             resources=resources.multisource,
             aggregation_error_rank=config.aggregation_error_rank,
             bc_centering_weights=resources.bc_centering_weights,
@@ -230,34 +246,6 @@ def prepare_co2_from_merged_data(
                 },
             },
         )
-    basis_functions = prepare_basis(
-        site_data=filtered, runtime_flux=runtime_flux,
-        domain=domain, start_date=start_date, basis_algorithm=basis.basis_algorithm,
-        nbasis=basis.nbasis, fix_outer_regions=basis.fix_basis_outer_regions, seed=basis.basis_seed,
-        **basis_inputs,
-    )
-    sensitivities = {}
-    for site, dataset in filtered.items():
-        # Avoid gathering unused grid diagnostics with the native response.
-        grid_coordinates = [
-            name for name, coord in dataset.coords.items()
-            if name not in dataset.xindexes and {"lat", "lon"}.intersection(coord.dims)
-        ]
-        sensitivities[site] = dataset.drop_vars(("mf_mod", "mf_mod_sectoral", *grid_coordinates), errors="ignore")
-    if use_bc:
-        sensitivities = bc_sensitivity(sensitivities, bc_basis=resources.bc_basis)
-    else:
-        sensitivities = _without_centered_boundary(sensitivities)
-    canonical = assemble_inputs(
-        sensitivities, basis_functions, site_options=site_options,
-        domain=domain, start_date=start_date, use_bc=use_bc, flux_response="fp_x_flux",
-    )
-    inputs = canonical.inv_inputs
-    if not inputs.sizes["nmeasure"]:
-        raise ValueError("No usable observations remain for coherent CO2 reduction.")
-
-    native_sensitivity = inputs.fp_x_flux.reset_coords(drop=True).rename(nmeasure="observation")
-    native_sensitivity = native_sensitivity.assign_attrs(units=inputs.mf.attrs["units"])
     native_mean = xr.DataArray(
         np.full((native_sensitivity.sizes["lat"], native_sensitivity.sizes["lon"]), prior.mean),
         dims=("lat", "lon"), coords={"lat": native_sensitivity.lat, "lon": native_sensitivity.lon},
@@ -277,12 +265,7 @@ def prepare_co2_from_merged_data(
     temporal = None
     if config.temporal_aggregation_stdev is not None:
         # The hourly innovations of every source share the shared prior's kernel shape.
-        innovation = SeparableExponentialCovariance(
-            native_sensitivity.lat, native_sensitivity.lon, sigma=config.temporal_aggregation_stdev,
-            correlation_length=prior.correlation_length,
-            latitude_correlation_length=prior.latitude_correlation_length,
-            longitude_correlation_length=prior.longitude_correlation_length,
-        )
+        innovation = covariance.with_sigma(config.temporal_aggregation_stdev)
         temporal = temporal_aggregation_covariance(
             template=reduction.unresolved_observation_covariance,
             site_data=merged_data.site_data,
@@ -290,7 +273,6 @@ def prepare_co2_from_merged_data(
             spatial={source: innovation for source in flux_sources},
             observation_units=inputs.mf.attrs["units"],
         )
-    canonical = replace(canonical, inv_inputs=inputs.drop_dims(("lat", "lon")))
     prepared = prepare_co2_inputs(
         canonical, reduction, aggregation_error_rank=config.aggregation_error_rank,
         bc_centering_weights=resources.bc_centering_weights,
@@ -330,6 +312,17 @@ def _temporal_provenance(
         "temporal_aggregation_stdev": stdev,
         "temporal_flux": {source: asdict(flux_identities[source]) for source in sorted(temporal_sources)},
     }
+
+
+def _declared_time_period(dataset: xr.Dataset) -> str | None:
+    """Return the flux variable's declared ``time_period``, else the dataset's; missing values count as absent."""
+    from openghg_inversions.utils import _flux_period_is_missing
+
+    for attrs in (dataset.flux.attrs, dataset.attrs):
+        period = attrs.get("time_period")
+        if not _flux_period_is_missing(period):
+            return str(period)
+    return None
 
 
 def _without_centered_boundary(site_data: dict[str, xr.Dataset]) -> dict[str, xr.Dataset]:
