@@ -879,37 +879,66 @@ def test_per_source_covariances_match_separate_calls():
     xr.testing.assert_allclose(from_composite.amplitudes, together.amplitudes.sel(source=SOURCES[:3]))
 
 
-def test_per_class_amplitudes_refuse_cross_class_correlation():
-    """Correlated classes make per-class targets ambiguous, so they are refused."""
-    # Review example: two cells in different classes with correlation 0.9 and
-    # weights (1, 0) and (1, -1).  Targets 1 and sqrt(0.68) are met by class
-    # amplitudes (1, 0.2) and (1, 1.6) alike.
+def _two_cell_case(
+    flux: list[float], weights: list[list[float]], functionals: list[str], correlation: float = 0.9
+):
+    """Two cells in classes ``x`` and ``y`` with the given native correlation."""
     coords = {"lat": [0.0], "lon": [0.0, 1.0]}
-    two = {
-        "flux": xr.DataArray(
-            [[[1.0, 1.0]]], dims=("source", "lat", "lon"), coords={"source": ["s"], **coords}
-        )
-    }
-    matrix = np.array([[1.0, 0.9], [0.9, 1.0]])
-    for a2 in (0.2, 1.6):
-        assert 1.0 + a2**2 - 2 * 0.9 * a2 == pytest.approx(0.68)
-    weights = xr.DataArray(
-        [[[1.0, 0.0]], [[1.0, -1.0]]],
+    case = {"flux": xr.DataArray([[flux]], dims=("source", "lat", "lon"), coords={"source": ["s"], **coords})}
+    weights_array = xr.DataArray(
+        [[row] for row in weights],
         dims=("functional", "lat", "lon"),
-        coords={"functional": ["A", "B"], **coords},
+        coords={"functional": functionals, **coords},
     )
     classes = xr.DataArray([["x", "y"]], dims=("lat", "lon"), coords=coords)
-    kwargs = {
-        "cancellation_floor": 0.0,
-        "target_sd": xr.DataArray([1.0, np.sqrt(0.68)], dims="functional", coords={"functional": ["A", "B"]}),
-        "amplitude_classes": classes,
-        "statistic": "geometric-mean",
-    }
+    action = _DenseAction(case, np.array([[1.0, correlation], [correlation, 1.0]]))
+    return case["flux"], weights_array, classes, action
+
+
+def test_per_class_correlation_is_refused_only_where_it_makes_the_fit_ambiguous():
+    """Fitted functionals must not see correlated classes; diagnostics and evaluation may."""
+    # Review example: weights (1, 0) and (1, -1); targets 1 and sqrt(0.68) are
+    # met by class amplitudes (1, 0.2) and (1, 1.6) alike.
+    for a2 in (0.2, 1.6):
+        assert 1.0 + a2**2 - 2 * 0.9 * a2 == pytest.approx(0.68)
+    flux, weights, classes, action = _two_cell_case([1.0, 1.0], [[1.0, 0.0], [1.0, -1.0]], ["A", "B"])
+    ambiguous = xr.DataArray([1.0, np.sqrt(0.68)], dims="functional", coords={"functional": ["A", "B"]})
+    kwargs = {"cancellation_floor": 0.0, "amplitude_classes": classes, "statistic": "geometric-mean"}
     with pytest.raises(ValueError, match="no correlation between amplitude classes"):
-        calibrate_native_b_amplitudes(two["flux"], weights, covariance=_DenseAction(two, matrix), **kwargs)
+        calibrate_native_b_amplitudes(flux, weights, covariance=action, target_sd=ambiguous, **kwargs)
+
+    # Targets that each isolate one class identify (1, 2), even beside an
+    # untargeted region spanning both classes.
+    flux, weights, classes, action = _two_cell_case(
+        [1.0, 1.0], [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], ["X", "Y", "MIXED"]
+    )
+    target = xr.DataArray([1.0, 2.0, np.nan], dims="functional", coords={"functional": ["X", "Y", "MIXED"]})
+    result = calibrate_native_b_amplitudes(
+        flux, weights, covariance=action, target_sd=target, strict=True, **kwargs
+    )
+    np.testing.assert_allclose(result.amplitudes.squeeze("source"), [1.0, 2.0], rtol=1e-8)
+    mixed = np.sqrt(1.0 + 4.0 + 2.0 * 0.9 * 2.0)
+    diagnostics = result.diagnostics.squeeze("source")
+    assert diagnostics["status"].sel(functional="MIXED").item() == "diagnostic"
+    assert float(diagnostics["achieved_sd"].sel(functional="MIXED")) == pytest.approx(mixed, rel=1e-8)
+    # Supplied amplitudes give one SD, so they evaluate on the correlated region.
+    evaluated = evaluate_native_b_amplitudes(
+        flux, weights, result.amplitudes, covariance=action, cancellation_floor=0.0, amplitude_classes=classes
+    )
+    assert float(evaluated["achieved_sd"].sel(functional="MIXED").squeeze()) == pytest.approx(mixed, rel=1e-8)
+    # Targeting the mixed region as well puts correlated classes in the fit.
+    with pytest.raises(ValueError, match="no correlation between amplitude classes"):
+        calibrate_native_b_amplitudes(
+            flux, weights, covariance=action, target_sd=target.fillna(mixed), **kwargs
+        )
+
+    # Toy domain with an unblocked kernel: every functional is targeted and
+    # spans correlated classes, so calibration is refused; evaluation of
+    # per-class amplitudes matches the dense D K D oracle.
     case = _toy_case()
     flux = case["flux"].sel(source=["co2_GPP"])
-    unblocked = _DenseAction(case, _dense_kernel(case, 1.5, blocked=False))
+    dense_kernel = _dense_kernel(case, 1.5, blocked=False)
+    unblocked = _DenseAction(case, dense_kernel)
     with pytest.raises(ValueError, match="no correlation between amplitude classes"):
         calibrate_native_b_amplitudes(
             flux,
@@ -925,21 +954,93 @@ def test_per_class_amplitudes_refuse_cross_class_correlation():
         dims=("source", "class"),
         coords={"source": ["co2_GPP"], "class": ["land", "outer", "sea"]},
     )
-    evaluate_kwargs = {
-        "covariance": unblocked,
-        "cancellation_floor": 0.1,
-        "amplitude_classes": case["classes"],
+    evaluated = evaluate_native_b_amplitudes(
+        flux,
+        case["weights"],
+        per_class,
+        covariance=unblocked,
+        cancellation_floor=0.1,
+        amplitude_classes=case["classes"],
+    )
+    labels = case["classes"].values.reshape(-1)
+    scale = np.array([float(per_class.sel({"source": "co2_GPP", "class": label})) for label in labels])
+    for functional in case["weights"]["functional"].values:
+        q = (flux.isel(source=0) * case["weights"].sel(functional=functional)).values.reshape(-1)
+        dense = float(np.sqrt((scale * q) @ dense_kernel @ (scale * q)))
+        achieved = float(evaluated["achieved_sd"].sel(functional=functional).squeeze())
+        assert achieved == pytest.approx(dense, rel=1e-10)
+
+
+def test_correlated_classes_cancelling_at_equal_amplitudes_still_respond():
+    """A region with zero unit SD can still have SD under unequal class amplitudes."""
+    # Review example: flux (1, -1) on two perfectly correlated cells in
+    # different classes.  Equal amplitudes cancel on the region weighting
+    # both cells, but class amplitudes (1, 2) give it SD 1.
+    flux, weights, classes, action = _two_cell_case(
+        [1.0, -1.0], [[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], ["X", "Y", "MIXED"], correlation=1.0
+    )
+    target = xr.DataArray([1.0, 2.0, 1.0], dims="functional", coords={"functional": ["X", "Y", "MIXED"]})
+    per_class = xr.DataArray(
+        [[1.0, 2.0]], dims=("source", "class"), coords={"source": ["s"], "class": ["x", "y"]}
+    )
+    evaluate_kwargs = {"covariance": action, "cancellation_floor": 0.0, "amplitude_classes": classes}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        evaluated = evaluate_native_b_amplitudes(
+            flux, weights, per_class, target_sd=target, **evaluate_kwargs
+        )
+    evaluated = evaluated.squeeze("source")
+    assert float(evaluated["unit_sd"].sel(functional="MIXED")) == 0.0
+    assert float(evaluated["achieved_sd"].sel(functional="MIXED")) == pytest.approx(1.0, rel=1e-12)
+    assert evaluated["status"].sel(functional="MIXED").item() == "met"
+    assert evaluated["fit_status"].item() == "met"
+
+    # Equal per-class amplitudes give the responsive region zero SD: unmet,
+    # not no_flux, and without a divide-by-zero warning.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        equal = evaluate_native_b_amplitudes(
+            flux, weights, per_class * 0.0 + 1.0, target_sd=target, **evaluate_kwargs
+        ).squeeze("source")
+    assert equal["status"].sel(functional="MIXED").item() == "unmet"
+    assert float(equal["achieved_to_target_ratio"].sel(functional="MIXED")) == 0.0
+    assert equal["fit_status"].item() == "unmet"
+
+    # One amplitude per source cannot undo the cancellation, so there the
+    # region has no achievable SD.
+    with pytest.warns(UserWarning, match="no weighted flux"):
+        single = evaluate_native_b_amplitudes(
+            flux, weights, per_class.isel({"class": 0}, drop=True), target_sd=target, **evaluate_kwargs
+        ).squeeze("source")
+    assert single["status"].sel(functional="MIXED").item() == "no_flux"
+
+    # In per-class calibration the mixed target responds to the classes and
+    # sees their correlation, so it is refused rather than skipped.
+    calibrate_kwargs = {
+        "covariance": action,
+        "cancellation_floor": 0.0,
+        "amplitude_classes": classes,
+        "statistic": "geometric-mean",
     }
     with pytest.raises(ValueError, match="no correlation between amplitude classes"):
-        evaluate_native_b_amplitudes(flux, case["weights"], per_class, **evaluate_kwargs)
-    # One amplitude per source does not split correlated cells, so it is evaluated.
-    single = evaluate_native_b_amplitudes(
-        flux, case["weights"], per_class.isel({"class": 0}, drop=True), **evaluate_kwargs
-    )
-    assert np.all(single["achieved_sd"] > 0.0)
+        calibrate_native_b_amplitudes(flux, weights, target_sd=target, **calibrate_kwargs)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        result = calibrate_native_b_amplitudes(
+            flux,
+            weights,
+            target_sd=target.where(target.functional != "MIXED"),
+            strict=True,
+            **calibrate_kwargs,
+        )
+    np.testing.assert_allclose(result.amplitudes.squeeze("source"), [1.0, 2.0], rtol=1e-8)
+    diagnostics = result.diagnostics.squeeze("source")
+    assert diagnostics["status"].sel(functional="MIXED").item() == "diagnostic"
+    assert float(diagnostics["achieved_sd"].sel(functional="MIXED")) == pytest.approx(1.0, rel=1e-8)
+    assert diagnostics["fit_status"].item() == "met"
 
 
-def test_targets_without_flux_warn_and_fail_strict_calibration():
+def test_targets_without_flux_keep_the_source_fit_from_being_met():
     """A positive target where the source has no flux cannot be met by any amplitude."""
     case = _toy_case()
     flux = case["flux"].sel(source=["co2_FF"])
@@ -952,14 +1053,20 @@ def test_targets_without_flux_warn_and_fail_strict_calibration():
         UserWarning, match="1 targets are on functionals where the source has no weighted flux"
     ):
         result = calibrate_native_b_amplitudes(flux, weights, target_sd=target, **kwargs)
-    status = result.diagnostics["status"].squeeze("source")
-    assert status.sel(functional="EMPTY").item() == "no_flux"
-    assert status.sel(functional="INNER").item() == "met"
-    assert result.diagnostics["fit_status"].item() == "met"
-    with pytest.warns(UserWarning), pytest.raises(ValueError, match="1 targets cannot be met"):
+    diagnostics = result.diagnostics.squeeze("source")
+    assert diagnostics["status"].sel(functional="EMPTY").item() == "no_flux"
+    assert diagnostics["status"].sel(functional="INNER").item() == "met"
+    # The fit still meets the region with flux, but the source verdict counts
+    # the impossible target.
+    assert float(diagnostics["achieved_sd"].sel(functional="INNER")) == pytest.approx(1.0, rel=1e-12)
+    assert diagnostics["fit_status"].item() == "no_flux"
+    assert np.isinf(float(diagnostics["fit_max_abs_log_residual"]))
+    assert float(diagnostics["fit_rms_log_residual"]) == pytest.approx(0.0, abs=1e-12)
+    assert float(diagnostics["achieved_to_target_ratio"].sel(functional="EMPTY")) == 0.0
+    with pytest.warns(UserWarning), pytest.raises(ValueError, match="no_flux: .*functional=EMPTY"):
         calibrate_native_b_amplitudes(flux, weights, target_sd=target, strict=True, **kwargs)
     with pytest.warns(UserWarning, match="no weighted flux"):
-        evaluate_native_b_amplitudes(
+        evaluated = evaluate_native_b_amplitudes(
             flux,
             weights,
             result.amplitudes,
@@ -967,11 +1074,44 @@ def test_targets_without_flux_warn_and_fail_strict_calibration():
             cancellation_floor=0.1,
             target_sd=target,
         )
+    assert evaluated["fit_status"].item() == "no_flux"
     # A relative target on a zero total asks for zero SD, which is met trivially.
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         relative = calibrate_native_b_amplitudes(flux, weights, target_relative_sd=0.1, strict=True, **kwargs)
     assert relative.diagnostics["status"].squeeze("source").sel(functional="EMPTY").item() == "zero"
+    assert relative.diagnostics["fit_status"].item() == "met"
+
+
+def test_relative_targets_on_a_zero_reference_keep_the_source_fit_from_being_met():
+    """With no cancellation floor, a cancelling total gives a relative target no scale."""
+    # Review example: flux +1 and -1 on two cells with correlation 0.9.  The
+    # mixed region's total is zero, so its 10% target asks for zero SD, but
+    # any amplitude gives it SD 0.1 * sqrt(0.2) once the single cell is met.
+    flux, weights, _, action = _two_cell_case([1.0, -1.0], [[1.0, 0.0], [1.0, 1.0]], ["SINGLE", "MIXED"])
+    kwargs = {"covariance": action, "target_relative_sd": 0.1, "statistic": "geometric-mean"}
+    with pytest.warns(
+        UserWarning, match="1 targets are relative targets on functionals with flux but a zero"
+    ):
+        result = calibrate_native_b_amplitudes(flux, weights, cancellation_floor=0.0, **kwargs)
+    diagnostics = result.diagnostics.squeeze("source")
+    assert float(result.amplitudes.squeeze()) == pytest.approx(0.1, rel=1e-12)
+    assert diagnostics["status"].sel(functional="SINGLE").item() == "met"
+    assert diagnostics["status"].sel(functional="MIXED").item() == "zero_reference"
+    assert diagnostics["total_status"].sel(functional="MIXED").item() == "cancellation"
+    assert float(diagnostics["target_sd"].sel(functional="MIXED")) == 0.0
+    assert float(diagnostics["achieved_sd"].sel(functional="MIXED")) == pytest.approx(0.1 * np.sqrt(0.2))
+    assert diagnostics["fit_status"].item() == "zero_reference"
+    assert np.isinf(float(diagnostics["fit_max_abs_log_residual"]))
+    with pytest.warns(UserWarning), pytest.raises(ValueError, match="zero_reference: .*functional=MIXED"):
+        calibrate_native_b_amplitudes(flux, weights, cancellation_floor=0.0, strict=True, **kwargs)
+    # A positive floor gives the cancelling total a scale, so its target is fitted.
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        floored = calibrate_native_b_amplitudes(flux, weights, cancellation_floor=0.1, **kwargs)
+    floored_status = floored.diagnostics["status"].squeeze("source").sel(functional="MIXED").item()
+    assert floored_status in {"met", "unmet"}
+    assert bool(floored.diagnostics["used_for_calibration"].sel(functional="MIXED").squeeze())
 
 
 def test_evaluation_on_a_subset_of_calibrated_months():

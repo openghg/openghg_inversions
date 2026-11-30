@@ -2123,8 +2123,8 @@ cpu = [
 
 [[package]]
 name = "openghg"
-version = "0.17.0.post953.dev0+b9a9d1f2"
-source = { git = "https://github.com/openghg/openghg.git?rev=b9a9d1f21f22d2f8dcca714283eb936c22338c57#b9a9d1f21f22d2f8dcca714283eb936c22338c57" }
+version = "0.20.0"
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "addict" },
     { name = "attrs" },
@@ -2171,6 +2171,10 @@ dependencies = [
     { name = "xarray" },
     { name = "xarray-validate" },
     { name = "zarr" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/85/41/047e77bb884ff9112aa74ae70c1e59e1c7698fb9a4da42655426c46ee3ee/openghg-0.20.0.tar.gz", hash = "sha256:8789b515c34da9179b2fa8326282ae2e614f7aaa5a4c4f733139345816fce70b", size = 409287, upload-time = "2026-11-25T10:06:29.933Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/69/c7/b37a23eb6d3ac516e57c24c9629fd8bbc4e4ef2839fc1ea203642ac828b7/openghg-0.20.0-py3-none-any.whl", hash = "sha256:e7251f124f235d7bf50d01edf7b85a948bd83d4e544e48efe9817dfd4ec31b5e", size = 508517, upload-time = "2026-11-25T10:06:28.687Z" },
 ]
 
 [[package]]
@@ -2278,7 +2282,7 @@ requires-dist = [
     { name = "numba", specifier = ">=0.59" },
     { name = "numpy", specifier = ">=2.0" },
     { name = "numpyro", extras = ["cpu"] },
-    { name = "openghg", git = "https://github.com/openghg/openghg.git?rev=b9a9d1f21f22d2f8dcca714283eb936c22338c57" },
+    { name = "openghg", specifier = ">=0.20.0" },
     { name = "openghg-defs", specifier = "!=0.0.13" },
     { name = "opt-einsum" },
     { name = "pandas", specifier = "<3.0" },

@@ -30,7 +30,8 @@ def bc_sensitivity(fp_and_data: dict, bc_basis: BoundaryBasis = nesw_basis) -> d
         New mapping and site datasets, sharing input storage where possible.
         Projected sensitivities have ``bc_region`` and ``time`` dimensions;
         Each sensitivity keeps its directional operand attributes (including
-        units) plus the basis ``bc_basis_*`` provenance attributes.
+        units) plus the basis ``bc_basis_*`` provenance attributes and any
+        site ``bc_time_method``.
         Centered operands remain spatial, without fitted boundary-period
         expansion. Inputs remain unchanged and lazy arrays remain lazy.
 
@@ -59,6 +60,9 @@ def bc_sensitivity(fp_and_data: dict, bc_basis: BoundaryBasis = nesw_basis) -> d
             sensitivity.attrs = dict(ds.bc_n.attrs)
             projected = {"H_bc": sensitivity}
         provenance = {key: value for key, value in site_basis.attrs.items() if key.startswith("bc_basis_")}
+        if "bc_time_method" in ds.attrs:
+            # Boundary timing belongs to the operands, so it travels with every projection.
+            provenance["bc_time_method"] = ds.attrs["bc_time_method"]
         for sensitivity in projected.values():
             sensitivity.attrs.update(provenance)
         result[site] = ds.assign(projected)

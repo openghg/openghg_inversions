@@ -241,7 +241,7 @@ def resolved_inputs(inputs, representation="split"):
 @pytest.mark.parametrize("species", ["co2", "o2"])
 def test_actual_resolved_kernel_counts_residual_once(inputs, species, compatible_provider):
     obs, fp, flux = resolved_inputs(inputs)
-    obs = obs.rename(
+    obs = obs.assign_attrs(platform="surface-insitu").rename(
         {
             "co2": "mf",
             "co2_repeatability": "mf_repeatability",
@@ -325,7 +325,7 @@ def test_invalid_inputs_fail_clearly(inputs, change, message):
     obs, fp, flux = inputs
     species, mode, transport = "co2", "integrated", None
     if change == "platform":
-        obs.attrs["platform"] = "flask"
+        obs.attrs["platform"] = "surface-flask"
     elif change == "species":
         species = "ch4"
     elif change == "mode":
@@ -438,14 +438,29 @@ def test_sparse_boundary_weights_through_surface_preparation(inputs, lazy):
 
 
 
-def test_resolved_acquisition_requests_history_and_complete_months(inputs, monkeypatch, compatible_provider):
+@pytest.mark.parametrize(("retain_temporal", "lag_count", "shift_days", "extra"), [
+    (False, 2, 0, False),
+    (True, 2, 0, True),
+    (True, 120, 4, False),
+])
+def test_resolved_acquisition_requests_history_and_complete_months(
+    inputs, monkeypatch, compatible_provider, retain_temporal, lag_count, shift_days, extra,
+):
     obs, fp, flux = resolved_inputs(inputs)
-    obs = obs.rename({"co2": "o2"})
+    shift = pd.Timedelta(days=shift_days)
+    obs = obs.rename({"co2": "o2"}).assign_coords(time=obs.time + shift)
+    resolved = fp.fp_time_resolved.isel(H_back=0, drop=True).expand_dims(H_back=np.arange(lag_count))
+    fp = fp.drop_dims("H_back").assign(fp_time_resolved=resolved).assign_coords(time=fp.time + shift)
+    ordinary_start = obs.indexes["time"][0] - pd.Timedelta(hours=lag_count)
     requests = []
+    retrieved = []
 
     def get_flux(**kwargs):
         requests.append(kwargs)
-        return {"a": SimpleNamespace(data=flux, metadata={})}
+        span = flux.sel(time=slice(pd.Timestamp(kwargs["start_date"]), None))
+        retrieved.append(span)
+        identity = {"uuid": f"retrieval-{len(requests)}", "dataversion": len(requests)}
+        return {source: SimpleNamespace(data=span, metadata=identity) for source in kwargs["sources"]}
 
     monkeypatch.setattr(acquisition, "get_flux_data", get_flux)
     monkeypatch.setattr(acquisition, "get_obs_data", lambda **kw: SimpleNamespace(data=obs, metadata={}))
@@ -456,14 +471,32 @@ def test_resolved_acquisition_requests_history_and_complete_months(inputs, monke
         domain="EUROPE",
         start_date="2020-01-01",
         end_date="2020-01-02",
-        flux_sources=["a"],
+        flux_sources=["a", "b"],
         use_bc=False,
-        surface_transport={"a": "time_resolved"},
+        surface_transport={"a": "time_resolved", "b": "time_resolved"},
+        retain_temporal_footprints=retain_temporal,
     )
+    assert all(request["include_previous_interval"] for request in requests)
     assert requests[0]["allow_older_flux"] is False
-    assert pd.Timestamp(requests[0]["start_date"]) == pd.Timestamp("2019-12-31 22:00")
+    assert pd.Timestamp(requests[0]["start_date"]) == ordinary_start
+    assert result.flux_data["a"] is retrieved[0]
+    assert result.provenance.flux["a"].uuid == "retrieval-1"
+    assert result.flux_data["a"].indexes["time"][0] == ordinary_start
+    assert len(requests) == (2 if extra else 1)
+    if extra:
+        assert pd.Timestamp(requests[1]["start_date"]) == pd.Timestamp("2019-12-01")
+        assert result.temporal_flux_data["a"] is retrieved[1]
+        assert result.provenance.temporal_flux["a"].uuid == "retrieval-2"
+        assert result.provenance.temporal_flux["a"].dataversion == 2
+        assert result.temporal_flux_data["a"].indexes["time"][0] == pd.Timestamp("2019-12-01")
+    else:
+        assert not result.temporal_flux_data
+    site = result.site_data["MHD"]
+    assert ("fp_temporal_aggregation" in site) == retain_temporal
+    if retain_temporal:
+        assert site.fp_temporal_aggregation.sizes["temporal_footprint"] == 1
+        assert site.temporal_source_footprint.values.tolist() == [0, 0]
     assert pd.Timestamp(requests[0]["end_date"]) - pd.Timedelta(seconds=2) + pd.Timedelta("1ns") == pd.Timestamp("2020-02-01")
-    assert result.flux_data["a"] is flux
 
 
 @pytest.mark.parametrize("representation", ["split", "legacy"])
@@ -504,6 +537,32 @@ def test_year_boundary_varying_flux_matches_independent_history_and_residual(inp
     # H_back 0/1 contract the current/previous hour; residual uses all January.
     expected = np.array([2.0 + 1.0, 2.1 + 2.0, 2.2 + 2.1]) + 5 * (2 + 0.1 * 743 / 2)
     np.testing.assert_allclose(result.mf_mod, expected, rtol=1.0e-14)
+
+
+@pytest.mark.parametrize("representation", ["split", "legacy"])
+def test_hourly_float32_surface_uses_bounded_numba_with_unit_conversion(inputs, monkeypatch, representation):
+    """Stock surface preparation uses the released kernel on the archive-style inputs."""
+    from openghg import analyse
+
+    obs, fp, flux = resolved_inputs(inputs, representation)
+    fp = fp.astype(np.float32)
+    names = ["fp_HiTRes"] if representation == "legacy" else ["fp_time_resolved", "fp_residual"]
+    for name in names:
+        fp[name] = (fp[name] * np.float32(1e-6)).assign_attrs(units="s km2 / mol")
+    flux["flux"] = (flux.flux * 1e6).astype(np.float32).transpose("lon", "lat", "time").assign_attrs(units="umol / m2 / s")
+    kernel = analyse.fp_x_flux_time_resolved_numba
+    calls = []
+
+    def record(*args, **kwargs):
+        result = kernel(*args, **kwargs)
+        calls.append((result.attrs["kernel"], kwargs["time_chunk"]))
+        return result
+
+    monkeypatch.setattr(analyse, "fp_x_flux_time_resolved_numba", record)
+    result = prepare_surface_site(obs, fp, {"a": flux}, species="co2", transport={"a": "time_resolved"})
+    assert calls == [("numba_block", 24)]
+    assert result.fp_x_flux.dims == ("lon", "lat", "time")
+    np.testing.assert_allclose(result.mf_mod, [14., 14., 14.], rtol=2e-6)
 
 
 def test_error_components_without_units_use_original_observation_units(inputs):

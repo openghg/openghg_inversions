@@ -75,7 +75,7 @@ _DATA_OPTION_NAMES = frozenset({
 _SITE_OPTION_NAMES = frozenset(field.name for field in fields(SiteOptions))
 _ACQUISITION_STRING_NAMES = frozenset({
     "bc_store", "obs_store", "footprint_store", "flux_store", "flux_domain", "fp_model", "fp_species",
-    "calibration_scale", "bc_input", "flux_non_finite_check", "boundary_reference_units",
+    "calibration_scale", "bc_input", "flux_non_finite_check", "boundary_reference_units", "bc_time_method",
 })
 _ACQUISITION_OPTION_NAMES = _SITE_OPTION_NAMES | _ACQUISITION_STRING_NAMES | {
     "surface_transport", "boundary_reference", "boundary_mass_tolerance",
@@ -717,6 +717,7 @@ class Co2NativePreparationConfig:
         use_bc: Whether to prepare boundary sensitivities.
         native_prior: Shared or per-source native fields used for coherent reduction and the affine map.
         aggregation_error_rank: Maximum stored rank, or None for exact covariance.
+        temporal_aggregation_stdev: Fractional hourly error scale relative to monthly RMS flux.
         bc_centering_weights_path: Optional netCDF weights for weighted boundaries.
     """
 
@@ -727,6 +728,7 @@ class Co2NativePreparationConfig:
     filters: Any = None
     averaging_error: bool = True
     aggregation_error_rank: int | None = 512
+    temporal_aggregation_stdev: float | None = None
     bc_centering_weights_path: Path | None = None
 
     @classmethod
@@ -783,6 +785,10 @@ class Co2NativePreparationConfig:
             result["filters"] = filters
         if "averaging_error" in preparation:
             result["averaging_error"] = _bool(preparation.pop("averaging_error"), f"{path}.averaging_error")
+        if "temporal_aggregation_stdev" in preparation:
+            result["temporal_aggregation_stdev"] = _number(
+                preparation.pop("temporal_aggregation_stdev"), f"{path}.temporal_aggregation_stdev", positive=True,
+            )
         if "aggregation_error_rank" in preparation:
             rank = preparation.pop("aggregation_error_rank")
             result["aggregation_error_rank"] = None if rank == "exact" else _positive_int(
@@ -853,6 +859,7 @@ def _acquisition(
         boundary_reference=result.get("boundary_reference"),
         boundary_reference_units=result.get("boundary_reference_units"),
         boundary_mass_tolerance=result.get("boundary_mass_tolerance"),
+        bc_time_method=result.get("bc_time_method", "release_time"),
     )
     for configured, producer in (
         ("boundary_reference", "reference"),
