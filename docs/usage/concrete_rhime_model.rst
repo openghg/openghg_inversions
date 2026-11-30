@@ -161,6 +161,14 @@ Select ``mismatch_model="fixed_error"`` to omit inferred mismatch error. Its
 likelihood scale uses the reported observation error and does not select
 ``min_error``.
 Historical fixed-error floors and disconnected sigma variables are not restored.
+Because nothing in its observation covariance is inferred, the model factors
+that covariance once when it is built, rather than at every density and
+gradient evaluation. With aggregation error, ``constant_data`` records these
+factors in place of the covariance, which the model no longer uses:
+``observation_covariance_cholesky`` for a dense covariance, or
+``observation_whitening_scale``, ``observation_whitened_factor`` and
+``observation_woodbury_cholesky`` for a low-rank one. The aggregation-error
+marginal variance is still recorded.
 
 The default priors are:
 
