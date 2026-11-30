@@ -5,7 +5,11 @@ import pandas as pd
 import pytest
 import xarray as xr
 
-from openghg_inversions.native_covariance import SeparableExponentialCovariance
+from openghg_inversions.native_covariance import (
+    ClassMixedExponentialCovariance,
+    GeodesicExponentialKernel,
+    SeparableExponentialCovariance,
+)
 from openghg_inversions.rhime.co2 import temporal_aggregation
 from openghg_inversions.rhime.co2.temporal_aggregation import (
     _hourly_gram,
@@ -68,7 +72,8 @@ def test_temporal_covariance_matches_mass_conserving_native_contrasts(grid, monk
 
     monkeypatch.setattr(temporal_aggregation, "_read_footprint_block", record_read)
     got = temporal_aggregation_covariance(
-        template=template, site_data=data, flux_data=fluxes, spatial=spatial, observation_units="ppm",
+        template=template, site_data=data, flux_data=fluxes, spatial={"a": spatial, "b": spatial},
+        observation_units="ppm",
     )
     assert sorted(footprint_reads) == [times[0], times[0], times[1]]
     timings = capsys.readouterr().out
@@ -146,7 +151,10 @@ def test_padded_lags_do_not_extend_short_source_months(invalid_hourly_value):
             coords={"time": time, **grid},
         )
     spatial = SeparableExponentialCovariance(site.lat, site.lon)
-    args = dict(template=template, site_data={"A": site}, flux_data=flux, spatial=spatial, observation_units="ppm")
+    args = dict(
+        template=template, site_data={"A": site}, flux_data=flux, spatial={"short": spatial, "long": spatial},
+        observation_units="ppm",
+    )
     if invalid_hourly_value:
         with pytest.raises(ValueError, match="Temporal footprint response must be finite"):
             temporal_aggregation_covariance(**args)
@@ -155,3 +163,60 @@ def test_padded_lags_do_not_extend_short_source_months(invalid_hourly_value):
     hours_per_month = 31 * 24
     expected = 7 - (2**2 + 3**2 + 2**2) / hours_per_month
     np.testing.assert_allclose(got.item(), expected)
+
+
+def test_each_source_innovation_uses_its_own_kernel():
+    """Separable and class-mixed geodesic sources each contribute through their own native kernel."""
+    grid = {"lat": [50.0, 51.0], "lon": [-1.0, 0.0, 1.0]}
+    shape = (2, 3)
+    hours = pd.date_range("2020-01-01", "2020-02-01", freq="h", inclusive="left")
+    times = pd.DatetimeIndex(["2020-01-10T05", "2020-01-10T06"])
+    rng = np.random.default_rng(1091)
+    fields = rng.uniform(size=(1, 2, *shape, 2))
+    site = xr.Dataset(
+        {"fp_temporal_aggregation": (("temporal_footprint", "time", "lat", "lon", "temporal_lag"), fields)},
+        coords={"temporal_source": ["ff", "bio"], "temporal_source_footprint": ("temporal_source", [0, 0]),
+                "temporal_lag_count": ("temporal_footprint", [2]), "time": times, "temporal_lag": [0, 1], **grid},
+    )
+    reference = {source: rng.normal(size=(len(hours), *shape)) * 1e-6 for source in ("ff", "bio")}
+    fluxes = {
+        source: xr.Dataset({"flux": (("time", "lat", "lon"), values, {"units": "mol / m2 / s"})},
+                           coords={"time": hours, **grid})
+        for source, values in reference.items()
+    }
+    labels = pd.MultiIndex.from_arrays([["A", "A"], times], names=("site", "time"))
+    template = xr.DataArray(
+        np.zeros((2, 2)), dims=("observation", "observation_col"),
+        coords={
+            **xr.Coordinates.from_pandas_multiindex(labels, "observation"),
+            **xr.Coordinates.from_pandas_multiindex(labels.set_names(["site_col", "time_col"]), "observation_col"),
+        },
+        attrs={"units": "ppm^2"},
+    )
+    latitude, longitude = site.lat, site.lon
+    classes = xr.DataArray([[1, 1, 2], [1, 2, 2]], dims=("lat", "lon"), coords=grid)
+    spatial = {
+        "bio": SeparableExponentialCovariance(latitude, longitude, sigma=0.4, correlation_length=2.0),
+        "ff": ClassMixedExponentialCovariance(
+            latitude, longitude, class_labels=classes, class_kernels={1: GeodesicExponentialKernel(150.0)},
+            sigma=0.3, correlation_length=1.0,
+        ),
+    }
+    got = temporal_aggregation_covariance(
+        template=template, site_data={"A": site}, flux_data=fluxes, spatial=spatial, observation_units="ppm",
+    )
+
+    ncell = int(np.prod(shape))
+    fp = np.zeros((len(hours), 2, ncell))
+    for row, time in enumerate(times):
+        for age in range(2):
+            fp[hours.get_loc(time - pd.Timedelta(hours=age)), row] = fields[0, row, :, :, age].ravel()
+    contrast = fp - fp.mean(axis=0)
+    impulses = xr.DataArray(np.eye(ncell).reshape(ncell, *shape), dims=("cell", "lat", "lon"), coords=grid)
+    expected = np.zeros((2, 2))
+    for source, kernel in spatial.items():
+        dense = kernel.apply(impulses).values.reshape(ncell, ncell)
+        rms_ppm = np.sqrt((reference[source] ** 2).mean(axis=0)).ravel() * 1e6
+        scaled = contrast * rms_ppm
+        expected += np.einsum("hrc,cd,hsd->rs", scaled, dense, scaled)
+    xr.testing.assert_allclose(got, template.copy(data=expected))

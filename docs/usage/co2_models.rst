@@ -900,7 +900,11 @@ Set ``temporal_aggregation_stdev`` under ``[data.preparation]`` to include
 fixed hourly flux uncertainty around the monthly scaling field. The value
 is a fractional standard deviation relative to each cell and source's
 monthly RMS hourly reference flux. The hourly innovations use the spatial
-correlation lengths from ``native_prior``. They are independent across
+kernel shape from ``native_prior``: the shared prior's correlation lengths,
+or with ``native_prior.sources`` each source's own kernel, separable or
+class-mixed geodesic with its class labels, rescaled to
+``temporal_aggregation_stdev``. Geodesic sources reuse the dense class
+blocks already built for the prior. The innovations are independent across
 hours and sources before subtracting the cell's mean innovation in each
 emission calendar month. This preserves monthly flux mass per cell and
 source, including across country masks. The mean forward calculation still
@@ -924,9 +928,6 @@ reports country totals conditional on the retained flux state. Custom preparatio
 that also provide country functionals use the combined covariance for complete
 country conditioning. Omit the setting to
 prepare spatial aggregation error alone.
-Temporal aggregation error is not yet available with per-source native
-priors; configuration rejects ``temporal_aggregation_stdev`` together with a
-``native_prior.sources`` table.
 
 Boundary representation
 """""""""""""""""""""""
