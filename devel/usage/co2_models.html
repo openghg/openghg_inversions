@@ -973,36 +973,41 @@ first loads the JAX backend. The trace’s <code class="docutils literal notrans
 <td><p><code class="docutils literal notranslate"><span class="pre">false</span></code></p></td>
 <td><p>Boolean.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sample_prior_predictive</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">save_log_likelihood</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
+<td><p>Boolean. Set to <code class="docutils literal notranslate"><span class="pre">false</span></code> to skip computing and saving the posterior log likelihood.</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sample_prior_predictive</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">true</span></code></p></td>
 <td><p>Boolean or non-negative integer number of prior-predictive samples.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sample_posterior_predictive</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sample_posterior_predictive</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;y&quot;]</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">[&quot;y&quot;]</span></code></p></td>
 <td><p>Boolean or list of non-empty variable names. For inferred fixed OU,
 listed names are restricted to <code class="docutils literal notranslate"><span class="pre">&quot;y&quot;</span></code> and <code class="docutils literal notranslate"><span class="pre">&quot;concentration&quot;</span></code>.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">target_accept</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">target_accept</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0.8</span></code> for ordinary NUTS</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0.95</span></code></p></td>
 <td><p>Number strictly between zero and one. Inferred fixed-OU amplitudes use
 the separate controls below instead. With fixed OU amplitudes it tunes
 the cached state step (linked default 0.95).</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">sigma_target_accept</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">sigma_target_accept</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0.8</span></code></p></td>
 <td><p>Not available</p></td>
 <td><p>CO2 inferred fixed-OU only; number strictly between zero and one.</p></td>
 </tr>
-<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">state_target_accept</span></code></p></td>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">state_target_accept</span></code></p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">0.9</span></code> (inferred); <code class="docutils literal notranslate"><span class="pre">target_accept</span></code> or <code class="docutils literal notranslate"><span class="pre">0.8</span></code> (fixed)</p></td>
 <td><p>Not available</p></td>
 <td><p>CO2 fixed-OU only; used when flux, boundary or offset states exist.
 Fixed amplitudes accept this or <code class="docutils literal notranslate"><span class="pre">target_accept</span></code>, not both.</p></td>
 </tr>
-<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">random_seed</span></code></p></td>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">random_seed</span></code></p></td>
 <td><p>Not set</p></td>
 <td><p>Not set</p></td>
 <td><p>Non-negative integer, applied to both posterior and
@@ -1925,8 +1930,11 @@ transform Jacobians; it does not refactor the observation covariance during
 state trajectories. Prepared observations, covariance, designs and activity
 masks must remain fixed; rebuild the recipe to replace them.</p>
 <p><code class="docutils literal notranslate"><span class="pre">log_likelihood.y</span></code> contains one normalized scalar per <code class="docutils literal notranslate"><span class="pre">(chain,</span> <span class="pre">draw)</span></code> for
-the complete observation vector. Its <code class="docutils literal notranslate"><span class="pre">rhime_likelihood_scope</span></code> is
-<code class="docutils literal notranslate"><span class="pre">joint_observation_vector</span></code>; it is unsuitable for pointwise LOO or WAIC.
+the complete observation vector. With fixed amplitudes, the runner evaluates
+the same normalized quadratic used during sampling on the retained draws.
+Its <code class="docutils literal notranslate"><span class="pre">rhime_likelihood_scope</span></code> is <code class="docutils literal notranslate"><span class="pre">joint_observation_vector</span></code>; it is unsuitable
+for pointwise LOO or WAIC. Set <code class="docutils literal notranslate"><span class="pre">sampling.save_log_likelihood</span> <span class="pre">=</span> <span class="pre">false</span></code> to omit
+the group while still saving posterior draws and sampler diagnostics.
 Both predictive groups contain complete correlated observation vectors and
 carry the same joint scope and concentration units. Prediction can be disabled
 independently through the sampling configuration.</p>

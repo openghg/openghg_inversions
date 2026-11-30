@@ -3600,13 +3600,16 @@ requested conditional affine products, with configured files written.</p>
 
 <dl class="py function">
 <dt class="sig sig-object py" id="openghg_inversions.rhime.sample_rhime_model">
-<span class="sig-name descname"><span class="pre">sample_rhime_model</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">model_build_result</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sampler</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.rhime.sample_rhime_model" title="Link to this definition">#</a></dt>
+<span class="sig-name descname"><span class="pre">sample_rhime_model</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">model_build_result</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">sampler</span></span></em>, <em class="sig-param"><span class="keyword-only-separator o"><abbr title="Keyword-only parameters separator (PEP 3102)"><span class="pre">*</span></abbr></span></em>, <em class="sig-param"><span class="n"><span class="pre">fixed_ou_logp</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.rhime.sample_rhime_model" title="Link to this definition">#</a></dt>
 <dd><p>Sample a built RHIME graph at the named sampler boundary.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>model_build_result</strong> (<a class="reference internal" href="openghg_inversions.rhime.builders.html#openghg_inversions.rhime.builders.RhimeModelBuildResult" title="openghg_inversions.rhime.builders.RhimeModelBuildResult"><em>RhimeModelBuildResult</em></a>) – Concrete graph and semantic variable roles.</p></li>
 <li><p><strong>sampler</strong> (<a class="reference internal" href="openghg_inversions.inference.sampling.html#openghg_inversions.inference.sampling.RhimeSampler" title="openghg_inversions.inference.sampling.RhimeSampler"><em>RhimeSampler</em></a>) – Configured sampler used for posterior and predictive draws.</p></li>
+<li><p><strong>fixed_ou_logp</strong> (<em>TensorVariable</em><em> | </em><em>None</em>) – Normalized observed log likelihood of a cached fixed
+covariance. When given, the retained draws’ saved likelihood
+evaluates this expression instead of the observed variable’s graph.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
