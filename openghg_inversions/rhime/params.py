@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, get_args, get_type_hints
 
 from openghg_inversions.basis.boundary import BOUNDARY_BASIS_ALGORITHMS, boundary_basis
-from openghg_inversions.basis.options import FluxBasisOptions
+from openghg_inversions.basis.options import FluxBasisOptions, RegionClassOptions
 from openghg_inversions.rhime._resources import resolve_resource_paths
 from openghg_inversions.filters import validate_filter_options
 from openghg_inversions.flux_sanitization import FluxNonFiniteCheck
@@ -157,6 +157,7 @@ class OptionGroup:
 # Option groups nested inside ``DataConfig``; register new groups here.
 DATA_OPTION_GROUPS: tuple[OptionGroup, ...] = (
     OptionGroup("bc_basis", BcBasisOptions),
+    OptionGroup("region_classes", RegionClassOptions),
 )
 
 
@@ -351,6 +352,8 @@ class DataConfig(FluxBasisOptions):
             ))
         remaining["bc_basis"] = BcBasisOptions.from_params(
             remaining.get("bc_basis", {}), active=remaining.get("use_bc", cls.use_bc))
+        if remaining.get("region_classes") is not None:
+            remaining["region_classes"] = RegionClassOptions.from_params(remaining["region_classes"])
         remaining["sites"] = as_list(remaining["sites"])
         site_options = SiteOptions.from_inputs(**{
             f.name: remaining.pop(f.name) for f in fields(SiteOptions) if f.name in remaining
@@ -369,11 +372,14 @@ class DataConfig(FluxBasisOptions):
         """Return these choices as external options that :meth:`from_params` reads back.
 
         Site selectors are flattened to their option names; option groups are
-        nested mappings. Values are borrowed.
+        nested mappings, or None when an optional group is unselected. Values
+        are borrowed.
         """
         params = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "site_options"}
         params.update({f.name: getattr(self.site_options, f.name) for f in fields(SiteOptions)})
-        params.update({group.key: getattr(self, group.key).to_params() for group in DATA_OPTION_GROUPS})
+        for group in DATA_OPTION_GROUPS:
+            options = getattr(self, group.key)
+            params[group.key] = None if options is None else options.to_params()
         return params
 
 
