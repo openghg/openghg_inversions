@@ -12,6 +12,7 @@ from pint.errors import PintError
 from openghg_inversions.array_ops import to_dense
 from openghg_inversions.boundary_sensitivity import BoundaryRepresentation
 
+from ._merged_schema import _check_unit_scale
 from ._units import mole_fraction_unit_scale
 
 #: How boundary concentrations are timed for each native release and curtain cell.
@@ -82,7 +83,7 @@ def _boundary_intervals(bc: xr.Dataset, period: str) -> tuple[np.ndarray, np.nda
         ends = (source_times + offset).to_numpy(dtype="datetime64[ns]")
     except (ValueError, TypeError, OverflowError) as exc:
         raise ValueError(f"Invalid boundary interval period {period!r}.") from exc
-    if np.isnat(ends).any() or (ends <= starts).any() or (ends[:-1] > starts[1:]).any():
+    if not len(starts) or np.isnat(ends).any() or (ends <= starts).any() or (ends[:-1] > starts[1:]).any():
         raise ValueError("Boundary intervals must have finite, positive, nonoverlapping support.")
     return starts.astype("int64"), ends.astype("int64")
 
@@ -216,6 +217,35 @@ def mean_age_history_start(fp: xr.Dataset) -> pd.Timestamp:
         lag = fp.time - (maximum.astype("float64") * _NANOSECONDS_PER_HOUR).astype("timedelta64[ns]")
         earliest = min(earliest, pd.Timestamp(lag.min().compute().values))
     return earliest
+
+
+def mean_age_boundary_sensitivities(bc: xr.Dataset, fp: xr.Dataset) -> xr.Dataset:
+    """Compute ordinary per-cell boundary sensitivities at lagged release times.
+
+    Args:
+        bc: Boundary concentrations on interval-start time labels.
+        fp: Native transport with particle weights and mean particle ages.
+
+    Returns:
+        Absolute directional contributions in mol/mol.
+
+    Raises:
+        ValueError: If curtain grids differ or active cells lack valid ages or coverage.
+    """
+    if "time_period" not in bc.attrs:
+        raise ValueError("BC time_period must declare forward-fill coverage.")
+    starts, ends = _boundary_intervals(bc, bc.attrs["time_period"])
+    operands = {}
+    for direction in "nesw":
+        weight = fp[f"particle_locations_{direction}"]
+        concentration = bc[f"vmr_{direction}"].transpose(*weight.dims)
+        xr.align(concentration, weight, join="exact", copy=False, exclude=["time"])
+        lagged = _mean_age_concentration(
+            concentration, weight, _age_hours(fp, direction), starts=starts, ends=ends,
+        )
+        scale = mole_fraction_unit_scale(concentration.attrs["units"], context="boundary")
+        operands[f"bc_{direction}"] = (weight * lagged * scale).assign_attrs(units="mol/mol")
+    return xr.Dataset(operands)
 
 
 def baseline_reference_sensitivities(
@@ -420,8 +450,8 @@ def select_boundary_representation(
 ) -> dict[str, xr.Dataset]:
     """Give every site dataset the requested boundary representation.
 
-    Surface acquisition keeps centered operands, so one merged dataset can feed
-    either preparation. Ordinary preparation collapses them exactly to
+    An explicit centered acquisition can feed either preparation. Ordinary
+    preparation collapses the centered operands to
     ``bc_<d> = bc_anomaly_<d> + bc_reference * bc_mass_<d>`` in float64,
     in the anomaly units; the reference cancels. Centered preparation keeps
     them unchanged. Input datasets are borrowed and never modified. Sites
@@ -440,7 +470,8 @@ def select_boundary_representation(
 
     Raises:
         ValueError: If the representation is unknown, or centered operands are
-            requested from a site that has only absolute boundary sensitivities.
+            requested from a site that has only absolute boundary sensitivities,
+            or if recombination operands have incompatible units.
     """
     if representation not in get_args(BoundaryRepresentation):
         raise ValueError(f"boundary_representation must be one of {get_args(BoundaryRepresentation)!r}.")
@@ -456,12 +487,24 @@ def select_boundary_representation(
             result[site] = dataset
             continue
         reference = dataset["bc_reference"]
-        absolute = {
-            f"bc_{d}": (dataset[f"bc_anomaly_{d}"] + reference * dataset[f"bc_mass_{d}"]).assign_attrs(
-                units=dataset[f"bc_anomaly_{d}"].attrs["units"]
-            )
-            for d in "nesw"
-        }
+        reference_name = f"site_data[{site!r}].bc_reference"
+        reference_units = reference.attrs.get("units")
+        _check_unit_scale(reference_units, "mol/mol", name=reference_name, allow_scaled_units=True)
+        reference_units = cast(str, reference_units)
+        if "mf" in dataset:
+            _check_unit_scale(reference_units, dataset.mf.attrs.get("units"), name=reference_name)
+        reference = reference.astype("float64", copy=False)
+        absolute = {}
+        for direction in "nesw":
+            anomaly = dataset[f"bc_anomaly_{direction}"]
+            mass = dataset[f"bc_mass_{direction}"]
+            units = anomaly.attrs.get("units")
+            _check_unit_scale(units, reference_units, name=f"site_data[{site!r}].{anomaly.name}")
+            _check_unit_scale(mass.attrs.get("units"), "1", name=f"site_data[{site!r}].{mass.name}")
+            absolute[f"bc_{direction}"] = (
+                anomaly.astype("float64", copy=False)
+                + reference * mass.astype("float64", copy=False)
+            ).assign_attrs(units=units)
         operands = [f"{prefix}_{d}" for prefix in ("bc_anomaly", "bc_mass") for d in "nesw"]
         collapsed = dataset.drop_vars([*operands, "bc_reference"]).assign(absolute)
         collapsed.attrs = {key: value for key, value in dataset.attrs.items() if key != "boundary_representation"}

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import pytensor
 
-from openghg_inversions.correlated_state import CorrelatedLognormalPrior, CorrelatedPrior
+from openghg_inversions.correlated_state import CorrelatedPrior
 from openghg_inversions.models.boundary import AnomalyScalingChoice, RawCenteredSensitivity
 from openghg_inversions.models.fixed_ou import add_fixed_ou_gaussian_likelihood
 from openghg_inversions.models.outer_flux import OuterFluxChoice
@@ -123,7 +123,7 @@ def test_linked_config_independent_species_corrections_and_one_flux_state(monkey
         prepared, boundary_operands={channel: _operands(_native(prepared, channel)) for channel in ("co2", "o2")},
     )
     kwargs = _kwargs(prepared)
-    prior = CorrelatedPrior.from_lognormal(prepared.retained_prior)
+    prior = prepared.retained_prior
     expected_boundary, channels = {}, {}
     for channel, sd in (("co2", 0.2), ("o2", 0.003)):
         mean_shift_prior = {"pdf": "normal", "mu": 0.0, "sigma": sd}
@@ -186,14 +186,15 @@ def test_configured_outer_flux_matches_python_option(cached):
     request = {
         "model": {
             "boundary": {"type": "anomaly_scaling", "scale_sd": 0.3, "mean_shift_prior": mean_shift_prior},
-            "outer_flux": {"mode": "fixed", "outer_groups": ["outer"]},
+            "outer_flux": {"mode": "marginalise", "outer_groups": ["outer"]},
         },
         "likelihood": likelihood,
     }
     choices = Co2ModelConfig.from_params(load_co2_params(params=request)).model_arguments()
-    assert choices["outer_flux"] == OuterFluxChoice("fixed", ("outer",))
+    assert choices["outer_flux"] == OuterFluxChoice("marginalise", ("outer",))
     built, _ = build_co2_inference(prepared, choices)
-    assert json.loads(json.dumps(built.output_contract.metadata))["outer_flux_mode"] == "fixed"
+    metadata = json.loads(json.dumps(built.output_contract.metadata))
+    assert metadata["outer_flux_mode"] == "marginalise"
 
     prior = CorrelatedPrior(inv.alpha_prior_mean, inv.alpha_prior_covariance, covariance_dim="region_cov")
     expected = build_co2_model(
@@ -204,7 +205,7 @@ def test_configured_outer_flux_matches_python_option(cached):
         observation_error=inv.mf_error,
         aggregation_error=resolve_aggregation_error(inv, prepared.aggregation_error_mode),
         boundary=AnomalyScalingChoice(mean_shift_prior, 0.3).bind(inv.mf, RawCenteredSensitivity.validate(inv)),
-        outer_flux=OuterFluxChoice("fixed", ("outer",)),
+        outer_flux=OuterFluxChoice("marginalise", ("outer",)),
         **(
             {"likelihood_builder": add_fixed_ou_gaussian_likelihood,
              "likelihood_kwargs": {k: v for k, v in likelihood.items() if k != "kind"}}
@@ -223,7 +224,7 @@ def test_linked_configured_outer_flux_matches_python_option(monkeypatch, cached)
     prepared = replace(
         prepared,
         boundary_operands={channel: _operands(_native(prepared, channel)) for channel in ("co2", "o2")},
-        retained_prior=CorrelatedLognormalPrior(
+        retained_prior=CorrelatedPrior(
             prepared.retained_prior.mean.assign_coords(
                 basis_group=(prepared.retained_prior.state_dim, ["inner", "inner", "outer", "outer", "outer"]),
             ),
@@ -271,7 +272,7 @@ def test_linked_configured_outer_flux_matches_python_option(monkeypatch, cached)
 @pytest.mark.parametrize(
     "outer, match",
     [
-        ({"mode": "multiplicative", "outer_groups": ["outer"]}, 'must be "fixed"'),
+        ({"mode": "multiplicative", "outer_groups": ["outer"]}, 'must be "fixed" or "marginalise"'),
         ({"mode": "fixed"}, "outer_groups"),
         ({"mode": "fixed", "outer_groups": "outer"}, "list of strings"),
         ({"mode": "fixed", "outer_groups": ["outer"], "level_sd": 1.0}, "Unknown"),
@@ -298,7 +299,7 @@ def test_outer_flux_selectors_survive_co2_preparation_and_saving(tmp_path, label
         reduction = replace(reduction, retained_mean=mean.assign_coords(
             basis_group=(state, groups), source=(state, sources),
         ))
-    prepare_co2_inputs(canonical, reduction).save(tmp_path / "prepared.nc")
+    prepare_co2_inputs(canonical, reduction, aggregation_error_rank=None).save(tmp_path / "prepared.nc")
     inv = Co2PreparedInputs.load(tmp_path / "prepared.nc").inv_inputs
     prior = CorrelatedPrior(inv.alpha_prior_mean, inv.alpha_prior_covariance, covariance_dim="region_cov")
     # The fixture's states are all correlated, so only the selector labels are checked here.
@@ -317,12 +318,12 @@ def test_outer_flux_selectors_survive_linked_preparation_and_saving():
     inputs = _inputs()
     prior = inputs["retained_prior"]
     groups = ["inner", "inner", "outer", "outer", "outer"]
-    inputs["retained_prior"] = CorrelatedLognormalPrior(
+    inputs["retained_prior"] = CorrelatedPrior(
         prior.mean.assign_coords(basis_group=(prior.state_dim, groups)), prior.arithmetic_covariance,
     )
     prepared = Co2O2PreparedInputs.from_datatree(prepare_co2_o2_inputs(**inputs).to_datatree())
     states = OuterFluxChoice("fixed", ("outer",), ("ocean",)).resolve_states(
-        CorrelatedPrior.from_lognormal(prepared.retained_prior)
+        prepared.retained_prior
     )
     ocean = np.char.lower(prepared.retained_prior.mean["source"].values.astype(str)) == "ocean"
     outer = np.array(groups) == "outer"
@@ -332,14 +333,14 @@ def test_outer_flux_selectors_survive_linked_preparation_and_saving():
 def test_toml_outer_flux_choice_is_the_python_choice():
     request = tomllib.loads("""
         [model.outer_flux]
-        mode = "fixed"
+        mode = "marginalise"
         outer_groups = ["outer"]
         fixed_sources = ["ocean"]
         [likelihood]
         kind = "additive_sigma"
     """)
     config = Co2ModelConfig.from_params(load_co2_params(params=request))
-    assert config.outer_flux == OuterFluxChoice("fixed", ("outer",), ("ocean",))
+    assert config.outer_flux == OuterFluxChoice("marginalise", ("outer",), ("ocean",))
 
 
 def test_partial_outer_flux_overrides_merge_with_the_base_table():
@@ -369,7 +370,7 @@ def test_full_run_protects_consumed_request_before_model_resolution(tmp_path, mo
     destination = source if alias == "direct" else tmp_path / "trace.nc"
     facts = {"start_date": "2020-01-01", "end_date": "2020-02-01", "domain": "EUROPE"}
     request = {
-        "prepared_inputs": facts,
+        "data": facts,
         "likelihood": {"kind": "additive_sigma"},
         "outputs": {"output_format": "basic", "save_trace": str(destination)},
     }
@@ -377,7 +378,7 @@ def test_full_run_protects_consumed_request_before_model_resolution(tmp_path, mo
         source.write_text(json.dumps(request), encoding="utf-8")
     else:
         source.write_text(
-            "[prepared_inputs]\n" + "\n".join(f"{key} = {json.dumps(value)}" for key, value in facts.items())
+            "[data]\n" + "\n".join(f"{key} = {json.dumps(value)}" for key, value in facts.items())
             + '\n[likelihood]\nkind = "additive_sigma"\n[outputs]\noutput_format = "basic"\nsave_trace = '
             + json.dumps(str(destination)) + "\n", encoding="utf-8",
         )
@@ -398,7 +399,7 @@ def test_full_run_mapping_request_adds_no_file_to_protected_inputs(tmp_path, mon
     from openghg_inversions.rhime.co2 import execution
 
     request = {
-        "prepared_inputs": {"start_date": "2020-01-01", "end_date": "2020-02-01", "domain": "EUROPE"},
+        "data": {"start_date": "2020-01-01", "end_date": "2020-02-01", "domain": "EUROPE"},
         "likelihood": {"kind": "additive_sigma"},
         "outputs": {"output_format": "basic", "save_trace": str(tmp_path / "trace.nc")},
     }

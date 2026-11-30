@@ -29,10 +29,13 @@ import xarray as xr
 
 from openghg_inversions._serialization_codecs import _copy_json_mapping, _decode_json_mapping
 from openghg_inversions.array_ops import concat_gather_data_arrays, select_gathered_data_array, to_dense
-from openghg_inversions.correlated_state import CorrelatedLognormalPrior
+from openghg_inversions.correlated_state import CorrelatedPrior
+from openghg_inversions.inversion_data.o2n2 import (
+    MOLE_FRACTION, O2_OBSERVABLE_ATTR, O2_OBSERVABLE_PROVENANCE_KEY, DeltaO2N2Declaration,
+)
 from openghg_inversions.observation_error import (
     AGGREGATION_ERROR_COVARIANCE,
-    AggregationError,
+    ObservationCovariance,
     resolve_aggregation_error,
 )
 
@@ -48,7 +51,7 @@ from openghg_inversions.serialization import (
 
 
 CO2_O2_PREPARED_INPUTS_SCHEMA = "openghg_inversions.co2_o2_prepared_inputs"
-CO2_O2_PREPARED_INPUTS_SCHEMA_VERSION = 5
+CO2_O2_PREPARED_INPUTS_SCHEMA_VERSION = 6
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -89,7 +92,9 @@ class Co2O2PreparedInputs:
             block order ``[[CO2, CO2/O2], [CO2/O2.T, O2]]``; per-axis unit
             coordinates describe mixed-unit entries.
         retained_prior: Correlated prior over shared GPP/TER/FF and separate
-            CO2- and O2-ocean retained states.
+            CO2- and O2-ocean retained states. It owns the arithmetic moments,
+            each state's marginal family, any latent-correlation floor and the
+            solved latent correlation, which the linked runners reuse.
         provenance: JSON-serializable preparation and data provenance.
         boundary_sensitivity: Optional mapping keyed by co2 and o2, containing
             native-channel H_bc arrays (observation, boundary state).
@@ -109,8 +114,8 @@ class Co2O2PreparedInputs:
     o2_sensitivity: xr.DataArray
     o2_co2_flux_ratio: xr.DataArray | None
     o2_co2_flux_ratio_unavailable_reason: str | None
-    aggregation_error: AggregationError
-    retained_prior: CorrelatedLognormalPrior
+    aggregation_error: ObservationCovariance
+    retained_prior: CorrelatedPrior
     provenance: Mapping[str, Any] = field(default_factory=dict)
     boundary_sensitivity: Mapping[str, xr.DataArray] = field(default_factory=dict)
     independent_error_sd: xr.DataArray | None = None
@@ -151,6 +156,9 @@ class Co2O2PreparedInputs:
                 "arithmetic_covariance": self.retained_prior.arithmetic_covariance,
             },
         }
+        if not self.retained_prior.is_lognormal:
+            arrays["retained_prior"]["marginal"] = self.retained_prior.marginal
+            arrays["retained_prior"]["latent_correlation"] = self.retained_prior.latent_correlation
         if self.o2_co2_flux_ratio is not None:
             arrays["flux_ratio"] = {"o2_co2_flux_ratio": self.o2_co2_flux_ratio}
         if self.independent_error_sd is not None:
@@ -176,6 +184,10 @@ class Co2O2PreparedInputs:
         datasets["retained_prior"].attrs.update(
             state_dim=self.retained_prior.state_dim, covariance_dim=self.retained_prior.covariance_dim
         )
+        if not self.retained_prior.is_lognormal:
+            datasets["retained_prior"].attrs["latent_correlation_repair_json"] = json.dumps(
+                self.retained_prior.latent_correlation_repair, sort_keys=True, allow_nan=False
+            )
         tree = xr.DataTree.from_dict(datasets)
         tree.attrs = {
             "schema": CO2_O2_PREPARED_INPUTS_SCHEMA,
@@ -190,14 +202,15 @@ class Co2O2PreparedInputs:
         """Restore versioned inputs and their saved intercept.
 
         Args:
-            tree: Tree using the dedicated CO2/O2 prepared-input schema.
-                Only the current format is accepted; prepare older inputs again.
+            tree: Tree using the dedicated CO2/O2 prepared-input schema. A
+                copula retained prior includes its marginals, solved latent
+                correlation and repair record.
 
         Returns:
             Validated scientific inputs. Observations, fixed intercept, dense
-            covariance, prior moments, ocean-loading slices, available ratio
-            values, and independent error are materialized for validation;
-            sensitivity payloads may otherwise remain lazy.
+            covariance, prior moments and marginals, ocean-loading slices,
+            available ratio values, and independent error are materialized for
+            validation. Sensitivity payloads may otherwise remain lazy.
 
         Raises:
             KeyError: If a required node or scientific variable is absent.
@@ -206,7 +219,11 @@ class Co2O2PreparedInputs:
         if tree.attrs.get("schema") != CO2_O2_PREPARED_INPUTS_SCHEMA:
             raise ValueError(f"Expected Co2O2PreparedInputs schema {CO2_O2_PREPARED_INPUTS_SCHEMA!r}.")
         version = tree.attrs.get("schema_version")
-        if isinstance(version, bool) or not isinstance(version, Integral) or version != CO2_O2_PREPARED_INPUTS_SCHEMA_VERSION:
+        if (
+            isinstance(version, bool)
+            or not isinstance(version, Integral)
+            or version != CO2_O2_PREPARED_INPUTS_SCHEMA_VERSION
+        ):
             raise ValueError(
                 f"Expected Co2O2PreparedInputs schema_version {CO2_O2_PREPARED_INPUTS_SCHEMA_VERSION}; "
                 f"got {version!r}; prepare again."
@@ -234,14 +251,7 @@ class Co2O2PreparedInputs:
                 raise ValueError(f"Declared MultiIndexes do not match CF coordinates in node {name!r}.")
             datasets[name] = decode_cf_multiindexes(dataset, indexes) if indexes else dataset
         provenance = _decode_json_mapping(tree.attrs.get("provenance_json"), "Serialized CO2/O2 provenance")
-        prior_data = datasets["retained_prior"]
-        prior = CorrelatedLognormalPrior(
-            _stored_array(prior_data, "arithmetic_mean"),
-            _stored_array(prior_data, "arithmetic_covariance"),
-            covariance_dim=prior_data.attrs["covariance_dim"],
-        )
-        if prior.state_dim != prior_data.attrs["state_dim"]:
-            raise ValueError("Serialized retained-prior state_dim does not match its arithmetic mean.")
+        prior = _stored_retained_prior(datasets["retained_prior"])
         joint = datasets["joint"]
         aggregation_error = resolve_aggregation_error(
             joint, "dense", output_dim="observation", covariance_dim="observation_cov"
@@ -545,6 +555,50 @@ def _validate_prepared_inputs(prepared: Co2O2PreparedInputs) -> None:
     _validate_independent_error(observations, prepared.independent_error_sd, materialize=True)
 
 
+def _stored_retained_prior(prior_data: xr.Dataset) -> CorrelatedPrior:
+    """Rebuild the saved retained prior without solving its copula again.
+
+    All-lognormal priors are rebuilt from their arithmetic moments. Copula
+    priors reuse their saved latent correlation, which must reproduce the
+    saved covariance through the saved marginals.
+
+    Args:
+        prior_data: Decoded ``retained_prior`` node.
+
+    Returns:
+        The validated retained prior.
+
+    Raises:
+        ValueError: If the node's metadata or contents are invalid, or a
+            copula prior was saved without its latent correlation.
+    """
+    mean = _stored_array(prior_data, "arithmetic_mean")
+    covariance = _stored_array(prior_data, "arithmetic_covariance")
+    covariance_dim = prior_data.attrs["covariance_dim"]
+    if "marginal" not in prior_data:
+        prior = CorrelatedPrior(mean, covariance, covariance_dim=covariance_dim)
+    elif "latent_correlation" not in prior_data or "latent_correlation_repair_json" not in prior_data.attrs:
+        raise ValueError("Serialized copula retained prior lacks its latent correlation; prepare again.")
+    else:
+        try:
+            repair = json.loads(prior_data.attrs["latent_correlation_repair_json"])
+        except (TypeError, json.JSONDecodeError) as exc:
+            raise ValueError("Invalid serialized latent-correlation repair record.") from exc
+        if repair is not None and not isinstance(repair, dict):
+            raise ValueError("Invalid serialized latent-correlation repair record.")
+        prior = CorrelatedPrior._from_latent_correlation(
+            mean,
+            covariance,
+            marginal=_stored_array(prior_data, "marginal"),
+            covariance_dim=covariance_dim,
+            latent_correlation=_stored_array(prior_data, "latent_correlation"),
+            latent_correlation_repair=repair,
+        )
+    if prior.state_dim != prior_data.attrs["state_dim"]:
+        raise ValueError("Serialized retained-prior state_dim does not match its arithmetic mean.")
+    return prior
+
+
 def _ratio_record(
     ratio: xr.DataArray | None,
     unavailable_reason: str | None,
@@ -568,7 +622,7 @@ def _ratio_record(
     return record
 
 
-def _state(prior: CorrelatedLognormalPrior) -> xr.DataArray:
+def _state(prior: CorrelatedPrior) -> xr.DataArray:
     mean = prior.mean
     if any(name not in mean.coords for name in ("source", "tracer_scope")):
         raise ValueError("Retained states require source and tracer_scope coordinates.")
@@ -781,6 +835,53 @@ def _joint_covariance(
     )
 
 
+def _resolve_o2_observable(
+    provenance: Mapping[str, Any], attrs: Mapping[str, Any], o2_units: str,
+) -> Literal["mole_fraction"] | DeltaO2N2Declaration | None:
+    """Resolve the O2 observable from observation attributes and provenance.
+
+    When both sources specify an observable, they must agree. For delta(O2/N2),
+    their reference ratio and other declaration fields must also agree.
+
+    Args:
+        provenance: Preparation provenance, which may contain an
+            ``o2_observable`` record.
+        attrs: Attributes on the O2 observation array.
+        o2_units: Unit label used to read a delta(O2/N2) declaration from the
+            observation attributes.
+
+    Returns:
+        ``"mole_fraction"`` if either source explicitly identifies O2 mole
+        fractions, a ``DeltaO2N2Declaration`` if either source identifies
+        delta(O2/N2), or ``None`` if neither source specifies an observable.
+
+    Raises:
+        ValueError: If either source contains invalid observable metadata or
+            the two sources disagree.
+    """
+    provenance_observable: Literal["mole_fraction"] | DeltaO2N2Declaration | None = (
+        DeltaO2N2Declaration.from_provenance(provenance)
+    )
+    attribute_observable: Literal["mole_fraction"] | DeltaO2N2Declaration | None = (
+        DeltaO2N2Declaration.from_attrs(attrs, units=o2_units)
+    )
+    record = provenance.get(O2_OBSERVABLE_PROVENANCE_KEY)
+    if isinstance(record, Mapping) and record.get("kind") == MOLE_FRACTION:
+        provenance_observable = "mole_fraction"
+    if attrs.get(O2_OBSERVABLE_ATTR) == MOLE_FRACTION:
+        attribute_observable = "mole_fraction"
+    if (
+        provenance_observable is not None
+        and attribute_observable is not None
+        and provenance_observable != attribute_observable
+    ):
+        raise ValueError(
+            "The O2 observable in the observation attributes and the one in "
+            f"provenance[{O2_OBSERVABLE_PROVENANCE_KEY!r}] disagree."
+        )
+    return attribute_observable if attribute_observable is not None else provenance_observable
+
+
 def prepare_co2_o2_inputs(
     *,
     co2_observations: xr.DataArray,
@@ -794,7 +895,7 @@ def prepare_co2_o2_inputs(
     co2_aggregation_covariance: xr.DataArray,
     co2_o2_aggregation_covariance: xr.DataArray,
     o2_aggregation_covariance: xr.DataArray,
-    retained_prior: CorrelatedLognormalPrior,
+    retained_prior: CorrelatedPrior,
     co2_units: str,
     o2_units: str,
     provenance: Mapping[str, Any] | None = None,
@@ -804,6 +905,10 @@ def prepare_co2_o2_inputs(
     independent_error_sd: xr.DataArray | None = None,
 ) -> Co2O2PreparedInputs:
     """Validate coherent-reduction channel products and form one joint likelihood.
+
+    Boundary inputs must use one timing method, declared via their
+    ``bc_time_method`` attributes and retained in preparation provenance.
+    Inputs without a timing attribute are treated as release-time operands.
 
     The concrete recipe treats the O2 sensitivity as already containing fixed,
     signed O2-per-CO2 ratios for shared states. Supply their labelled values
@@ -845,13 +950,22 @@ def prepare_co2_o2_inputs(
             observation dimension; its distinct column dimension carries the
             same O2 labels in the same order. Entries have squared O2
             observation units.
-        retained_prior: Retained correlated prior whose indexed state axis has
-            ``source`` and ``tracer_scope`` coordinates for shared GPP/TER/FF,
-            CO2 ocean, and O2 ocean states. Repeated source labels must use
-            one consistent spelling, including case.
+        retained_prior: Correlated prior with the retained arithmetic
+            moments, each state's marginal family and any latent-correlation
+            floor; the prepared inputs keep it as constructed. Its indexed
+            state axis has ``source`` and ``tracer_scope`` coordinates for
+            shared GPP/TER/FF, CO2 ocean, and O2 ocean states. Repeated source
+            labels must use one consistent spelling, including case.
         co2_units: Non-empty units label for CO2 observations and sensitivity rows.
         o2_units: Non-empty units label for O2 observations and sensitivity rows.
-        provenance: Optional JSON-serializable preparation provenance.
+        provenance: Optional JSON-serializable preparation provenance. A
+            delta(O2/N2) declaration under ``o2_observable``, or the same
+            fields as ``o2_observations`` attributes (see
+            :meth:`~openghg_inversions.inversion_data.o2n2.DeltaO2N2Declaration.from_attrs`),
+            is validated here, must name ``o2_units`` and is stored in the
+            returned provenance. An explicit ``mole_fraction`` observable is
+            also stored in provenance. When both sources specify an
+            observable, they must agree.
         boundary_sensitivity: Optional co2/o2 mapping of labelled H_bc arrays
             on native observation rows and one unique boundary-state axis.
             Channels must currently have identical units. Payloads remain borrowed.
@@ -886,8 +1000,28 @@ def prepare_co2_o2_inputs(
     if not co2_units.strip() or not o2_units.strip():
         raise ValueError("CO2 and O2 channel units must be non-empty.")
     prepared_provenance = _copy_json_mapping(provenance or {}, "CO2/O2 provenance")
+    observable = _resolve_o2_observable(prepared_provenance, o2_observations.attrs, o2_units)
+    if isinstance(observable, DeltaO2N2Declaration):
+        if o2_units != observable.units:
+            raise ValueError(
+                f"Linked O2 observation_units {o2_units!r} do not match the declared "
+                f"delta(O2/N2) units {observable.units!r}."
+            )
+        prepared_provenance[O2_OBSERVABLE_PROVENANCE_KEY] = observable.to_provenance()
+    elif observable == MOLE_FRACTION:
+        prepared_provenance[O2_OBSERVABLE_PROVENANCE_KEY] = {"kind": MOLE_FRACTION}
 
     boundary_sensitivity = dict(boundary_sensitivity or {})
+    boundary_timing = {
+        values.attrs.get("bc_time_method", "release_time")
+        for values in (*boundary_sensitivity.values(), *(boundary_operands or {}).values())
+    }
+    if len(boundary_timing) > 1:
+        raise ValueError("Linked channels require one boundary timing (bc_time_method).")
+    if boundary_timing:
+        bc_time_method = next(iter(boundary_timing))
+        if prepared_provenance.setdefault("bc_time_method", bc_time_method) != bc_time_method:
+            raise ValueError("Linked boundary operands and provenance disagree on bc_time_method.")
     raw_operands = _raw_centered_channels(boundary_operands or {}, bc_centering_weights or {})
     _validate_centered_channels(raw_operands, boundary_sensitivity, co2_observations, o2_observations, co2_units, o2_units)
     if set(boundary_sensitivity) - {"co2", "o2"}:

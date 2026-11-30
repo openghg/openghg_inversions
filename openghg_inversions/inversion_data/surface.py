@@ -1,8 +1,7 @@
 """Explicit continuous-surface CO2/O2 preparation beside ModelScenario.
 
-This pilot uses OpenGHG's public integrated convolution and private alignment
-and resolved convolution helpers. Missing named operations fail explicitly;
-private imports can migrate when equivalent public operations become available.
+OpenGHG owns the alignment and convolution. Native float32 hourly histories
+on matching grids use its public Numba operator with bounded chunks.
 """
 
 from __future__ import annotations
@@ -11,25 +10,24 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from functools import partial
 import json
+import warnings
 from typing import Literal, Protocol, cast
 
 from openghg.dataobjects import BoundaryConditionsData, FluxData, FootprintData, ObsData
 
+import numpy as np
 import pandas as pd
 import xarray as xr
+
+from openghg_inversions.array_ops import to_dense
 
 from ._surface_support import _time_index, validate_flux_coverage as _coverage
 from ._provenance import footprint_metadata, selected_provenance
 from ._units import mole_fraction_unit_scale
 from ._site_options import is_surface_platform
 from ._surface_schema import validate_surface_inputs
-from ._boundary import BOUNDARY_TIME_METHODS, BoundaryTimeMethod
+from ._boundary import BOUNDARY_TIME_METHODS, BoundaryTimeMethod, mean_age_boundary_sensitivities
 from ._boundary import baseline_reference_sensitivities as _reference_sensitivities
-
-
-#: Revision of the source-wise surface policy recorded on prepared site data;
-#: linked surface templates reject data prepared under another revision.
-SURFACE_POLICY_REVISION = "957-source-wise-v1"
 
 
 TransportMode = Literal["integrated", "time_resolved"]
@@ -53,14 +51,55 @@ def _surface_operations() -> tuple[
     """Small dependency seam for provider-owned alignment and convolution."""
     try:
         from openghg.analyse._alignment import resample_obs_and_other
-        from openghg.analyse import fp_x_flux_integrated
+        from openghg.analyse import fp_x_flux_integrated, fp_x_flux_time_resolved_numba
         from openghg.analyse._modelled_obs import fp_x_flux_time_resolved
     except ImportError as exc:
         raise RuntimeError(
             "Surface preparation requires OpenGHG alignment and integrated/time-resolved "
-            "convolution helpers. Install a compatible OpenGHG development revision."
+            "convolution helpers. Install OpenGHG 0.20.0 or newer."
         ) from exc
-    return resample_obs_and_other, partial(fp_x_flux_integrated, allow_climatology=False), fp_x_flux_time_resolved
+    return (
+        resample_obs_and_other,
+        partial(fp_x_flux_integrated, allow_climatology=False),
+        partial(_resolved_surface_response, bounded=fp_x_flux_time_resolved_numba, legacy=fp_x_flux_time_resolved),
+    )
+
+
+def _resolved_surface_response(
+    footprint: xr.DataArray | xr.Dataset,
+    flux: xr.Dataset,
+    *,
+    bounded: Callable[..., xr.DataArray],
+    legacy: Callable[[xr.DataArray | xr.Dataset, xr.Dataset], xr.DataArray],
+) -> xr.DataArray:
+    """Select the bounded provider for compatible hourly transport inputs.
+
+    The legacy operator owns spatial remapping, other lag/phase conventions
+    and higher precision. The Numba provider stores its monthly mean in float32
+    and multiplies numeric values directly, so convert both operands to SI.
+    """
+    resolved = footprint if isinstance(footprint, xr.DataArray) else footprint.fp_time_resolved
+    lags = resolved.H_back.values[:-1] if isinstance(footprint, xr.DataArray) else resolved.H_back.values
+    fields = (footprint,) if isinstance(footprint, xr.DataArray) else footprint.data_vars.values()
+    inventory = flux.flux
+    same_grid = all(resolved.indexes[dim].equals(inventory.indexes[dim]) for dim in ("lat", "lon"))
+    phase = resolved.indexes["time"][0] - inventory.indexes["time"][0]
+    float32_inputs = all(field.dtype == np.dtype("float32") for field in (*fields, inventory))
+    if (not same_grid or phase % pd.Timedelta("1h") or not float32_inputs
+            or not np.array_equal(lags, np.arange(len(lags)))):
+        return legacy(footprint, flux)
+    normalized: xr.DataArray | xr.Dataset
+    if isinstance(footprint, xr.DataArray):
+        normalized = to_dense(_convert(footprint, "s m2 / mol"))
+    else:
+        normalized = footprint.map(lambda field: to_dense(_convert(field, "s m2 / mol")))
+    inventory = to_dense(_convert(inventory, "mol / m2 / s"))
+    # The released halo kernel reads footprint blocks in time/lat/lon/lag order.
+    return bounded(
+        normalized.transpose("time", "lat", "lon", "H_back"),
+        inventory.transpose("time", "lat", "lon"),
+        time_chunk=24, lat_chunk=128, lon_chunk=128,
+    ).isel(source=0, drop=True).transpose(*inventory.dims)
 
 
 def _regular_footprint_times(footprint: xr.Dataset) -> pd.DatetimeIndex:
@@ -225,11 +264,13 @@ def prepare_surface_site(
     transport: Mapping[str, TransportMode],
     site_footprint_data: FootprintInput | None = None,
     boundary_data: xr.Dataset | BoundaryConditionsData | None = None,
+    boundary_representation: Literal["ordinary", "centered"] = "ordinary",
     boundary_reference: float | None = None,
     boundary_reference_units: str | None = None,
     boundary_mass_tolerance: float | None = None,
     output_units: str | None = None,
     observation_variable: str | None = None,
+    retain_temporal_footprints: bool = False,
     bc_time_method: BoundaryTimeMethod = "release_time",
 ) -> xr.Dataset:
     """Prepare supplied CO2/O2 observations and per-source responses for one site.
@@ -260,18 +301,26 @@ def prepare_surface_site(
             (north/south) or ``lat`` (east/west), interval-start ``time``, with
             ``time_period`` metadata and mole-fraction units. Requires matching
             ``particle_locations_n/e/s/w`` in site transport.
-        boundary_reference: Finite scalar arithmetic reference, required with
-            ``boundary_data``. It sets where anomalies are formed and does not
-            change the absolute boundary contribution.
-        boundary_reference_units: Reference mole-fraction units, required with
-            ``boundary_data``; converted before subtraction.
-        boundary_mass_tolerance: Required with ``boundary_data``; allowed absolute
+        boundary_representation: Ordinary absolute contributions by default.
+            Explicit ``centered`` retains anomaly/mass/reference operands for
+            centered inference; supplying a reference alone does not select it.
+        boundary_reference: Scalar reference required only for centered output.
+            Applied only to centered output.
+        boundary_reference_units: Reference mole-fraction units, required when
+            a reference is supplied; converted before subtraction.
+        boundary_mass_tolerance: Required with centered boundary data; allowed absolute
             deviation of total nonnegative curtain mass from one before joint
             normalization.
         output_units: Concentration output units; defaults to observation units.
         observation_variable: Explicit primary mole-fraction variable for supplied
             observations. Error/count aliases still use ``mf`` or the species prefix.
             Duplicate aliases for any role are rejected; unrelated fields are preserved.
+        retain_temporal_footprints: Retain the first 24 resolved hours for
+            temporal aggregation error. Requires native footprint releases to
+            coincide with the aligned observations. The output adds
+            ``fp_temporal_aggregation(temporal_footprint, time, lat, lon, temporal_lag)``
+            in ``s m2 / mol``, with a ``temporal_lag_count`` per footprint
+            and ``temporal_source_footprint`` mapping sources to footprint positions.
         bc_time_method: Boundary timing. ``"release_time"`` (default) uses each
             curtain at the native release time. ``"mean_age"`` uses each curtain
             cell at the release time minus its stored ``mean_age_particles_<d>``,
@@ -282,12 +331,11 @@ def prepare_surface_site(
         Dataset with aligned ``mf``, available errors/filter fields,
         ``fp_x_flux_sectoral`` with dimensions ``source``, ``lat``, ``lon``,
         ``time`` and source sum ``fp_x_flux``; spatial sums ``mf_mod_sectoral(source, time)`` and
-        ``mf_mod(time)``; transport/provenance attributes. With boundaries, the
-        output contains ``bc_anomaly_n/e/s/w`` on native curtain axes,
-        dimensionless ``bc_mass_n/e/s/w`` and scalar ``bc_reference``, and
-        ``bc_mod(time)``, the absolute unit-factor contribution. These centered
-        operands serve either prepared representation; see
-        :func:`select_boundary_representation`. Concentrations use output
+        ``mf_mod(time)``; transport/provenance attributes. With boundaries,
+        ordinary output contains ``bc_n/e/s/w`` on native curtain axes.
+        Explicit centered output instead contains ``bc_anomaly_n/e/s/w``,
+        dimensionless ``bc_mass_n/e/s/w`` and scalar ``bc_reference``.
+        ``bc_mod(time)`` is the absolute unit-factor contribution in both cases. Concentrations use output
         units. Non-time spatial axis order follows labelled inputs; ``time`` is
         last. Payloads stay lazy where supported; inputs are never mutated.
 
@@ -304,6 +352,10 @@ def prepare_surface_site(
     """
     if species.lower() not in {"co2", "o2"}:
         raise ValueError("Surface preparation currently supports only CO2 and O2.")
+    if boundary_representation not in {"ordinary", "centered"}:
+        raise ValueError("boundary_representation must be 'ordinary' or 'centered'.")
+    if boundary_representation == "centered" and boundary_data is None:
+        raise ValueError("Centered preparation requires boundary_data.")
     check_bc_time_method(bc_time_method, use_bc=boundary_data is not None)
     _validate_platform(obs_data)
     if not flux_data or set(flux_data) != set(transport):
@@ -361,8 +413,10 @@ def prepare_surface_site(
     site = _surface_site_responses(
         aligned_obs, site_fp, native_site_fp, native_footprints, flux_views,
         species=species, transport=transport, boundary_view=boundary_view,
-        boundary_reference=boundary_reference, boundary_reference_units=boundary_reference_units,
-        boundary_mass_tolerance=boundary_mass_tolerance, bc_time_method=bc_time_method,
+        boundary_representation=boundary_representation, boundary_reference=boundary_reference,
+        boundary_reference_units=boundary_reference_units, boundary_mass_tolerance=boundary_mass_tolerance,
+        retain_temporal_footprints=retain_temporal_footprints,
+        bc_time_method=bc_time_method,
     )
     return _attach_surface_provenance(
         site, site_footprint=site_footprint, source_footprints=source_footprints,
@@ -371,12 +425,75 @@ def prepare_surface_site(
     )
 
 
+def _default_curtain_height_units(
+    footprint: xr.Dataset, boundary: xr.Dataset,
+) -> tuple[xr.Dataset, str | None]:
+    """Use metres for unitless footprint height on an identical metre curtain grid.
+
+    This supports legacy stores until footprint standardisation supplies height
+    units. Compare any declared vertical coordinate conventions as well as the
+    indexed levels. The returned dataset borrows the input payloads.
+
+    Args:
+        footprint: Native footprint dataset used for boundary transport.
+        boundary: Boundary concentration curtain dataset.
+
+    Returns:
+        Footprint to use and the assumed unit, if one was assigned.
+
+    Raises:
+        ValueError: If the metre curtain cannot identify the unitless grid.
+    """
+    if "height" not in footprint.coords or "height" not in boundary.coords:
+        return footprint, None
+    height = footprint["height"]
+    boundary_height = boundary["height"]
+    if height.attrs.get("units") or not boundary_height.attrs.get("units"):
+        return footprint, None
+
+    from openghg.util._units import cf_ureg
+    from pint.errors import PintError
+
+    try:
+        scale = cf_ureg.Quantity(1, boundary_height.attrs["units"]).to("m").magnitude
+    except (PintError, TypeError, ValueError):
+        return footprint, None
+    if scale != 1:
+        return footprint, None
+
+    footprint_levels = footprint.indexes.get("height")
+    boundary_levels = boundary.indexes.get("height")
+    if (
+        footprint_levels is None
+        or boundary_levels is None
+        or not footprint_levels.equals(boundary_levels)
+        or not np.issubdtype(height.dtype, np.number)
+        or not np.isfinite(height.values).all()
+    ):
+        raise ValueError("Unitless footprint heights must match the metre boundary grid or declare their units.")
+    for name in ("standard_name", "positive"):
+        if (
+            name in height.attrs
+            and name in boundary_height.attrs
+            and height.attrs[name] != boundary_height.attrs[name]
+        ):
+            raise ValueError(f"Footprint and boundary heights declare different {name!r} values.")
+
+    warnings.warn(
+        "Footprint 'height' has no units; assuming metres to match the boundary curtains.",
+        UserWarning, stacklevel=3,
+    )
+    return footprint.assign_coords(height=height.assign_attrs(units="m")), "m"
+
+
 def _surface_site_responses(
     aligned_obs: xr.Dataset, site_fp: xr.Dataset, native_site_fp: xr.Dataset,
     native_footprints: Mapping[str, xr.Dataset], flux_views: Mapping[str, xr.Dataset],
     *, species: str, transport: Mapping[str, TransportMode], boundary_view: xr.Dataset | None,
-    boundary_reference: float | None, boundary_reference_units: str | None,
-    boundary_mass_tolerance: float | None, bc_time_method: BoundaryTimeMethod = "release_time",
+    boundary_representation: Literal["ordinary", "centered"], boundary_reference: float | None,
+    boundary_reference_units: str | None, boundary_mass_tolerance: float | None,
+    retain_temporal_footprints: bool = False,
+    bc_time_method: BoundaryTimeMethod = "release_time",
 ) -> xr.Dataset:
     """Form native source products and boundary operands before observation averaging."""
     align, integrated, resolved = _surface_operations()
@@ -396,6 +513,9 @@ def _surface_site_responses(
 
     # Each source product is formed on native releases, then averaged to the bins.
     responses = []
+    temporal_footprints: list[xr.DataArray] = []
+    footprint_positions: dict[int, int] = {}
+    temporal_sources: dict[str, int] = {}
     for source in sorted(flux_views):
         aligned_fp = native_footprints[source]
         flux = flux_views[source]
@@ -412,6 +532,22 @@ def _surface_site_responses(
             else:
                 resolved_fp = aligned_fp[["fp_time_resolved", "fp_residual"]]
             response = resolved(resolved_fp, flux)
+            if retain_temporal_footprints and id(aligned_fp) not in footprint_positions:
+                if not aligned_fp.indexes["time"].equals(obs_times):
+                    raise ValueError("Temporal aggregation error requires one native footprint per observation bin.")
+                # Legacy transport puts the integrated tail in the last age slot.
+                hourly = (resolved_fp.isel(H_back=slice(None, -1)) if isinstance(resolved_fp, xr.DataArray)
+                          else resolved_fp.fp_time_resolved)
+                hourly = hourly.isel(H_back=slice(0, 24))
+                if not np.array_equal(hourly.H_back.values, np.arange(hourly.sizes["H_back"])):
+                    raise ValueError("Temporal aggregation error requires hourly footprint lags starting at zero.")
+                same_grid = all(hourly.indexes[dim].equals(site.indexes[dim]) for dim in ("lat", "lon"))
+                if not same_grid:
+                    raise ValueError("Temporal aggregation error requires a common native grid.")
+                footprint_positions[id(aligned_fp)] = len(temporal_footprints)
+                temporal_footprints.append(_convert(hourly.rename(H_back="temporal_lag"), "s m2 / mol"))
+            if retain_temporal_footprints:
+                temporal_sources[source] = footprint_positions[id(aligned_fp)]
         response = observation_means(_convert(response, units).rename("response").to_dataset()).response
         if set(response.dims) != {"lat", "lon", "time"} or not response.indexes["time"].equals(obs_times):
             raise ValueError(
@@ -425,45 +561,76 @@ def _surface_site_responses(
             ) from exc
         responses.append(response)
     sectoral = xr.concat(responses, dim=xr.IndexVariable("source", sorted(flux_views)), join="exact")
+    if retain_temporal_footprints:
+        if not temporal_footprints:
+            raise ValueError("Temporal aggregation error requires time-resolved surface transport.")
+        site["fp_temporal_aggregation"] = xr.concat(
+            temporal_footprints, dim="temporal_footprint", join="outer", fill_value=0.0,
+        ).transpose("temporal_footprint", "time", "lat", "lon", "temporal_lag").assign_coords(
+            temporal_lag_count=("temporal_footprint", [fp.sizes["temporal_lag"] for fp in temporal_footprints]),
+        )
+        site = site.assign_coords(
+            temporal_source=list(temporal_sources),
+            temporal_source_footprint=("temporal_source", list(temporal_sources.values())),
+        )
     site["fp_x_flux_sectoral"] = sectoral
     site["fp_x_flux"] = sectoral.sum("source", skipna=False, keep_attrs=True)
     site["mf_mod_sectoral"] = sectoral.sum(["lat", "lon"], skipna=False, keep_attrs=True)
     site["mf_mod"] = site.fp_x_flux.sum(["lat", "lon"], skipna=False, keep_attrs=True)
     if boundary_view is not None:
         # Boundary operands use the same retained native releases as source products.
-        # Keep the centered operands; preparation selects the representation.
-        if boundary_mass_tolerance is None:
-            raise ValueError("Surface boundaries require boundary_mass_tolerance.")
-        if boundary_reference is None or boundary_reference_units is None:
-            raise ValueError("Surface boundaries require boundary_reference and boundary_reference_units.")
-        site.attrs["boundary_mass_tolerance"] = boundary_mass_tolerance
-        site.attrs["boundary_normalization_policy"] = "joint-curtain-unit-mass-v1"
-        site.attrs["boundary_provider_policy_revision"] = "957-reference-sensitivities-v1"
-        site.attrs["boundary_operator_owner"] = "openghg_inversions"
         site.attrs["bc_time_method"] = bc_time_method
         if bc_time_method == "mean_age":
             # Lagged times are looked up in the same interval-start BC support.
             site.attrs["bc_time_policy"] = "interval_start"
             site.attrs["bc_time_lag_source"] = "openghg#1806 helpers vendored in openghg_inversions"
-        operands = _reference_sensitivities(
-            boundary_view, native_site_fp, species=species,
-            reference=boundary_reference, reference_units=boundary_reference_units,
-            mass_tolerance=boundary_mass_tolerance, bc_time_method=bc_time_method,
-        )
-        reference = operands.bc_reference
-        operands = observation_means(operands.drop_vars("bc_reference")).assign(bc_reference=reference)
-        operands = xr.Dataset({
-            name: value if str(name).startswith("bc_mass_") else _convert(value, units)
-            for name, value in operands.data_vars.items()
-        })
-        absolute = {
-            f"bc_{direction}": (
-                operands[f"bc_anomaly_{direction}"] + operands.bc_reference * operands[f"bc_mass_{direction}"]
-            ).assign_attrs(units=units)
-            for direction in "nesw"
-        }
-        site.attrs["boundary_representation"] = "centered-v1"
-        site = site.assign(operands)
+        boundary_fp, assumed = _default_curtain_height_units(native_site_fp, boundary_view)
+        if assumed is not None:
+            site.attrs["boundary_footprint_height_units_assumed"] = assumed
+
+        if boundary_representation == "ordinary":
+            if bc_time_method == "mean_age":
+                absolute_operands = mean_age_boundary_sensitivities(boundary_view, boundary_fp)
+            else:
+                from openghg.analyse._modelled_baseline import baseline_sensitivities
+
+                absolute_operands = baseline_sensitivities(
+                    boundary_view, boundary_fp, species=species, allow_climatology=False
+                )
+            absolute = {
+                str(name): value for name, value in observation_means(
+                    xr.Dataset({name: _convert(value, units) for name, value in absolute_operands.data_vars.items()})
+                ).data_vars.items()
+            }
+            site = site.assign(absolute)
+        else:
+            if boundary_mass_tolerance is None:
+                raise ValueError("Centered surface boundaries require mass_tolerance.")
+            if boundary_reference is None or boundary_reference_units is None:
+                raise ValueError("Centered surface boundaries require reference and reference_units.")
+            site.attrs["boundary_mass_tolerance"] = boundary_mass_tolerance
+            site.attrs["boundary_normalization_policy"] = "joint-curtain-unit-mass-v1"
+            site.attrs["boundary_provider_policy_revision"] = "957-reference-sensitivities-v1"
+            site.attrs["boundary_operator_owner"] = "openghg_inversions"
+            operands = _reference_sensitivities(
+                boundary_view, boundary_fp, species=species,
+                reference=boundary_reference, reference_units=boundary_reference_units,
+                mass_tolerance=boundary_mass_tolerance, bc_time_method=bc_time_method,
+            )
+            reference = operands.bc_reference
+            operands = observation_means(operands.drop_vars("bc_reference")).assign(bc_reference=reference)
+            operands = xr.Dataset({
+                name: value if str(name).startswith("bc_mass_") else _convert(value, units)
+                for name, value in operands.data_vars.items()
+            })
+            absolute = {
+                f"bc_{direction}": (
+                    operands[f"bc_anomaly_{direction}"] + operands.bc_reference * operands[f"bc_mass_{direction}"]
+                ).assign_attrs(units=units)
+                for direction in "nesw"
+            }
+            site.attrs["boundary_representation"] = "centered-v1"
+            site = site.assign(operands)
         directional_totals = [
             value.sum([dim for dim in value.dims if dim != "time"], skipna=False)
             for value in absolute.values()
@@ -473,7 +640,11 @@ def _surface_site_responses(
 
 
 def check_bc_time_method(bc_time_method: object, *, use_bc: bool) -> None:
-    """Reject unknown boundary timing, and mean-age timing without boundaries.
+    """Validate the requested surface boundary timing.
+
+    Args:
+        bc_time_method: Timing to validate.
+        use_bc: Whether boundary conditions are part of the request.
 
     Raises:
         ValueError: If ``bc_time_method`` is not ``"release_time"`` or
@@ -499,7 +670,7 @@ def _attach_surface_provenance(
     site.attrs["surface_transport"] = json.dumps(dict(transport), sort_keys=True)
     # Scientific policy: independent source products on native releases, then observation means.
     # This provenance marker is separate from persisted artifact/manifest format versions.
-    site.attrs["surface_policy_revision"] = SURFACE_POLICY_REVISION
+    site.attrs["surface_policy_revision"] = "957-source-wise-v1"
     site.attrs["surface_provider_version"] = str(getattr(openghg, "__version__", None) or "unknown")
     site.attrs["surface_provider_revision"] = str(getattr(openghg, "__revisionid__", None) or "unknown")
     site.attrs["surface_transport_provenance"] = json.dumps(

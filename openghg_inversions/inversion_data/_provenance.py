@@ -52,6 +52,8 @@ class MergedDataProvenance:
         footprints: Footprint identities keyed by retained site label.
         flux: Flux identities keyed by source label.
         boundary: Boundary-condition identity, absent when no boundary was used.
+        temporal_flux: Identities of additional full-month flux retrievals keyed
+            by source.
     """
 
     openghg_version: str = "unknown"
@@ -60,9 +62,10 @@ class MergedDataProvenance:
     footprints: Mapping[str, InputProvenance] = field(default_factory=dict)
     flux: Mapping[str, InputProvenance] = field(default_factory=dict)
     boundary: InputProvenance | None = None
+    temporal_flux: Mapping[str, InputProvenance] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        for name in ("observations", "footprints", "flux"):
+        for name in ("observations", "footprints", "flux", "temporal_flux"):
             object.__setattr__(self, name, dict(getattr(self, name)))
 
     def __bool__(self) -> bool:
@@ -70,7 +73,7 @@ class MergedDataProvenance:
         return (
             self.openghg_version != "unknown" or self.openghg_commit != "unknown"
             or any(self.observations.values()) or any(self.footprints.values())
-            or any(self.flux.values()) or bool(self.boundary)
+            or any(self.flux.values()) or bool(self.boundary) or any(self.temporal_flux.values())
         )
 
     @classmethod
@@ -81,6 +84,7 @@ class MergedDataProvenance:
         footprints: Mapping[str, InputProvenance],
         flux: Mapping[str, InputProvenance],
         boundary: InputProvenance | None = None,
+        temporal_flux: Mapping[str, InputProvenance] | None = None,
     ) -> MergedDataProvenance:
         """Record currently installed OpenGHG identity for a fresh retrieval."""
         import openghg
@@ -92,6 +96,7 @@ class MergedDataProvenance:
             footprints=footprints,
             flux=flux,
             boundary=boundary,
+            temporal_flux=temporal_flux if temporal_flux is not None else {},
         )
 
     def retain_sites(self, sites: Iterable[str]) -> MergedDataProvenance:

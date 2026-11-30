@@ -24,10 +24,11 @@ import pytensor.tensor as pt
 from pytensor.tensor.variable import TensorVariable
 import xarray as xr
 
+from openghg_inversions._linalg import check_symmetric, roundoff_tolerance
 from openghg_inversions.array_ops import materialize_together, validate_covariance_coordinates
 from openghg_inversions.models.components import add_model_data
 from openghg_inversions.models.priors import parse_prior
-from openghg_inversions.observation_error import AggregationError
+from openghg_inversions.observation_error import ObservationCovariance
 from openghg_inversions.serialization import decode_cf_multiindexes, encode_cf_multiindexes
 
 
@@ -37,7 +38,7 @@ SCALAR_SIGMA_MODE_DIM = "scalar_sigma_mode"
 EIGENVECTORS = "eigenvectors"
 EIGENVALUES = "eigenvalues"
 
-ScalarSigmaAggregationMode = Literal["none", "dense", "low_rank", "diagonal"]
+ScalarSigmaAggregationMode = Literal["none", "dense", "low_rank"]
 
 
 def _align_observation_array(
@@ -72,15 +73,6 @@ def _finite_values(name: str, array: xr.DataArray) -> NDArray[np.float64]:
     return values
 
 
-def _scale_relative_tolerance(values: NDArray[np.float64]) -> float:
-    """Return a unit-invariant tolerance relative to the numerical scale."""
-    scale = max(
-        float(np.max(np.abs(values), initial=0.0)),
-        np.finfo(values.dtype).tiny,
-    )
-    return 1.0e-10 * scale
-
-
 def _base_covariance_sha256(covariance: NDArray[np.float64]) -> str:
     """Return a stable fingerprint for one dense base covariance."""
     canonical = np.ascontiguousarray(covariance, dtype=np.dtype("<f8"))
@@ -90,7 +82,7 @@ def _base_covariance_sha256(covariance: NDArray[np.float64]) -> str:
 def scalar_sigma_base_covariance(
     observations: xr.DataArray,
     observation_error: xr.DataArray,
-    aggregation_error: AggregationError,
+    aggregation_error: ObservationCovariance,
     *,
     output_dim: str = "nmeasure",
     covariance_dim: str = "nmeasure_cov",
@@ -180,18 +172,6 @@ def scalar_sigma_base_covariance(
                 f"Scalar-sigma diagonal_residual_variance must be one-dimensional on {output_dim!r}."
             )
         payloads.extend([("low_rank_factor", factor), ("diagonal_residual_variance", diagonal)])
-    elif aggregation_error.mode == "diagonal":
-        if aggregation_error.diagonal_variance is None:
-            raise ValueError("Diagonal aggregation error requires a variance array.")
-        diagonal = _align_observation_array(
-            observations,
-            aggregation_error.diagonal_variance,
-            name="diagonal_variance",
-            output_dim=output_dim,
-        )
-        if diagonal.dims != (output_dim,):
-            raise ValueError(f"Scalar-sigma diagonal_variance must have dims ({output_dim!r},).")
-        payloads.append(("diagonal_variance", diagonal))
     elif aggregation_error.mode != "none":
         raise ValueError(f"Unsupported aggregation-error mode {aggregation_error.mode!r}.")
 
@@ -222,20 +202,8 @@ def scalar_sigma_base_covariance(
             raise ValueError("Scalar-sigma diagonal_residual_variance must be non-negative.")
         covariance_values += factor_values @ factor_values.T
         covariance_values.flat[:: n_observation + 1] += diagonal_values
-    elif aggregation_error.mode == "diagonal":
-        diagonal_values = _finite_values("diagonal_variance", eager_payloads["diagonal_variance"])
-        if (diagonal_values < 0.0).any():
-            raise ValueError("Scalar-sigma diagonal_variance must be non-negative.")
-        covariance_values.flat[:: n_observation + 1] += diagonal_values
 
-    tolerance = _scale_relative_tolerance(covariance_values)
-    if not np.allclose(
-        covariance_values,
-        covariance_values.T,
-        rtol=0.0,
-        atol=tolerance,
-    ):
-        raise ValueError("Scalar-sigma base covariance must be symmetric.")
+    check_symmetric(covariance_values, owner="Scalar-sigma base covariance", rtol=0.0)
     covariance_values = (covariance_values + covariance_values.T) * 0.5
     return cast(NDArray[np.float64], covariance_values)
 
@@ -408,7 +376,7 @@ def prepare_scalar_sigma_eigenbasis(
     *,
     observations: xr.DataArray,
     observation_error: xr.DataArray,
-    aggregation_error: AggregationError,
+    aggregation_error: ObservationCovariance,
     output_dim: str = "nmeasure",
 ) -> ScalarSigmaEigenbasis:
     """Prepare the labelled eigenbasis for one fixed CO2 covariance.
@@ -435,7 +403,7 @@ def prepare_scalar_sigma_eigenbasis(
         output_dim=output_dim,
     )
     eigenvalues, eigenvectors = np.linalg.eigh(covariance)
-    tolerance = _scale_relative_tolerance(eigenvalues)
+    tolerance = roundoff_tolerance(eigenvalues)
     if float(eigenvalues.min(initial=0.0)) < -tolerance:
         raise ValueError("Scalar-sigma base covariance must be positive semidefinite.")
     mode = np.arange(observations.sizes[output_dim])
@@ -495,7 +463,7 @@ def load_scalar_sigma_eigenbasis(
     *,
     observations: xr.DataArray,
     observation_error: xr.DataArray,
-    aggregation_error: AggregationError,
+    aggregation_error: ObservationCovariance,
 ) -> ScalarSigmaEigenbasis:
     """Load and align a versioned scalar-sigma eigenbasis cache.
 
@@ -595,7 +563,7 @@ def load_scalar_sigma_eigenbasis(
     if len(digest_bytes) != 32 or len(digest) != 64:
         raise ValueError("Scalar-sigma base covariance fingerprint must be SHA-256.")
     aggregation_error_mode = dataset.attrs.get("aggregation_error_mode", "")
-    if aggregation_error_mode not in ("none", "dense", "low_rank", "diagonal"):
+    if aggregation_error_mode not in ("none", "dense", "low_rank"):
         raise ValueError("Scalar-sigma cache requires a concrete aggregation-error mode.")
     eigenbasis = ScalarSigmaEigenbasis(
         eigenvectors=vectors,
@@ -626,7 +594,7 @@ def add_scalar_sigma_eigen_likelihood(
     *,
     observations: xr.DataArray,
     observation_error: xr.DataArray,
-    aggregation_error: AggregationError,
+    aggregation_error: ObservationCovariance,
     mean: TensorVariable,
     eigenbasis: ScalarSigmaEigenbasis,
     sigma_prior: Mapping[str, Any],
@@ -640,7 +608,7 @@ def add_scalar_sigma_eigen_likelihood(
             labels, units, and values used to prepare ``eigenbasis``. Their
             variance is already represented in the eigenvalues; they are also
             registered as model data and contribute to ``epsilon``.
-        aggregation_error: Validated fixed aggregation error. Its marginal
+        aggregation_error: Validated fixed observation covariance. Its marginal
             variance contributes to ``epsilon``; its full covariance is already
             represented by ``eigenbasis``.
         mean: Completed modelled concentration on ``output_dim``.
@@ -655,8 +623,15 @@ def add_scalar_sigma_eigen_likelihood(
         Observed custom Gaussian variable named ``y``.
 
     Raises:
-        ValueError: If ``sigma_prior`` does not have non-negative support.
+        ValueError: If the eigenbasis omits an added fixed covariance term or
+            ``sigma_prior`` does not have non-negative support.
     """
+    if aggregation_error.includes_added_factor:
+        covariance = scalar_sigma_base_covariance(
+            observations, observation_error, aggregation_error, output_dim=output_dim,
+        )
+        if eigenbasis.base_covariance_sha256 != _base_covariance_sha256(covariance):
+            raise ValueError("Cannot use a scalar-sigma eigenbasis prepared for a different fixed observation covariance.")
     observed = add_model_data(observations.transpose(output_dim), "Y")
     reported_error = add_model_data(observation_error.transpose(output_dim), "error")
     sigma = parse_prior("sigma_global", sigma_prior, positive=True)

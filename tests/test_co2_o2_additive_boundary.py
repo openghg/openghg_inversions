@@ -249,7 +249,7 @@ def test_linked_additive_runner_restores_absolute_predictives_and_annotations(tm
 def test_standalone_co2_matches_linked_co2_boundary_equation_and_marginal_density(anomaly_scale):
     from scipy.stats import multivariate_normal
     from openghg_inversions.models import StateActivity
-    from openghg_inversions.observation_error import AggregationError
+    from openghg_inversions.observation_error import ObservationCovariance
     from openghg_inversions.rhime.co2.co2_model import build_co2_model
 
     with pytensor.config.change_flags(floatX="float64"):
@@ -265,7 +265,7 @@ def test_standalone_co2_matches_linked_co2_boundary_equation_and_marginal_densit
 
         observations = native(kwargs["observations"])
         covariance = kwargs["aggregation_error"].covariance.values[:2, :2]
-        aggregation = AggregationError(
+        aggregation = ObservationCovariance(
             mode="dense",
             marginal_variance=np.diag(covariance),
             covariance=xr.DataArray(
@@ -344,14 +344,13 @@ def test_public_linked_runners_forward_prepared_additive_boundary_options(monkey
         )
         options = {"boundary": _linked_choices(kwargs)}
 
-        def prior_sample(built, sampler, *, recompute_deterministics=False):
-            assert recompute_deterministics is True
+        def prior_sample(built, sampler):
             with built.model:
                 trace = pm.sample_prior_predictive(draws=2, random_seed=81)
             return restore_inferencedata_coords(trace, get_coord_registry(built.model))
 
         module = co2_o2_cached_sigma_runner if cached else co2_o2_runner
-        monkeypatch.setattr(module, "sample_rhime_model", prior_sample)
+        monkeypatch.setattr(module, "_sample_linked_rhime_model", prior_sample)
         runner = (
             module.run_rhime_co2_o2_cached_sigma_from_prepared_inputs
             if cached
@@ -445,14 +444,13 @@ def test_linked_runners_do_not_compute_passive_additive_arrays(monkeypatch, cach
         )
         options = {"boundary": boundary}
 
-        def prior_sample(built, sampler, *, recompute_deterministics=False):
-            assert recompute_deterministics is True
+        def prior_sample(built, sampler):
             with built.model:
                 trace = pm.sample_prior_predictive(draws=1, random_seed=83)
             return restore_inferencedata_coords(trace, get_coord_registry(built.model))
 
         module = co2_o2_cached_sigma_runner if cached else co2_o2_runner
-        monkeypatch.setattr(module, "sample_rhime_model", prior_sample)
+        monkeypatch.setattr(module, "_sample_linked_rhime_model", prior_sample)
         if cached:
             monkeypatch.setattr(module, "_sampler_for_cached_graph", lambda sampler, **_: sampler)
             options.update(tau_hours=6.0, site_amplitude_prior={"pdf": "halfnormal", "sigma": 0.8})
@@ -574,14 +572,13 @@ def test_public_linked_ou_restores_mixed_centered_boundary_predictions(monkeypat
             site_amplitude_prior={"pdf": "halfnormal", "sigma": 0.8},
         )
 
-        def prior_sample(built, sampler, *, recompute_deterministics=False):
-            assert recompute_deterministics is True
+        def prior_sample(built, sampler):
             with built.model:
                 trace = pm.sample_prior_predictive(draws=3, random_seed=93)
             return restore_inferencedata_coords(trace, get_coord_registry(built.model))
 
         module = co2_o2_cached_sigma_runner if cached else co2_o2_runner
-        monkeypatch.setattr(module, "sample_rhime_model", prior_sample)
+        monkeypatch.setattr(module, "_sample_linked_rhime_model", prior_sample)
         if cached:
             monkeypatch.setattr(module, "_sampler_for_cached_graph", lambda sampler, **_: sampler)
         runner = (

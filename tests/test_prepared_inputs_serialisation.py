@@ -20,7 +20,7 @@ from openghg_inversions.basis.basis_functions import (
     BasisFunctions,
 )
 from openghg_inversions.basis.operators import MultiSourceBucketBasisOperator
-from openghg_inversions.correlated_state import CorrelatedLognormalPrior
+from openghg_inversions.correlated_state import CorrelatedPrior
 from openghg_inversions.inversion_data import MergedData, PreparedInputs, SiteOptions
 from openghg_inversions.rhime.params import DataConfig, RhimeConfig
 from openghg_inversions.inversion_data import acquisition
@@ -255,7 +255,7 @@ def test_prepared_inputs_normalizes_gathered_state_covariance_to_basis_source_or
         prepared.inv_inputs["native_retained_cross_covariance"],
         cross_covariance[:, state_order],
     )
-    CorrelatedLognormalPrior(
+    CorrelatedPrior(
         prepared.inv_inputs["alpha_prior_mean"],
         prepared.inv_inputs["alpha_prior_covariance"],
         covariance_dim="region_cov",
@@ -610,10 +610,8 @@ def test_real_prepared_inputs_save_load_and_run_without_repreparation(
         model: pm.Model,
         *,
         variable_roles: dict[str, str],
-        recompute_deterministics: bool = False,
     ) -> xr.DataTree:
         """Record the model passed to sampling and return a sentinel trace."""
-        assert recompute_deterministics is False
         observed["sample_model"] = model
         assert variable_roles["concentration"] == "y"
         return sampled
@@ -1110,10 +1108,8 @@ def test_loaded_prepared_inputs_run_through_existing_seam(
         model: pm.Model,
         *,
         variable_roles: dict[str, str],
-        recompute_deterministics: bool = False,
     ) -> xr.DataTree:
         """Record the sampled model and return the sentinel posterior."""
-        assert recompute_deterministics is False
         observed["sample_model"] = model
         assert variable_roles["concentration"] == "y"
         return sampled
@@ -1228,10 +1224,8 @@ def test_multisource_order_survives_load_run_and_reconstruction(
         model: pm.Model,
         *,
         variable_roles: dict[str, str],
-        recompute_deterministics: bool = False,
     ) -> xr.DataTree:
         """Return a sentinel trace for the multisource prepared run."""
-        assert recompute_deterministics is False
         assert "y" in model.named_vars
         assert variable_roles["concentration"] == "y"
         return sampled

@@ -13,6 +13,7 @@ import xarray as xr
 from openghg_inversions.inversion_data import MergedData, SiteOptions, check_surface_request, prepare_surface_site
 from openghg_inversions.inversion_data._boundary import (
     baseline_reference_sensitivities,
+    mean_age_boundary_sensitivities,
     mean_age_history_start,
 )
 from openghg_inversions.rhime.co2 import configuration
@@ -119,6 +120,13 @@ def test_lagged_baseline_matches_independent_oracle_across_seams(release_start):
         assert (fp.indexes["time"][0] - pd.Timedelta(hours=ages)).month != fp.indexes["time"][0].month
 
 
+def test_ordinary_lagged_baseline_matches_independent_oracle():
+    bc, fp = lagged_inputs()
+    ordinary = mean_age_boundary_sensitivities(bc, fp)
+    mass = total(fp, "particle_locations")
+    np.testing.assert_allclose(total(ordinary, "bc") * 1e6 / mass, oracle(bc, fp, lagged=True), atol=5e-5, rtol=0)
+
+
 def test_weighted_lagged_minus_release_difference():
     bc, fp = lagged_inputs(seed=7)
     lagged, release = calculate(bc, fp, "mean_age"), calculate(bc, fp, "release_time")
@@ -216,17 +224,22 @@ def test_history_start_is_earliest_active_lagged_time():
     assert abs(mean_age_history_start(fp).value - earliest) < 1e3  # within a microsecond
 
 
-def test_surface_preparation_records_timing_and_requires_ages_by_schema(inputs):
+@pytest.mark.parametrize("representation", ["ordinary", "centered"])
+def test_surface_preparation_records_timing_and_requires_ages_by_schema(inputs, representation):
     obs, fp, flux = inputs
     fp, bc = boundary_inputs(fp)
     options = dict(species="co2", transport={"source": "integrated"}, boundary_data=bc,
-                   boundary_reference=400.0, boundary_reference_units="ppm", boundary_mass_tolerance=1e-6)
+                   boundary_representation=representation, boundary_reference=400.0,
+                   boundary_reference_units="ppm", boundary_mass_tolerance=1e-6)
     with pytest.raises(ValueError, match="mean_age_particles"):
         prepare_surface_site(obs, fp, {"source": flux}, bc_time_method="mean_age", **options)
     for d in "nesw":
         weight = fp[f"particle_locations_{d}"]
         fp[f"mean_age_particles_{d}"] = xr.zeros_like(weight).assign_attrs(units="h")
     lagged = prepare_surface_site(obs, fp, {"source": flux}, bc_time_method="mean_age", **options)
+    if representation == "ordinary":
+        # OpenGHG's release-time provider expects units without an explicit scale factor.
+        options["boundary_data"] = bc.assign({name: bc[name].assign_attrs(units="ppm") for name in bc.data_vars})
     release = prepare_surface_site(obs, fp, {"source": flux}, **options)
     assert lagged.attrs["bc_time_method"] == "mean_age"
     assert lagged.attrs["bc_time_policy"] == "interval_start"
@@ -245,17 +258,17 @@ def test_request_and_configuration_checks():
         check_surface_request(**{**common, "boundary_reference": None, "boundary_mass_tolerance": None},
                               use_bc=False, bc_time_method="mean_age")
     parsed = configuration._acquisition({
-        "sites": ["MHD"], "inlet": ["10m"], "averaging_period": ["1h"], "flux_sources": ["a"],
+        "sites": ["MHD"], "inlet": ["10m"], "averaging_period": ["1h"],
         "surface_transport": {"a": "integrated"}, "boundary_reference": 400.0,
         "boundary_reference_units": "ppm", "boundary_mass_tolerance": 1e-4, "bc_time_method": "mean_age",
-    })
+    }, flux_sources=("a",), use_bc=True)
     assert parsed["bc_time_method"] == "mean_age"
     with pytest.raises(ValueError, match="bc_time_method"):
         configuration._acquisition({
-            "sites": ["MHD"], "inlet": ["10m"], "averaging_period": ["1h"], "flux_sources": ["a"],
+            "sites": ["MHD"], "inlet": ["10m"], "averaging_period": ["1h"],
             "surface_transport": {"a": "integrated"}, "boundary_reference": 400.0,
             "boundary_reference_units": "ppm", "boundary_mass_tolerance": 1e-4, "bc_time_method": "exit",
-        })
+        }, flux_sources=("a",), use_bc=True)
 
 
 def test_model_scenario_route_rejects_mean_age():

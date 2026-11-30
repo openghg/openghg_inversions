@@ -452,7 +452,7 @@ def test_public_linked_preparation_retains_raw_operands():
     operands = {channel: _operands(options[f"{channel}_observations"]) for channel in ("co2", "o2")}
     prepared = prepare_co2_o2_inputs(**options, boundary_operands=operands)
     assert prepared.boundary_operands["co2"] is operands["co2"]
-    assert prepared.to_datatree().attrs["schema_version"] == 5
+    assert prepared.to_datatree().attrs["schema_version"] == 6
     with pytest.raises(ValueError, match="not both"):
         prepare_co2_o2_inputs(
             **options,
@@ -512,7 +512,7 @@ def test_related_centered_arrays_materialize_one_shared_graph():
     assert isinstance(prepared.inv_inputs.H_bc_mass.data, da.Array)
 
 
-def test_centered_cached_rejects_float32_before_materialization(monkeypatch):
+def test_nondefault_centered_prior_rejects_float32_before_materialization(monkeypatch):
     import dask.array as da
     from dask import delayed
     from openghg_inversions.rhime.co2 import co2_cached_sigma_runner
@@ -539,7 +539,7 @@ def test_centered_cached_rejects_float32_before_materialization(monkeypatch):
                 prepared_inputs=prepared,
                 tau_hours=2.0,
                 site_amplitude_prior={"pdf": "halfnormal", "sigma": 0.1},
-                boundary=MultiplicativeChoice(dict(DEFAULT_BC_PRIOR)),
+                boundary=MultiplicativeChoice({**DEFAULT_BC_PRIOR, "sigma": 0.1}),
             )
         assert pytensor.config.floatX == "float32"
     assert executions == []
