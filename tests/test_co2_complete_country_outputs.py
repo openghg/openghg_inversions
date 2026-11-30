@@ -350,6 +350,61 @@ def test_staged_country_outputs_are_complete_native_from_prepare_to_replay(tmp_p
     assert np.abs(retained_sd - native_sd).max() > 0.1 * native_sd.max()
 
 
+def test_complete_country_conditioning_combines_native_and_outer_covariances(monkeypatch) -> None:
+    """Feed the shared kernel the joint covariance, on a labelled multisource map."""
+    from openghg_inversions.postprocessing import co2_flux_outputs
+    from openghg_inversions.postprocessing.outer_flux import _OuterFluxConditioning
+
+    _, _, prepared, affine = _case()
+    trace = _fit_fixture(prepared, count=3)
+    inputs = prepared.inv_inputs
+    mean = inputs.alpha_prior_mean.reset_coords(drop=True)
+    held = mean.copy(data=np.arange(mean.size) == mean.size - 1)
+    covariance = inputs.alpha_prior_covariance.values
+    gain = np.linalg.solve(covariance[:-1, :-1], covariance[:-1, -1])
+    stddev = np.sqrt(covariance[-1, -1] - covariance[-1, :-1] @ gain)
+    regression = np.zeros_like(covariance)
+    regression[-1, :-1] = gain
+    state_factor = xr.where(held, stddev, 0).expand_dims(outer_flux_rank=[0]).transpose("region", "outer_flux_rank")
+    hl = (inputs.H.isel(region=-1, drop=True) * stddev).expand_dims(
+        outer_flux_rank=[0]
+    ).transpose("nmeasure", "outer_flux_rank")
+    cov = inputs.aggregation_error_covariance
+    observation_cov = cov.copy(data=cov.values + np.diag(NOISE_DIAGONAL) + hl.values @ hl.values.T)
+    residual = (inputs.mf - trace.posterior.modelled_concentration).assign_attrs(units="ppm")
+    outer = _OuterFluxConditioning(
+        held, mean, xr.DataArray(
+            regression, dims=("region", "outer_conditioning_state"),
+            coords={**xr.Coordinates.from_pandas_multiindex(mean.indexes["region"], "region"),
+                    "outer_conditioning_state": np.arange(mean.size)},
+        ),
+        state_factor, hl, residual, dense_solve(observation_cov),
+    )
+    constants = trace.constant_data.to_dataset(inherit=False)
+    trace["constant_data"] = constants.assign(flux_scaling_is_active=~held)
+    bound = BoundCo2AffineFluxMap(affine, mean)
+    countries = _countries()
+    unresolved = co2_unresolved_conditioning(trace, prepared, bound=bound, countries=countries, outer=outer)
+    native = unresolved.products
+    loading = native.retained_response.values @ state_factor.values
+    expected_cross = native.unresolved_observation_covariance.values + loading @ hl.values.T
+    expected_variance = native.unresolved_covariance.values + loading @ loading.T
+    kernel = co2_flux_outputs.complete_functional_draws
+    posterior_calls = []
+
+    def check_joint_kernel(state, products, *, residual, solve, rng):
+        np.testing.assert_allclose(products.unresolved_observation_covariance, expected_cross)
+        np.testing.assert_allclose(products.unresolved_covariance, expected_variance)
+        if residual is not None:
+            posterior_calls.append(solve)
+        return kernel(state, products, residual=residual, solve=solve, rng=rng)
+
+    monkeypatch.setattr(co2_flux_outputs, "complete_functional_draws", check_joint_kernel)
+    result = co2_country_flux_outputs(trace, bound, countries, unresolved=unresolved, outer=outer)
+    assert posterior_calls == [outer.solve]
+    assert result.attrs["uncertainty_scope"] == "complete_native"
+
+
 def test_complete_country_outputs_reject_outer_flux_marginalisation(tmp_path, monkeypatch) -> None:
     """Both configured fitting and staged replay reject an unsupported complete country output."""
     from openghg_inversions.rhime.co2 import execution

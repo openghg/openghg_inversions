@@ -33,9 +33,9 @@ from openghg_inversions.models.components import (
     likelihood_representation,
     warn_constant_offset_confounding,
 )
-from openghg_inversions.models.coords import add_model_data, registered_model
+from openghg_inversions.models.coords import registered_model
 from openghg_inversions.models.fixed_ou import add_fixed_ou_gaussian_likelihood
-from openghg_inversions.models.outer_flux import OuterFluxChoice
+from openghg_inversions.models.outer_flux import OuterFluxChoice, _record_outer_conditioning
 from openghg_inversions.models.priors import PriorArgs
 from openghg_inversions.models.scalar_sigma import add_scalar_sigma_eigen_likelihood
 from openghg_inversions.models.state_activity import (
@@ -47,7 +47,6 @@ from openghg_inversions.observation_error import ObservationCovariance
 from openghg_inversions.rhime._model_building import _call_custom_likelihood
 from openghg_inversions.rhime.builders import RhimeLikelihoodBuilder
 from openghg_inversions.sigma import SigmaAlignment
-from openghg_inversions.postprocessing.contracts import _MARGINALISED_OUTER_FLUX_MASK
 
 
 def _fixed_mismatch_array(
@@ -348,8 +347,6 @@ def _build_co2_model(
         activity = outer_states.fix_states(activity)
 
     with registered_model() as model:
-        if outer_states is not None and outer_states.choice.mode == "marginalise":
-            add_model_data(outer_states.fixed, _MARGINALISED_OUTER_FLUX_MASK)
         flux_scaling = add_correlated_state_with_activity(
             activity,
             retained_prior,
@@ -398,6 +395,9 @@ def _build_co2_model(
             if outer_states is not None and outer_states.choice.mode == "marginalise"
             else None
         )
+        if outer_flux_factor is not None:
+            assert outer_states is not None
+            _record_outer_conditioning(outer_states, outer_flux_factor)
         fixed_covariance = aggregation_error.with_added_factor(outer_flux_factor)
         if likelihood_builder is None:
             add_additive_sigma_likelihood(

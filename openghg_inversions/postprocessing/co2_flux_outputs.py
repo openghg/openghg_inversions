@@ -20,6 +20,8 @@ from .contracts import _MARGINALISED_OUTER_FLUX_MASK
 from .countries import Countries, _bounded_projection
 from .inversion_output import _marginalises_outer_flux, trace_group
 from .stats import calculate_stats
+from .outer_flux import _OuterFluxConditioning, _OuterFluxDraws
+from openghg_inversions.models.outer_flux import _OUTER_RANK
 from openghg_inversions.coherent_reduction import marginalise_functional_states
 
 from .unresolved_functionals import UnresolvedFunctionalConditioning, complete_functional_draws
@@ -133,6 +135,56 @@ def _summarize(
     return calculate_stats(xr.Dataset(variables), stats=["mean", "stdev", "quantiles"])
 
 
+def _summarize_conditioned(
+    reference: xr.DataArray,
+    response: xr.DataArray,
+    bound: BoundCo2AffineFluxMap,
+    outer: _OuterFluxConditioning,
+    draws: dict[str, _OuterFluxDraws],
+    *,
+    prefix: str,
+    source_dim: str | None,
+    source_to_sector: Mapping[str, str] | None,
+) -> xr.Dataset:
+    """Summarize signed linear projections with analytic mixture moments."""
+    state_dim = bound.affine_map.state_dim
+    projections = {f"{prefix}_total": (reference, response)}
+    if source_dim is not None:
+        projections = {
+            f"{prefix}": (reference, response),
+            f"{prefix}_total": tuple(a.sum(source_dim, skipna=False) for a in (reference, response)),
+        }
+        for sector, sources in _sector_sources(source_to_sector).items():
+            projections[f"{prefix}_{sector}"] = tuple(
+                a.sel({source_dim: a[source_dim].isin(sources)}).sum(source_dim, skipna=False)
+                for a in (reference, response)
+            )
+    columns = f"{_OUTER_RANK}_column"
+    results = []
+    for name, (offset, operator) in projections.items():
+        loading = to_dense(sparse_xr_dot(operator, outer.factor, dim=[state_dim]))
+        for group, state in draws.items():
+            label = f"{name}_{group}"
+            mean_state = state.means - bound.reference_state
+            sampled_state = state.realised - bound.reference_state
+            means = offset + to_dense(sparse_xr_dot(operator, mean_state, dim=[state_dim]))
+            samples = offset + to_dense(sparse_xr_dot(operator, sampled_state, dim=[state_dim]))
+            covariance = xr.DataArray(
+                state.covariance, dims=(_OUTER_RANK, columns),
+                coords={_OUTER_RANK: loading[_OUTER_RANK], columns: loading[_OUTER_RANK].values},
+            )
+            within = (xr.dot(loading, covariance, dim=_OUTER_RANK) * loading.rename({_OUTER_RANK: columns})).sum(
+                columns, skipna=False
+            )
+            summary = calculate_stats(samples.to_dataset(name=label), stats=["quantiles"])
+            summary[f"{label}_mean"] = means.mean(("chain", "draw"), skipna=False)
+            summary[f"{label}_stdev"] = np.sqrt(
+                (means.var(("chain", "draw"), skipna=False) + within).clip(min=0)
+            )
+            results.append(summary)
+    return xr.merge(results)
+
+
 def _sector_sources(source_to_sector: Mapping[str, str] | None) -> dict[str, Sequence[str]]:
     """Group native sources by reporting sector, in sorted sector order."""
     if not source_to_sector:
@@ -151,7 +203,14 @@ def _with_metadata(result: xr.Dataset, attrs: dict[str, str], *, units: str) -> 
     return result
 
 
-def co2_native_flux_outputs(trace: xr.DataTree, bound: BoundCo2AffineFluxMap) -> xr.Dataset:
+def co2_native_flux_outputs(
+    trace: xr.DataTree,
+    bound: BoundCo2AffineFluxMap,
+    *,
+    outer: _OuterFluxConditioning | None = None,
+    outer_draws: dict[str, _OuterFluxDraws] | None = None,
+    source_to_sector: Mapping[str, str] | None = None,
+) -> xr.Dataset:
     """Summarize signed affine native flux draws from a CO2-only trace.
 
     Args:
@@ -188,11 +247,25 @@ def co2_native_flux_outputs(trace: xr.DataTree, bound: BoundCo2AffineFluxMap) ->
         unresolved native covariance is not added. Nonlinear statistics are
         calculated after signed reconstruction and after source summation.
     """
-    if _marginalises_outer_flux(trace):
+    if _marginalises_outer_flux(trace) and outer is None:
         raise ValueError("Native CO2 flux maps require posterior outer flux draws.")
     samples, source_dim, attrs = _output_inputs(trace, bound)
     scale = _flux_unit_scale(bound.affine_map.flux)
     bound = replace(bound, artifact=replace(bound.artifact, affine_map=bounded_affine_flux_map(bound.affine_map)))
+    if outer is not None:
+        assert outer_draws is not None
+        affine = bound.affine_map
+        flux = affine.flux * scale
+        native_mean = _in_dimensionless_units(affine.native_mean, name="native_mean")
+        response = _in_dimensionless_units(affine._prolongation_array(), name="prolongation")
+        result = _summarize_conditioned(
+            flux * native_mean, flux * response, bound, outer, outer_draws, prefix="flux",
+            source_dim=source_dim, source_to_sector=source_to_sector,
+        )
+        attrs.update(_outer_metadata(trace))
+        if source_to_sector:
+            attrs["source_to_sector"] = json.dumps(dict(source_to_sector), sort_keys=True)
+        return _with_metadata(result, attrs, units="mol m-2 s-1")
     outputs = [
         _summarize(
             bound.state_to_flux(state.astype("float64")) * scale,
@@ -203,6 +276,15 @@ def co2_native_flux_outputs(trace: xr.DataTree, bound: BoundCo2AffineFluxMap) ->
         for group, state in samples.items()
     ]
     return _with_metadata(xr.merge(outputs), attrs, units="mol m-2 s-1")
+
+
+def _outer_metadata(trace: xr.DataTree) -> dict[str, str]:
+    """Describe the outer reconstruction and the fitted marginal family."""
+    model = json.loads(trace.attrs.get("rhime_model_metadata", "{}"))
+    attrs = {"outer_flux_scope": "conditioned_on_observations"}
+    if model.get("prior_marginals", {}).get("lognormal", 0):
+        attrs["outer_flux_approximation"] = "Gaussian conditional approximation from LogNormal arithmetic moments"
+    return attrs
 
 
 def _check_complete_country_scope(marginalised_outer_flux: bool) -> None:
@@ -393,6 +475,8 @@ def co2_country_flux_outputs(
     countries: Countries,
     *,
     unresolved: UnresolvedFunctionalConditioning | None = None,
+    outer: _OuterFluxConditioning | None = None,
+    outer_draws: dict[str, _OuterFluxDraws] | None = None,
     source_to_sector: Mapping[str, str] | None = None,
 ) -> xr.Dataset:
     """Summarize affine CO2 country flux without constructing native flux draws.
@@ -422,6 +506,8 @@ def co2_country_flux_outputs(
             moved into the unresolved part. Inactive states come from the
             ``<flux_scale>_is_active`` mask the fitted model records in the
             trace's constant data; a trace without it is rejected.
+        outer: Fitted outer conditioning, when requested.
+        outer_draws: Shared outer draws for totals without unresolved native variability.
         source_to_sector: Optional mapping from every native source of a
             multisource map to a reporting sector. ``total`` is reserved for
             the sum over all sources and is rejected. Each sector's country
@@ -463,7 +549,7 @@ def co2_country_flux_outputs(
         totals are summed per draw.
     """
     marginalised_outer_flux = _marginalises_outer_flux(trace)
-    if unresolved is not None:
+    if unresolved is not None and outer is None:
         _check_complete_country_scope(marginalised_outer_flux)
     _reject_reserved_sector_names(source_to_sector)
     samples, source_dim, attrs = _output_inputs(trace, bound)
@@ -482,6 +568,7 @@ def co2_country_flux_outputs(
             bound,
             countries,
             unresolved,
+            outer=outer,
             source_dim=source_dim,
             attrs=attrs,
             source_to_sector=source_to_sector,
@@ -493,6 +580,16 @@ def co2_country_flux_outputs(
     # them avoids introducing a second reconstruction or quantity-map API.
     native_mean = _in_dimensionless_units(affine.native_mean, name="native_mean")
     reference = to_dense(sparse_xr_dot(weighted_flux, native_mean, dim=["lat", "lon"]))
+    if outer is not None:
+        assert outer_draws is not None
+        prolongation = affine._prolongation_array()
+        response = _country_response(weighted_flux, prolongation, affine.state_dim)
+        result = _summarize_conditioned(
+            reference, response, bound, outer, outer_draws, prefix="country", source_dim=source_dim,
+            source_to_sector=source_to_sector,
+        )
+        attrs.update(_outer_metadata(trace))
+        return _with_metadata(result, attrs, units="g yr-1")
     # Compact country arrays use dense chunks to keep mixed sparse/dense
     # additions consistent. to_dense preserves outer Dask laziness.
     outputs = []
@@ -524,6 +621,7 @@ def _complete_country_outputs(
     countries: Countries,
     unresolved: UnresolvedFunctionalConditioning,
     *,
+    outer: _OuterFluxConditioning | None,
     source_dim: str | None,
     attrs: dict[str, str],
     source_to_sector: Mapping[str, str] | None = None,
@@ -579,7 +677,7 @@ def _complete_country_outputs(
             f"(beyond a relative tolerance of {tolerance:.1e} for the input precision)."
         )
 
-    marginalised = _marginalised_states(trace, response, unresolved)
+    marginalised = _marginalised_states(trace, response, unresolved, outer=outer)
     if marginalised.any():
         reference_scale = max(1.0, float(np.max(np.abs(bound.reference_state.values))))
         state_tolerance = _identity_tolerance(bound.reference_state, *samples.values()) * reference_scale
@@ -591,6 +689,25 @@ def _complete_country_outputs(
                     f"(beyond {state_tolerance:.1e} for the input precision)."
                 )
         products = marginalise_functional_states(products, marginalised)
+
+    if outer is not None:
+        # Q's outer and unresolved native innovations share the same observed
+        # residual, so condition their sum with one covariance update.
+        projection = products.retained_response.to_numpy() @ outer.factor.to_numpy()
+        cross = products.unresolved_observation_covariance
+        covariance = products.unresolved_covariance
+        products = replace(
+            products,
+            unresolved_observation_covariance=cross.copy(
+                data=cross.to_numpy() + projection @ outer.observation_factor.to_numpy().T
+            ),
+            unresolved_covariance=covariance.copy(data=covariance.to_numpy() + projection @ projection.T),
+        )
+        centred = {
+            group: affine._centred_state(outer.conditional_mean(state), bound.reference_state)[0]
+            for group, state in samples.items()
+        }
+        attrs.update(_outer_metadata(trace))
 
     rng = np.random.default_rng(unresolved.seed)
     outputs = []
@@ -653,6 +770,8 @@ def _marginalised_states(
     trace: xr.DataTree,
     response: xr.DataArray,
     unresolved: UnresolvedFunctionalConditioning,
+    *,
+    outer: _OuterFluxConditioning | None,
 ) -> xr.DataArray:
     """Return the declared marginalised states after checking them against the fit's inactive states.
 
@@ -682,7 +801,11 @@ def _marginalised_states(
         ):
             raise ValueError("The declared marginalised states must use the retained-state labels.")
         declared = np.asarray(unresolved.marginalised.values, dtype=bool)
-    if not np.array_equal(declared, inactive):
+    if outer is not None:
+        held = outer.held.to_numpy()
+        if np.any((declared | held) & ~inactive):
+            raise ValueError("Prepared and fitted marginalised states must be inactive in the saved fit.")
+    elif not np.array_equal(declared, inactive):
         raise ValueError(
             "The fit's inactive states must be exactly the states marginalised into A; "
             "complete country uncertainty is undefined for states fixed without marginalisation."
