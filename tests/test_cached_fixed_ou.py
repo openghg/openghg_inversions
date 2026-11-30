@@ -27,6 +27,7 @@ from scipy.stats import multivariate_normal
 from boundary_test_utils import bound_linked_model_arguments
 from examples.co2_o2_handoffs import synthetic_inputs
 from openghg_inversions.correlated_state import CorrelatedPrior
+from openghg_inversions.inference import cached_sigma as cached_sigma_module
 from openghg_inversions.inference.cached_sigma import (
     PymcCachedSigmaNutsStep,
     PytensorMarginalQuadraticCache,
@@ -149,15 +150,31 @@ def _assert_state_cost_matches(cached, plain, dense_logp, points):
         np.testing.assert_allclose(gradient, expected_gradient, rtol=1e-6, atol=1e-7)
 
 
-@pytest.mark.parametrize("compact", [False, True])
+def _absolute_boundary_inputs():
+    """Return inputs whose boundary carries an absolute 400 ppm background."""
+    inputs = _boundary_inputs()
+    inputs["H_bc"] = (inputs.H_bc / inputs.H_bc.sum("bc_region") * 400.0).assign_attrs(units="ppm")
+    inputs["mf"] = (inputs.mf + 400.0).assign_attrs(units="ppm")
+    return inputs
+
+
+@pytest.mark.parametrize(
+    ("amplitudes", "compact"),
+    # Recording is the same for both amplitude routes; each covers one recorder path.
+    [("fixed", False), ("inferred", True)],
+)
 @pytest.mark.usefixtures("double_precision")
-def test_fixed_ou_saving_uses_retained_draws_and_honours_toml_opt_out(monkeypatch, compact):
-    """Both recorder paths can skip likelihood saving without affecting the chain."""
+def test_cached_ou_saving_records_retained_sweeps_and_honours_toml_opt_out(monkeypatch, amplitudes, compact):
+    """Saved values match exact and dense likelihoods at absolute concentrations, without a saving pass."""
     from openghg_inversions.inference import sampling as sampling_module
 
-    cached = _fixed_co2()
+    inputs = _absolute_boundary_inputs()
+    boundary = {
+        "inputs": inputs, "boundary_sensitivity": inputs.H_bc,
+        "bc_prior": {"pdf": "normal", "mu": 1.0, "sigma": 0.01},
+    }
+    cached = _fixed_co2(**boundary) if amplitudes == "fixed" else _build(**boundary)
     options = {"draws": 5, "burn": 2, "tune": 3, "chains": 1}
-    config = {"sampling": options}
     sampling_model = {
         "likelihood_builder": add_fixed_ou_gaussian_likelihood,
         "likelihood_kwargs": {"tau_hours": TAU, "fixed_site_amplitudes": AMPLITUDES},
@@ -169,35 +186,40 @@ def test_fixed_ou_saving_uses_retained_draws_and_honours_toml_opt_out(monkeypatc
         sampler.sample_posterior_predictive = False
         sampler.sample_kwargs = {**(sampler.sample_kwargs or {}), "random_seed": 38}
         sampler = co2_cached_sigma_runner._sampler_for_cached_graph(sampler, cached_model=cached)
-        return sampler._sample(
-            cached.model, defer_deterministics=compact, fixed_ou_logp=cached.cached_state_logp,
-        )
+        return sampler, sampler._sample(cached.model, defer_deterministics=compact)
 
-    timings = []
-    monkeypatch.setattr(sampling_module, "log_timing", lambda label, *_args, **_kwargs: timings.append(label))
     exact = pm.compute_log_likelihood
 
     def unexpected(*_args, **_kwargs):
         pytest.fail("Unexpected likelihood evaluation")
 
     monkeypatch.setattr(pm, "compute_log_likelihood", unexpected)
-    saved = run(config)
-    assert timings.count("rhime.sampler.log_likelihood") == 1
-    assert timings.index("rhime.sampler.burn_slicing") < timings.index("rhime.sampler.log_likelihood")
+    _, saved = run({"sampling": options})
     reference = exact(
         saved, model=cached.model, extend_inferencedata=False, progressbar=False,
         compile_kwargs=sampling_module._numpy_callback_compile_kwargs(cached.model),
     )
-    xr.testing.assert_allclose(saved.log_likelihood.y, reference.y)
     np.testing.assert_array_equal(saved.log_likelihood.draw, [0, 1, 2])
+    assert saved.log_likelihood.y.dims == ("chain", "draw")
+    assert float(saved.posterior.modelled_concentration.min()) > 390.0
+    # The cached form cancels terms of order eps * r'C^-1 r (about 1e-9 here).
+    xr.testing.assert_allclose(saved.log_likelihood.y, reference.y, rtol=0.0, atol=1e-7)
+    for draw in range(3):
+        amplitude = (
+            np.asarray(list(AMPLITUDES.values())) if amplitudes == "fixed"
+            else saved.posterior.ou_site_amplitude.values[0, draw]
+        )
+        dense = multivariate_normal.logpdf(
+            inputs.mf.values, mean=saved.posterior.modelled_concentration.values[0, draw],
+            cov=_dense_fixed_ou_covariance(inputs, amplitude, TAU),
+        )
+        np.testing.assert_allclose(saved.log_likelihood.y.values[0, draw], dense, rtol=0.0, atol=1e-7)
 
-    timings.clear()
-    monkeypatch.setattr(sampling_module, "_extend_fixed_ou_log_likelihood", unexpected)
     disabled = tomllib.loads("[sampling]\nsave_log_likelihood = false")
     disabled["sampling"].update(options)
-    skipped = run(disabled)
+    skipped_sampler, skipped = run(disabled)
+    assert not sampling_module._records_cached_log_likelihood(skipped_sampler.sample_kwargs["step"])
     assert "log_likelihood" not in skipped.children
-    assert "rhime.sampler.log_likelihood" not in timings
     xr.testing.assert_equal(skipped.posterior.to_dataset(), saved.posterior.to_dataset())
     timing_fields = {"process_time_diff", "perf_counter_diff", "perf_counter_start"}
     xr.testing.assert_equal(
@@ -206,22 +228,25 @@ def test_fixed_ou_saving_uses_retained_draws_and_honours_toml_opt_out(monkeypatc
     )
 
 
-def test_fixed_ou_saving_keeps_exact_path_for_other_observed_variables():
-    """A cached ``y`` likelihood must not drop other requested observed likelihoods."""
+def test_recorded_likelihood_keeps_exact_path_for_other_observed_variables():
+    """A recorded ``y`` likelihood must not drop other requested observed likelihoods."""
     with pm.Model() as model:
         mean = pm.Normal("x")
         pm.Normal("y", mu=mean, sigma=1.0, observed=[0.1, -0.2])
         pm.Normal("calibration", mu=mean, sigma=2.0, observed=[0.3])
+        step = cached_sigma_module._RecordingNuts([mean], rng=np.random.default_rng(5))
+    # A sentinel that would replace ``y`` if the recorded value were used.
+    step.log_likelihood_fn = lambda _point: 123.0
     sampler = RhimeSampler(
         draws=2, tune=1, chains=1, sample_prior_predictive=False, sample_posterior_predictive=False,
-        sample_kwargs={"cores": 1, "random_seed": 5, "progressbar": False},
+        sample_kwargs={"cores": 1, "random_seed": 5, "progressbar": False, "step": step},
     )
-    # A sentinel that would replace ``y`` if the cached route were taken.
-    trace = sampler._sample(model, defer_deterministics=True, fixed_ou_logp=pt.as_tensor_variable(123.0))
+    trace = sampler._sample(model, defer_deterministics=True)
 
     reference = pm.compute_log_likelihood(trace, model=model, extend_inferencedata=False, progressbar=False)
     assert set(trace.log_likelihood.data_vars) == {"y", "calibration"}
     xr.testing.assert_allclose(trace.log_likelihood.to_dataset(), reference)
+    assert cached_sigma_module.CACHED_LOG_LIKELIHOOD_STAT not in trace.sample_stats
 
 
 @pytest.mark.usefixtures("double_precision")

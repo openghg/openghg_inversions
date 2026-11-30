@@ -201,9 +201,7 @@ def test_compact_sampler_preserves_normalized_likelihood_and_absolute_products(t
         sampler = _sampler_for_cached_graph(
             sampler, cached_model=built, state_target_accept=0.8,
         )
-    trace = sampler._sample(
-        model, defer_deterministics=True, fixed_ou_logp=built.cached_state_logp if fixed else None,
-    )
+    trace = sampler._sample(model, defer_deterministics=True)
     original_observed = kwargs["observations"] - trace.constant_data.boundary_reference_shift
     xr.testing.assert_allclose(trace.observed_data.y, original_observed)
     reference_built = (build_co2_o2_cached_sigma_model if cached else build_co2_o2_model)(

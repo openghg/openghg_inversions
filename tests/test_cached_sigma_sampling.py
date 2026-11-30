@@ -19,6 +19,7 @@ from scipy.stats import multivariate_normal
 from openghg_inversions.models.cached_sigma import FixedOuCachedSigmaTarget
 from openghg_inversions.models.fixed_ou import FixedOuLowRank, prepare_fixed_ou_low_rank
 from openghg_inversions.inference.cached_sigma import (
+    CACHED_LOG_LIKELIHOOD_STAT,
     PymcCachedSigmaNutsStep,
     PytensorMarginalQuadraticCache,
     _PytensorSigmaLikelihoodOp,
@@ -201,7 +202,9 @@ def test_supplied_state_function_matches_public_density_without_covariance_work(
 
 def _sample_observed_spawn_chains(*, observed=True):
     target, shared, model, point, quadratic, arguments = _observed_context(observed=observed)
-    step = make_cached_sigma_compound_step(**arguments, cached_state_logp=quadratic if observed else None)
+    step = make_cached_sigma_compound_step(
+        **arguments, cached_state_logp=quadratic if observed else None, record_log_likelihood=observed,
+    )
     starts = [
         {
             "state": np.asarray([state], dtype=point["state"].dtype),
@@ -245,6 +248,9 @@ def test_observed_spawn_chains_preserve_shared_cache_and_generic_joint_density()
             np.testing.assert_allclose(exact(point), expected, atol=1e-9)
     assert first.log_likelihood.y.dims == ("chain", "draw")
     np.testing.assert_allclose(first.log_likelihood.y, expected_values, atol=1e-9)
+    # Each spawned chain records the quadratic its own sweep installed.
+    np.testing.assert_allclose(first.sample_stats[CACHED_LOG_LIKELIHOOD_STAT], expected_values, atol=1e-9)
+    assert CACHED_LOG_LIKELIHOOD_STAT not in baseline.sample_stats
     del first["log_likelihood"]
     pm.compute_log_likelihood(first, model=model, progressbar=False)
     np.testing.assert_allclose(first.log_likelihood.y, expected_values, atol=1e-9)

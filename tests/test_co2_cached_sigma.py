@@ -17,7 +17,7 @@ from scipy.stats import halfnorm, multivariate_normal, norm
 from pymc.blocking import DictToArrayBijection
 from pymc.initial_point import make_initial_point_fn
 
-from openghg_inversions.inference.cached_sigma import make_cached_sigma_compound_step
+from openghg_inversions.inference.cached_sigma import CACHED_LOG_LIKELIHOOD_STAT, make_cached_sigma_compound_step
 import xarray as xr
 
 from openghg_inversions.correlated_state import CorrelatedPrior
@@ -821,8 +821,18 @@ def test_cached_all_fixed_states_infer_amplitudes(centered) -> None:
     point = make_initial_point_fn(
         model=cached.model, overrides=cached.initial_values, return_transformed=True
     )(seed=3)
-    updated, _ = step.step(point)
+    updated, stats = step.step(point)
     assert np.isfinite(updated["ou_site_amplitude_log__"]).all()
+    # Without active states, the amplitude step ends the sweep and records its likelihood.
+    accepted = step.methods[0].physical_sigma_fn(updated["ou_site_amplitude_log__"])
+    np.testing.assert_allclose(
+        stats[0][CACHED_LOG_LIKELIHOOD_STAT],
+        multivariate_normal.logpdf(
+            inputs["mf"].values - shift,
+            mean=cached.modelled_mean.eval(),
+            cov=_dense_fixed_ou_covariance(inputs, accepted, {"AAA": 3.0, "BBB": 7.0}),
+        ),
+    )
 
 
 @pytest.mark.parametrize("name", ["tau_hours", "initial_site_amplitudes"])
