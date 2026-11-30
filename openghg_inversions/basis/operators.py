@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, Self, TypeVar, cast
 
 import numpy as np
+import pandas as pd
 import xarray as xr
 
 from openghg_inversions._serialization_codecs import _decode_serialized_bool
@@ -470,6 +471,12 @@ def _assign_compatible_native_coordinates(
             continue
         coordinates[name] = coordinate
     return array.assign_coords(coordinates)
+
+
+def _mapped_basis_labels(basis: xr.DataArray) -> np.ndarray:
+    """Return sorted labels in dummy-column order, excluding unassigned cells."""
+    values = basis.to_numpy()
+    return np.unique(values[pd.notna(values)])
 
 
 def _canonicalise_multisource_basis_grids(
@@ -955,11 +962,10 @@ class MultiSourceBucketBasisOperator(BasisOperator):
             # use region_in_source_dim so we can gather it
             mat = get_xr_dummies(bf, cat_dim=self.region_in_source_dim)
             if state_metadata is not None:
-                # Dummy columns follow the sorted raw labels of this source's basis.
                 mat = BasisStateMetadata.from_dataset(state_metadata[src]).on_state_dim(
                     state_dim=self.region_in_source_dim,
                     state_coord=mat[self.region_in_source_dim],
-                    basis_value_labels=np.unique(np.asarray(bf.values)).astype(int),
+                    basis_value_labels=_mapped_basis_labels(bf).astype(int),
                 ).assign_to_matrix(mat, state_dim=self.region_in_source_dim)
             mats[src] = mat
         self._unchunked_source_matrices = mats
@@ -1447,7 +1453,7 @@ class MultiSourceBucketBasisOperator(BasisOperator):
             state_metadata = None
             if "state_metadata" in dt.children:
                 stored = dt.children["state_metadata"].to_dataset(inherit=False)
-                sizes = [np.unique(np.asarray(basis.values)).size for basis in basis_flat.values()]
+                sizes = [_mapped_basis_labels(basis).size for basis in basis_flat.values()]
                 bounds = np.cumsum([0, *sizes])
                 if stored.sizes.get(meta.state_dim) != bounds[-1]:
                     raise ValueError(

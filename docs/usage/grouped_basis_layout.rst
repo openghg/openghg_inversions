@@ -247,8 +247,8 @@ Everything derived from that axis keeps them:
    ``alpha_prior_covariance`` and ``H``, and save and reload them with the
    prepared inputs. The affine flux map saved beside them stores the
    labels with a bucket prolongation, in ``prolongation/state_metadata``.
-   An explicit prolongation array does not store them; it takes them from
-   the prepared inputs it is bound to.
+   For an explicit prolongation, read the labels from the bound map's
+   ``reference_state``, which comes from ``alpha_prior_mean``.
 
 Adding the labels does not change output products: for the same
 assignment of grid cells to states, PARIS flux and concentration files are

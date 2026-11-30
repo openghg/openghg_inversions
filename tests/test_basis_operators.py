@@ -57,10 +57,11 @@ def test_multisource_basis_operator_roundtrip_datatree(basis_func, basis_func2):
 
 
 
-def test_multisource_state_labels_survive_the_datatree() -> None:
+@pytest.mark.parametrize("corner_label", [1, np.nan], ids=["fully_mapped", "unassigned_cell"])
+def test_multisource_state_labels_survive_the_datatree(corner_label: float) -> None:
     """Per-source state labels follow each source's regions onto the gathered state axis."""
     coords = {"lat": [50.0, 51.0], "lon": [-2.0, -1.0]}
-    shared = xr.DataArray([[1, 1], [2, 3]], dims=("lat", "lon"), coords=coords)
+    shared = xr.DataArray([[corner_label, 1], [2, 3]], dims=("lat", "lon"), coords=coords)
     metadata = xr.Dataset(
         {
             "basis_group": ("basis_label", ["outer", "inner", "inner"]),
@@ -82,6 +83,8 @@ def test_multisource_state_labels_survive_the_datatree() -> None:
     assert op.basis_matrix.basis_group.values.tolist() == ["outer", "inner", "inner", "outer", "inner"]
     restored = BasisOperator.decode_datatree(op.to_datatree())
     xr.testing.assert_identical(restored.basis_matrix, op.basis_matrix)
+    for source in op.source_labels:
+        xr.testing.assert_identical(restored.basis_flat[source], op.basis_flat[source])
 
     basis = FluxWeightedBasis(operator=restored, flux=xr.ones_like(shared).expand_dims(source=["ff", "bio"]))
     reordered = basis.select_sources(["bio", "ff"]).operator.basis_matrix
