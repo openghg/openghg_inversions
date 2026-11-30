@@ -419,11 +419,12 @@ Pass the selection alongside its reduction at preparation::
    selection = marginalise_low_information_states(
        reduction,
        observation_variance=mismatch_variance,  # sigma_o**2 on the observation axis
-       policy=StateActivity(group_coord="source", min_information={"o2_ocean": 0.1}),
+       policy=StateActivity(group_coord="source", min_information={"co2_ocean": 0.1}),
    )
    co2_inputs = prepare_co2_inputs(
        canonical_inputs,
        selection.reduction,
+       aggregation_error_rank=None,
        information_selection=selection,
    )
 
