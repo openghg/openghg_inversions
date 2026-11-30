@@ -184,6 +184,46 @@ non-sample blocks and return computed summaries, retaining complete required
 samples within each block.
 Neither function mutates the trace or reconstruction inputs.
 
+Border-preserving bases
+~~~~~~~~~~~~~~~~~~~~~~~
+
+When every basis region with flux in a country lies inside it, for every
+source, the country total is a sum of whole-region totals and the basis
+resolves the country's border.
+:func:`~openghg_inversions.postprocessing.border_countries.check_border_preserving_countries`
+is a basis-design diagnostic that finds these countries from per-source region
+labels, a ``(country, lat, lon)`` membership matrix and a support weight
+(``|flux| * area``), so an ocean source with no flux on land is exempt.
+Negative labels are inactive cells; country support on them, like support in
+crossing regions, counts against the country. The check is strict by default;
+``tolerance`` admits fractional border cells, and the opt-in
+``negligible_source_share`` ignores a failing source that carries almost none
+of the country's flux. For every other country it names the sources and
+regions that cross the border and the share of the country's flux they carry.
+:func:`~openghg_inversions.postprocessing.border_countries.co2_border_check`
+runs it for a bound CO2 map, reading labels from a bucket prolongation;
+explicit maps pass their basis labels.
+
+:func:`~openghg_inversions.basis.algorithms.country_border_classes` is the
+generation side: intersect it with the land/sea classes and use the same layer
+for every source's region-constrained basis, and the listed borders are
+preserved. Passing
+:func:`~openghg_inversions.postprocessing.border_countries.region_class_membership`
+of those classes as the membership checks the classes the basis was built with
+instead of countries::
+
+   from openghg_inversions.postprocessing.border_countries import co2_border_check
+
+   labels, check = co2_border_check(bound, countries)
+   country = co2_country_flux_outputs(trace, bound, countries, border_check=check)
+
+With ``border_check=`` each country row carries a ``border_leak_fraction``
+coordinate (zero for a preserved border). It labels rows only. A
+border-preserving total is still retained-state conditional: preserving
+borders does not put the country functional in the row space of the
+restriction, so the unresolved native contribution still needs
+``unresolved=``, described below.
+
 Both products retain prepared-artifact identity and reconstruction provenance.
 By default they carry ``uncertainty_scope="retained_state_conditional"``: their
 means and intervals describe :math:`Q m + D(\alpha - \Pi m)` only, and exclude
