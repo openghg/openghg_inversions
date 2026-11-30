@@ -588,8 +588,13 @@ class SeparableExponentialCovariance:
 
         Raises:
             ValueError: If native dimensions or coordinates are missing or
-                cannot be aligned exactly with the configured grid.
+                cannot be aligned exactly with the configured grid, or if
+                values are non-numeric.
         """
+        # Check before float promotion, which raises NumPy errors for strings,
+        # objects, datetimes and timedeltas instead of the documented ValueError.
+        if rhs.dtype.kind not in "biufc":
+            raise ValueError(f"rhs values must be numeric, not {rhs.dtype}")
         original_dims = tuple(str(dim) for dim in rhs.dims)
         rhs_dims = tuple(dim for dim in original_dims if dim not in self.native_dims)
         transposed = rhs.transpose(*self.native_dims, *rhs_dims)

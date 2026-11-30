@@ -215,6 +215,10 @@ def test_class_label_metadata_roundtrips_through_storage(tmp_path, storage):
             "lon",
             id="missing-coordinate",
         ),
+        pytest.param(lambda rhs: rhs.astype(str), "numeric", id="string-values"),
+        pytest.param(
+            lambda rhs: rhs.astype("datetime64[ns]"), "numeric", id="datetime-values"
+        ),
     ],
 )
 def test_action_requires_labelled_aligned_rhs(bad_rhs, message: str) -> None:
