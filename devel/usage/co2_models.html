@@ -1257,6 +1257,35 @@ exponential covariance.</p>
 or <code class="docutils literal notranslate"><span class="pre">basis.partition_path</span></code> replaces the inherited file selection and keeps
 independent basis settings. JSON and Python overrides can clear an inherited
 selector with <code class="docutils literal notranslate"><span class="pre">null</span></code> or <code class="docutils literal notranslate"><span class="pre">None</span></code>, respectively.</p>
+<section id="temporal-aggregation-error">
+<span id="co2-temporal-aggregation"></span><h4>Temporal aggregation error<a class="headerlink" href="#temporal-aggregation-error" title="Link to this heading">#</a></h4>
+<p>Set <code class="docutils literal notranslate"><span class="pre">temporal_aggregation_stdev</span></code> under <code class="docutils literal notranslate"><span class="pre">[data.preparation]</span></code> to include
+fixed hourly flux uncertainty around the monthly scaling field. The value
+is a fractional standard deviation relative to each cell and source’s
+monthly RMS hourly reference flux. The hourly innovations use the spatial
+correlation lengths from <code class="docutils literal notranslate"><span class="pre">native_prior</span></code>. They are independent across
+hours and sources before subtracting the cell’s mean innovation in each
+emission calendar month. This preserves monthly flux mass per cell and
+source, including across country masks. The mean forward calculation still
+uses the resolved hourly reference flux.</p>
+<p>The calculation uses up to the first 24 resolved footprint ages. It requires
+hourly ages starting at zero, observation bins coinciding with native
+releases on UTC hour boundaries, and complete hourly flux inventories for
+all contributing source months. Fresh acquisition retrieves extra flux
+support for the temporal term when needed. Basis fitting and native flux
+reporting use the ordinary support window. For supplied site inputs, use
+<a class="reference internal" href="../reference/openghg_inversions.inversion_data.html#openghg_inversions.inversion_data.prepare_surface_site" title="openghg_inversions.inversion_data.prepare_surface_site"><code class="xref py py-func docutils literal notranslate"><span class="pre">prepare_surface_site()</span></code></a> with
+<code class="docutils literal notranslate"><span class="pre">retain_temporal_footprints=True</span></code> and provide the same complete inventories.
+Older integrated footprint sensitivity enters the monthly forward calculation.
+Sources with integrated-only transport have no hourly contribution.</p>
+<p>The fixed temporal covariance is added to the spatial aggregation covariance
+during preparation. The saved pair and likelihood use the combined covariance
+with the configured exact or low-rank representation. Configured preparation
+reports country totals conditional on the retained flux state. Custom preparations
+that also provide country functionals use the combined covariance for complete
+country conditioning. Omit the setting to
+prepare spatial aggregation error alone.</p>
+</section>
 <section id="boundary-representation">
 <h4>Boundary representation<a class="headerlink" href="#boundary-representation" title="Link to this heading">#</a></h4>
 <p>Configured CO₂ acquisition requests centered boundary operands when
@@ -2098,6 +2127,7 @@ complete tuning support, even when burn exceeds the number of tuning draws.</p>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#select-a-boundary-correction">Select a boundary correction</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#configure-prepared-input-execution-from-toml">Configure prepared-input execution from TOML</a></li>
 <li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#build-a-co2-preparation-from-configured-acquisition">Build a CO2 preparation from configured acquisition</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#temporal-aggregation-error">Temporal aggregation error</a></li>
 <li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#boundary-representation">Boundary representation</a></li>
 </ul>
 </li>

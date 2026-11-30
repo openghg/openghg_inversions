@@ -485,6 +485,7 @@
 <li class="toctree-l4"><a class="reference internal" href="openghg_inversions.rhime.co2.inference.html">openghg_inversions.rhime.co2.inference</a></li>
 <li class="toctree-l4"><a class="reference internal" href="openghg_inversions.rhime.co2.prepare_from_merged_data.html">openghg_inversions.rhime.co2.prepare_from_merged_data</a></li>
 <li class="toctree-l4"><a class="reference internal" href="openghg_inversions.rhime.co2.rank_reference.html">openghg_inversions.rhime.co2.rank_reference</a></li>
+<li class="toctree-l4"><a class="reference internal" href="openghg_inversions.rhime.co2.temporal_aggregation.html">openghg_inversions.rhime.co2.temporal_aggregation</a></li>
 </ul>
 </details></li>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.rhime.api.html">openghg_inversions.rhime.api</a></li>
@@ -618,6 +619,7 @@ on matching grids use its public Numba operator with bounded chunks.</p>
 <dd><em class="sig-param"><span class="n"><span class="pre">boundary_mass_tolerance</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">output_units</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
 <dd><em class="sig-param"><span class="n"><span class="pre">observation_variable</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">None</span></span></em>,</dd>
+<dd><em class="sig-param"><span class="n"><span class="pre">retain_temporal_footprints</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em>,</dd>
 </dl>
 
 <span class="sig-paren">)</span><a class="headerlink" href="#openghg_inversions.inversion_data.surface.prepare_surface_site" title="Link to this definition">#</a></dt>
@@ -664,6 +666,12 @@ normalization.</p></li>
 <li><p><strong>observation_variable</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><em>None</em>) – Explicit primary mole-fraction variable for supplied
 observations. Error/count aliases still use <code class="docutils literal notranslate"><span class="pre">mf</span></code> or the species prefix.
 Duplicate aliases for any role are rejected; unrelated fields are preserved.</p></li>
+<li><p><strong>retain_temporal_footprints</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Retain the first 24 resolved hours for
+temporal aggregation error. Requires native footprint releases to
+coincide with the aligned observations. The output adds
+<code class="docutils literal notranslate"><span class="pre">fp_temporal_aggregation(temporal_footprint,</span> <span class="pre">time,</span> <span class="pre">lat,</span> <span class="pre">lon,</span> <span class="pre">temporal_lag)</span></code>
+in <code class="docutils literal notranslate"><span class="pre">s</span> <span class="pre">m2</span> <span class="pre">/</span> <span class="pre">mol</span></code>, with a <code class="docutils literal notranslate"><span class="pre">temporal_lag_count</span></code> per footprint
+and <code class="docutils literal notranslate"><span class="pre">temporal_source_footprint</span></code> mapping sources to footprint positions.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>

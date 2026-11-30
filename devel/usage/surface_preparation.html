@@ -625,15 +625,28 @@ support across retained sites and sources. A 24-hour history is the usual case;
 120-hour histories also use their actual lag coordinates. No fixed history cap
 or preceding-month assumption is imposed. Legacy <code class="docutils literal notranslate"><span class="pre">fp_HiTRes</span></code> excludes its final
 residual entry when deriving resolved history. Unused releases and dropped sites
-do not enlarge the request. A history that crosses a month boundary requires its
-actual preceding hours, rather than the full preceding month.</p>
+do not enlarge the ordinary request. A history that crosses a month boundary
+requires its actual preceding hours. Opt-in <a class="reference internal" href="co2_models.html#co2-temporal-aggregation"><span class="std std-ref">Temporal aggregation error</span></a>
+also requires complete months for the hourly lags used by that term. Those
+extra flux hours serve temporal covariance only.</p>
 <p>All sources are queried over the common required span so mixed integrated and
 resolved modes can retain compatible native axes. Retrieval includes the
 preceding declared intervals, including calendar labels offset from month or year
 starts. The getter resolves one common effective span for all sources; when
 period metadata are absent, a returned cadence can trigger one bounded common
 earlier request without applying source padding again.
-The full retrieved native flux support is retained. Explicit surface native
+The ordinary native flux support is retained for forward modelling, basis
+fitting and reporting. With <code class="docutils literal notranslate"><span class="pre">retain_temporal_footprints=True</span></code>, the site
+dataset also carries <code class="docutils literal notranslate"><span class="pre">fp_temporal_aggregation</span></code> in <code class="docutils literal notranslate"><span class="pre">s</span> <span class="pre">m2</span> <span class="pre">/</span> <span class="pre">mol</span></code> with
+dimensions <code class="docutils literal notranslate"><span class="pre">(temporal_footprint,</span> <span class="pre">time,</span> <span class="pre">lat,</span> <span class="pre">lon,</span> <span class="pre">temporal_lag)</span></code>.
+Sources using the same hourly footprints share a slice at the position
+specified by <code class="docutils literal notranslate"><span class="pre">temporal_source_footprint</span></code>. The <code class="docutils literal notranslate"><span class="pre">temporal_lag_count</span></code>
+coordinate records each footprint’s valid length on the lag axis, in hours
+from zero. Preparation requires finite footprint values within those lags.
+Additional full-month flux retrievals have their own selected identities in
+<code class="docutils literal notranslate"><span class="pre">merged.provenance.temporal_flux</span></code>. Saved CO₂ preparation records the flux
+identities used by the temporal term under
+<code class="docutils literal notranslate"><span class="pre">provenance[&quot;native_preparation&quot;][&quot;temporal_flux&quot;]</span></code>. Explicit surface native
 prior-flux reporting sorts source labels and converts to the first sorted
 source’s flux units. Default acquisition retains source insertion order.
 Older-inventory relabelling and climatological year reuse are disabled.</p>

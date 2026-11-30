@@ -34,3 +34,4 @@ openghg\_inversions.rhime.co2
    openghg_inversions.rhime.co2.inference
    openghg_inversions.rhime.co2.prepare_from_merged_data
    openghg_inversions.rhime.co2.rank_reference
+   openghg_inversions.rhime.co2.temporal_aggregation
