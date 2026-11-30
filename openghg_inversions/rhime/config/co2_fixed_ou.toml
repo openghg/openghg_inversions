@@ -32,6 +32,7 @@ domain = "EUROPE"
 # [data.preparation.basis]
 # algorithm = "weighted"
 # nbasis = 100
+# # With algorithm = "quadtree", seed = 42 makes the generated basis reproducible.
 #
 # [data.preparation.bc_basis]
 # algorithm = "NESW"
