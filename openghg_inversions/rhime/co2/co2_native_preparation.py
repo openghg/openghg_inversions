@@ -47,6 +47,9 @@ if TYPE_CHECKING:
         Co2MultiSourceNativePrior, Co2NativeSourcePrior,
     )
 
+SourceKernel = SeparableExponentialCovariance | ClassMixedExponentialCovariance
+"""Kernel types a per-source native prior may use; both rescale with ``with_sigma``."""
+
 NATIVE_SOURCE_DIM = "native_source"
 """Native source dimension of per-source fields, distinct from the retained ``source`` level."""
 
@@ -440,13 +443,13 @@ def _unit_source_actions(
     classes: Mapping[str, xr.DataArray | None],
     latitude: xr.DataArray,
     longitude: xr.DataArray,
-) -> dict[str, InvertibleNativeCovarianceAction]:
+) -> dict[str, SourceKernel]:
     """Build each source's unit-amplitude (``sigma = 1``) native kernel.
 
     Sources with the same geodesic kernel and class labels (often GPP and TER)
     share one action, and so one dense factor.
     """
-    blocks: dict[str, InvertibleNativeCovarianceAction] = {}
+    blocks: dict[str, SourceKernel] = {}
     for source in sources:
         configured = prior.sources[source]
         length = configured.correlation_length
@@ -482,31 +485,14 @@ def _unit_source_actions(
     return blocks
 
 
-def _with_sigma(action: InvertibleNativeCovarianceAction, sigma: float) -> InvertibleNativeCovarianceAction:
-    """Return a unit-amplitude kernel scaled to marginal standard deviation ``sigma``."""
-    if isinstance(action, ClassMixedExponentialCovariance):
-        return action.with_sigma(sigma)
-    separable = cast(SeparableExponentialCovariance, action)
-    return SeparableExponentialCovariance(
-        separable.latitude, separable.longitude, sigma=sigma, class_labels=separable.class_labels,
-        correlation_length=separable.correlation_length,
-        latitude_correlation_length=(
-            separable.latitude_correlation_length if separable.latitude_correlation_length_explicit else None
-        ),
-        longitude_correlation_length=(
-            separable.longitude_correlation_length if separable.longitude_correlation_length_explicit else None
-        ),
-    )
-
-
 def _source_covariance(
     prior: Co2MultiSourceNativePrior,
     sources: Sequence[str],
     sigmas: Mapping[str, float],
-    unit_actions: Mapping[str, InvertibleNativeCovarianceAction],
+    unit_actions: Mapping[str, SourceKernel],
 ) -> IndependentSourceCovariance:
     """Scale each source's unit kernel to its amplitude; sources are independent."""
-    blocks = {source: _with_sigma(unit_actions[source], sigmas[source]) for source in sources}
+    blocks = {source: unit_actions[source].with_sigma(sigmas[source]) for source in sources}
     return IndependentSourceCovariance(
         cast(Mapping[str, SourceSpatialCovariance], blocks), source_dim=NATIVE_SOURCE_DIM,
     )

@@ -270,12 +270,7 @@ def prepare_co2_from_merged_data(
             template=reduction.unresolved_observation_covariance,
             site_data=merged_data.site_data,
             flux_data={**merged_data.flux_data, **merged_data.temporal_flux_data},
-            spatial=SeparableExponentialCovariance(
-                native_sensitivity.lat, native_sensitivity.lon, sigma=config.temporal_aggregation_stdev,
-                correlation_length=prior.correlation_length,
-                latitude_correlation_length=prior.latitude_correlation_length,
-                longitude_correlation_length=prior.longitude_correlation_length,
-            ),
+            spatial=covariance.with_sigma(config.temporal_aggregation_stdev),
             observation_units=inputs.mf.attrs["units"],
         )
         flux_identities = {**merged_data.provenance.flux, **merged_data.provenance.temporal_flux}
