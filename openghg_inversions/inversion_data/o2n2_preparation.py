@@ -405,9 +405,8 @@ def _boundary_operands(
     scale = mole_fraction_unit_scale(operands.bc_reference.attrs["units"], context=f"{species} boundary") / 1e-6
     anomalies = {direction: operands[f"bc_anomaly_{direction}"] * scale for direction in "nesw"}
     reference = float(operands.bc_reference.values) * scale
-    parcel = reference + sum(
-        value.sum([dim for dim in value.dims if dim != "time"], skipna=False) for value in anomalies.values()
-    )
+    totals = [value.sum([dim for dim in value.dims if dim != "time"], skipna=False) for value in anomalies.values()]
+    parcel = reference + sum(totals[1:], start=totals[0])
     result = xr.Dataset({
         **{f"anomaly_{direction}": value for direction, value in anomalies.items()},
         **{f"mass_{direction}": operands[f"bc_mass_{direction}"] for direction in "nesw"},
