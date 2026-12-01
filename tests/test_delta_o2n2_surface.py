@@ -363,3 +363,25 @@ def test_delta_site_prepares_linked_inputs_with_per_meg_boundary(delta_inputs):
     is_o2 = prepared.observations["species"].values == "o2"
     np.testing.assert_array_equal(boundary[:, ~is_o2], 0.0)
     np.testing.assert_allclose(boundary[:, is_o2], scale @ totals.transpose("boundary", "time").values, rtol=1e-5)
+
+
+def test_flask_rows_with_time_resolved_transport_match_hourly_products():
+    from tests.test_surface_acquisition import resolved_inputs
+
+    times = pd.date_range("2020-01-01", periods=3, freq="h")
+    obs = xr.Dataset(
+        {"co2": ("time", [400.0, 401.0, 402.0], {"units": "ppm"})}, coords={"time": times},
+        attrs={"platform": "surface", "sampling_period": 3600},
+    )
+    fp = xr.Dataset(
+        {"fp": (("lat", "lon", "time"), np.ones((1, 1, 3)), {"units": "s m2 / mol"})},
+        coords={"lat": [0.0], "lon": [0.0], "time": times}, attrs={"model": "NAME"},
+    )
+    obs, fp, flux = resolved_inputs((obs, fp, None))
+    fp["fp_time_resolved"] = (fp.fp_time_resolved * xr.DataArray([1.0, 2.0, 4.0], dims="time", coords={"time": fp.time})).assign_attrs(fp.fp_time_resolved.attrs)
+    hourly = prepare_surface_site(obs, fp, {"a": flux}, species="co2", transport={"a": "time_resolved"})
+    # 00:30-01:30 sits across two hours; 02:00-02:01 is in one. Hour 01 is shared by the first fill only.
+    flask = _flask_obs(["2020-01-01 00:30", "2020-01-01 02:00"], ["2020-01-01 01:30", "2020-01-01 02:01"], [400.0, 401.0])
+    site = prepare_surface_site(flask, fp, {"a": flux}, species="co2", transport={"a": "time_resolved"}, sampling="flask")
+    expected = [hourly.mf_mod.isel(time=[0, 1]).mean().item(), hourly.mf_mod.isel(time=2).item()]
+    np.testing.assert_allclose(site.mf_mod.compute(), expected, rtol=1e-6)
