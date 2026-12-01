@@ -368,7 +368,7 @@ def convert_delta_observations(
     result["mf"].attrs.update(resolved.declaration.to_attrs())
     result.attrs.update(resolved.declaration.to_attrs())
     if conversion is not None:
-        result.attrs["delta_o2_n2_original_scale"] = conversion.source_scale
+        result.attrs["delta_preparation_original_scale"] = conversion.source_scale
     return result
 
 

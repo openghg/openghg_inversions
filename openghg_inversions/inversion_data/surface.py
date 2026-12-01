@@ -803,8 +803,8 @@ def _surface_site_responses(
             units=PER_MEG, long_name="exact prior delta(O2/N2): boundary plus regional, before linearisation",
         )
         site.attrs["o2_observable"] = json.dumps(delta.provenance(), sort_keys=True)
-        site.attrs["delta_o2_n2_n2_sources"] = json.dumps(sorted(delta_options.n2_sources))
-        site.attrs["delta_o2_n2_gain"] = (
+        site.attrs["delta_preparation_n2_sources"] = json.dumps(sorted(delta_options.n2_sources))
+        site.attrs["delta_preparation_gain"] = (
             "k_O = 1e6 (R_b/R)/x_O2_b and k_N = -1e6 (R_b/R)/x_N2_b per meg per ppm, on each native release "
             "about its mixed boundary parcel, applied once before observation averaging"
         )

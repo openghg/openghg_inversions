@@ -28,9 +28,9 @@ from test_rhime_co2_o2 import _inputs, _independent_error
 from boundary_test_utils import bound_linked_model_arguments
 
 
-def _prepared(channels=()):
+def _prepared(channels=(), o2_units="ppm"):
     inputs = _inputs()
-    inputs["o2_units"] = "ppm"
+    inputs["o2_units"] = o2_units
     for channel in ("co2", "o2"):
         obs = inputs[f"{channel}_observations"]
         inputs[f"{channel}_observations"] = obs.assign_coords(
@@ -71,9 +71,13 @@ def _model(prepared, **kwargs):
     )
 
 
+@pytest.mark.parametrize("o2_units", ["ppm", "per meg"])
 @pytest.mark.parametrize("channels", [("co2",), ("o2",), ("co2", "o2")])
-def test_boundary_fixed_and_active_state_reconstructs_exact_joint_sum(channels):
-    prepared = _prepared(channels)
+def test_boundary_fixed_and_active_state_reconstructs_exact_joint_sum(channels, o2_units):
+    """Each channel's boundary acts on its own rows, so ppm CO2 and per-meg O2 mix (#1137)."""
+    prepared = _prepared(channels, o2_units)
+    for channel in channels:
+        assert prepared.boundary_sensitivity[channel].attrs["units"] == ("ppm" if channel == "co2" else o2_units)
     activities = {
         channel: StateActivity(
             fixed_groups=(f"{channel}-fixed",),

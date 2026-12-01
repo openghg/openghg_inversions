@@ -136,6 +136,64 @@ provider calls; payload calculations remain lazy where supported. Provider
 observation alignment can evaluate observation-validity masks to select rows.
 Preparation and model materialization remain explicit execution boundaries.
 
+Flask rows
+----------
+
+``sampling="flask"`` prepares discrete flask samples without averaging. Each
+row needs datetime ``fill_start`` and ``fill_end``; the platform must be
+``flask`` or ``surface-flask`` when given.
+
+- The row is labelled by the footprint interval holding the fill midpoint, so
+  a fill from 11:59:59 to 13:00:00 is labelled 12:00. Flooring the start time
+  would give 11:00.
+- Its transport is the mean of the footprint intervals the fill overlaps,
+  weighted by overlap. An ICOS PAL fill from 12:30 to 13:30 takes half of each
+  hour; hourly NAME footprints already average four releases per hour, so
+  overlap weights are the available resolution. A zero-length fill takes the
+  interval containing it.
+- Source products and boundary operands are formed on those native releases
+  and then weighted, exactly as continuous rows are formed before averaging.
+  The weights are returned as ``footprint_weight(time, footprint_time)``.
+- The fill must lie inside the footprint record, and two rows may not share a
+  label. Flask rows do not support ``retain_temporal_footprints``.
+
+δ(O₂/N₂) in per meg
+-------------------
+
+``delta_o2_n2=DeltaO2N2Preparation(...)`` prepares O₂ rows that are
+δ(O₂/N₂) observations in per meg, from any supplied dataset (#1137). OGI
+forms δ itself:
+
+1. **Observations** stay in per meg. Their calibration scale comes from the
+   ``scale`` or ``calibration_scale`` attribute or from ``observation_scale``.
+   It is never guessed: seek it from the data provider.
+2. **Reference ratio.** ``R`` comes from the O₂ boundary product's
+   ``delta_o2_n2_reference_ratio`` attribute or from configuration, with its
+   source. ``R`` realises a named δ scale (``reference_scale``). Observations on
+   another scale need a declared ``DeltaScaleConversion``, which OGI applies to
+   the values and their errors. A missing ``R`` or scale, conflicting
+   declarations, or a scale mismatch fail before any arrays are built.
+3. **Boundary δ.** O₂ and N₂ are mixed through the jointly mass-normalised
+   particle endpoints (a ratio of weighted means) and only then formed into
+   δ. The N₂ policy is explicit: ``N2Curtain`` (curtains mixed like O₂),
+   ``N2Station`` (a site series) or ``N2MassBalance`` (a constant N₂ share of
+   the inert remainder, from a declared composition and boundary CO₂). The
+   per-cell ``bc_n/e/s/w`` terms are a first-order split of the mixed δ and
+   sum to it exactly; ordinary and centered representations are supported.
+4. **Gain.** O₂ amount responses (ppm) are multiplied by
+   ``k_O = 1e6 (R_b/R) / x_O2,b`` on each native release, once, before
+   observation averaging; sources listed in ``n2_sources`` use
+   ``k_N = -1e6 (R_b/R) / x_N2,b``. CO₂ exchange cancels.
+5. **Declaration.** The prepared ``mf`` and site attributes carry the
+   ``DeltaO2N2Declaration`` that OGI wrote, and ``o2_observable`` records the
+   scales and any conversion. ``prepare_co2_o2_inputs`` reads it from the O₂
+   observations' attributes.
+
+The exact prior δ, ``mf_mod_exact``, is kept beside the linear
+``mf_mod + bc_mod`` so the linearisation can be checked. Linked boundaries may
+be in mixed units (ppm CO₂, per-meg O₂), so boundary δ need not be folded into
+the intercept.
+
 Retrieval and retained native flux
 ----------------------------------
 
