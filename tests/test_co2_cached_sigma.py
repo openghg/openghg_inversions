@@ -832,6 +832,8 @@ def test_cached_all_fixed_states_infer_amplitudes(centered) -> None:
             mean=cached.modelled_mean.eval(),
             cov=_dense_fixed_ou_covariance(inputs, accepted, {"AAA": 3.0, "BBB": 7.0}),
         ),
+        rtol=1e-12,  # float64 rounding only; the recorded quadratic is never cast to floatX.
+        atol=0.0,
     )
 
 
