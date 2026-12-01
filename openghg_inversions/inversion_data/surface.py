@@ -28,9 +28,15 @@ from ._site_options import is_surface_platform
 from ._surface_schema import validate_surface_inputs
 from ._boundary import BOUNDARY_TIME_METHODS, BoundaryTimeMethod, mean_age_boundary_sensitivities
 from ._boundary import baseline_reference_sensitivities as _reference_sensitivities
+from .o2n2 import is_per_meg_unit
+from .o2n2_preparation import (
+    AMOUNT_UNITS, PER_MEG, DeltaO2N2Preparation, N2Curtain, ResolvedDeltaO2N2, centered_delta_boundary,
+    convert_delta_observations, delta_boundary, exact_delta, resolve_delta_o2_n2,
+)
 
 
 TransportMode = Literal["integrated", "time_resolved"]
+SamplingMode = Literal["continuous", "flask"]
 FootprintInput = xr.Dataset | FootprintData
 SurfaceInput = xr.Dataset | ObsData | FootprintData | FluxData | BoundaryConditionsData
 
@@ -148,6 +154,84 @@ def _align_footprint(
     return aligned_obs, aligned_fp.reindex(time=obs_times, method="ffill")
 
 
+def _align_flask(obs: xr.Dataset, fp: xr.Dataset) -> tuple[xr.Dataset, xr.Dataset, xr.Dataset]:
+    """Weight native footprint releases by each flask fill's overlap, without averaging rows.
+
+    Each row is labelled by the footprint interval containing its fill midpoint
+    (``fill_start + (fill_end - fill_start) / 2``), so a fill from 11:59:59 to
+    13:00:00 is labelled 12:00. Its transport is the mean of the footprint
+    intervals it overlaps, weighted by overlap: a fill from 12:30 to 13:30 takes
+    half of each hour. A zero-length fill takes the interval containing it.
+    The fill must lie inside the footprint record. Rows sharing a label are
+    rejected rather than averaged.
+
+    Returns:
+        Observations on the row labels with ``footprint_weight(time,
+        footprint_time)``; site transport on the rows; and the native releases
+        with nonzero weight.
+    """
+    times = _regular_footprint_times(fp)
+    step = times[1] - times[0]
+    bounds = []
+    for name in ("fill_start", "fill_end"):
+        if name not in obs or obs[name].dims != ("time",) or not np.issubdtype(obs[name].dtype, np.datetime64):
+            raise ValueError(f"Flask observations require datetime {name!r} on ('time',).")
+        bounds.append(pd.DatetimeIndex(np.asarray(obs[name].values)))
+    start, end = bounds
+    if start.hasnans or end.hasnans or (end < start).any():
+        raise ValueError("Flask fills require fill_start <= fill_end.")
+    midpoint = start + (end - start) / 2
+    position = times.searchsorted(midpoint, side="right") - 1
+    if (position < 0).any() or (midpoint >= times[-1] + step).any():
+        raise ValueError("Inadequate footprint coverage at flask fill midpoints.")
+    labels = times[position]
+    if labels.has_duplicates:
+        raise ValueError("Flask rows share a footprint interval; combine or select them before preparation.")
+    interval_start = times.values[None, :]
+    overlap = (
+        np.minimum(end.values[:, None], interval_start + step.to_timedelta64())
+        - np.maximum(start.values[:, None], interval_start)
+    ) / np.timedelta64(1, "s")
+    overlap = np.clip(overlap, 0.0, None)
+    duration = ((end - start) / pd.Timedelta("1s")).to_numpy(dtype=float)
+    instantaneous = duration == 0
+    overlap[instantaneous, :] = 0.0
+    overlap[np.flatnonzero(instantaneous), position[instantaneous]] = 1.0
+    covered = overlap.sum(axis=1)
+    if not np.allclose(covered[~instantaneous], duration[~instantaneous], rtol=0, atol=1e-6):
+        raise ValueError("Inadequate footprint coverage over flask fills.")
+    weight = overlap / covered[:, None]
+    needed = np.flatnonzero(weight.sum(axis=0) > 0)
+    order = np.argsort(labels.values, kind="stable")
+    weights = xr.DataArray(
+        weight[np.ix_(order, needed)], dims=("time", "footprint_time"),
+        coords={"time": labels.values[order], "footprint_time": times.values[needed]},
+        attrs={"units": "1", "long_name": "flask fill overlap weight of each footprint interval"},
+    )
+    aligned_obs = obs.isel(time=order).assign_coords(time=weights.time.values)
+    aligned_obs["footprint_weight"] = weights
+    aligned_obs.attrs["sampling"] = "flask"
+    native = fp.sel(time=times.values[needed])
+    return aligned_obs, _flask_means(native, weights), native
+
+
+def _flask_means(values: xr.Dataset, weights: xr.DataArray) -> xr.Dataset:
+    """Contract native releases onto flask rows with overlap weights."""
+    native = values.drop_vars([name for name, coord in values.coords.items() if "time" in coord.dims and name != "time"])
+    native = native.rename(time="footprint_time")
+    if not native.indexes["footprint_time"].equals(weights.indexes["footprint_time"]):
+        raise ValueError("Flask contributions must use the weighted native footprint releases.")
+    result = {}
+    for name, value in native.data_vars.items():
+        if "footprint_time" not in value.dims:
+            result[name] = value
+            continue
+        if not np.issubdtype(value.dtype, np.number):
+            raise ValueError(f"Flask transport variable {name!r} must be numeric to weight by overlap.")
+        result[name] = xr.dot(value.astype("float64"), weights, dim="footprint_time").assign_attrs(value.attrs)
+    return xr.Dataset(result, attrs=values.attrs).transpose(..., "time")
+
+
 def _transport_provenance(value: FootprintInput) -> dict[str, object]:
     """Keep selected input identity and transport metadata for supplied inputs too."""
     return {**asdict(selected_provenance(value)), **footprint_metadata(value)}
@@ -166,12 +250,16 @@ def _dataset(value: SurfaceInput) -> xr.Dataset:
     return result
 
 
-def _validate_platform(value: xr.Dataset | ObsData) -> None:
+def _validate_platform(value: xr.Dataset | ObsData, sampling: SamplingMode = "continuous") -> None:
     platform = (
         value.data.attrs.get("platform") if not isinstance(value, xr.Dataset) else value.attrs.get("platform")
     )
     if platform is None:
         platform = getattr(value, "metadata", {}).get("platform")
+    if sampling == "flask":
+        if platform is not None and str(platform).lower() not in {"flask", "surface-flask"}:
+            raise ValueError(f"Flask sampling requires a flask platform, got {platform!r}.")
+        return
     if platform is not None and not is_surface_platform(platform):
         raise ValueError(
             f"Surface preparation supports continuous surface observations, got platform {platform!r}."
@@ -219,15 +307,24 @@ def _convert(array: xr.DataArray, units: str) -> xr.DataArray:
 
 def _resolve_surface_observations(
     obs: xr.Dataset, site_footprint_view: xr.Dataset, *, roles: Mapping[str, str],
-    output_units: str | None,
+    output_units: str | None, delta: ResolvedDeltaO2N2 | None = None, sampling: SamplingMode = "continuous",
 ) -> tuple[xr.Dataset, xr.Dataset, xr.Dataset]:
     """Convert validated observation roles before averaging, then retain native releases.
 
     Returns aligned observations, site transport on those observation bins,
     and native site releases within the bins. These borrowed payloads can be
     reused for retrieval support and the subsequent scientific calculation.
+    Delta(O2/N2) rows stay in per meg (converted to the reference scale when
+    declared). Flask rows are not averaged; see :func:`_align_flask`.
     """
     obs = obs.rename({name: role for name, role in roles.items() if name != role})
+    if delta is not None:
+        obs = convert_delta_observations(obs, delta)
+        if sampling == "flask":
+            return _align_flask(obs, site_footprint_view)
+        align, _, _ = _surface_operations()
+        aligned_obs, site_fp = _align_footprint(obs, site_footprint_view, align)
+        return aligned_obs, site_fp, _native_releases(site_footprint_view, aligned_obs)
     observation_units = obs.mf.attrs.get("units")
     units = output_units or observation_units
     if not isinstance(units, str) or not isinstance(observation_units, str):
@@ -238,6 +335,8 @@ def _resolve_surface_observations(
             if "units" not in obs[name].attrs:
                 obs[name].attrs["units"] = observation_units
             obs[name] = _convert(obs[name], units)
+    if sampling == "flask":
+        return _align_flask(obs, site_footprint_view)
     align, _, _ = _surface_operations()
     aligned_obs, site_fp = _align_footprint(obs, site_footprint_view, align)
     return aligned_obs, site_fp, _native_releases(site_footprint_view, aligned_obs)
@@ -253,6 +352,15 @@ def _select_native_footprint(footprint: xr.Dataset, aligned_obs: xr.Dataset, *, 
             "its cadence must not be coarser than the explicit site observation axis."
         )
     return _native_releases(footprint, aligned_obs)
+
+
+def _select_flask_footprint(footprint: xr.Dataset, native_site_fp: xr.Dataset, *, source: str) -> xr.Dataset:
+    """Select a source footprint's releases at the flask-weighted site releases."""
+    _regular_footprint_times(footprint)
+    try:
+        return footprint.sel(time=native_site_fp.time.values)
+    except KeyError as exc:
+        raise ValueError(f"Footprint source {source!r} must contain every flask-weighted site release.") from exc
 
 
 def prepare_surface_site(
@@ -272,6 +380,8 @@ def prepare_surface_site(
     observation_variable: str | None = None,
     retain_temporal_footprints: bool = False,
     bc_time_method: BoundaryTimeMethod = "release_time",
+    delta_o2_n2: DeltaO2N2Preparation | None = None,
+    sampling: SamplingMode = "continuous",
 ) -> xr.Dataset:
     """Prepare supplied CO2/O2 observations and per-source responses for one site.
 
@@ -288,7 +398,8 @@ def prepare_surface_site(
         flux_data: Source-to-flux mapping; each ``flux(lat, lon, time)`` has units
             convertible to ``mol / m2 / s``. Native source time axes may differ.
             Validity requires regular cadence or ``time_period`` metadata.
-        species: ``co2`` or ``o2`` mole fractions; per-meg/APO is unsupported.
+        species: ``co2`` or ``o2``. O2 rows are mole fractions unless
+            ``delta_o2_n2`` declares per-meg delta(O2/N2); APO is unsupported.
         transport: Exactly one ``integrated`` or ``time_resolved`` per source.
             Resolved transport includes its monthly residual once; requires full
             residual months/backward history, whole-hour coordinate intervals,
@@ -326,6 +437,20 @@ def prepare_surface_site(
             cell at the release time minus its stored ``mean_age_particles_<d>``,
             which site transport must then supply; ``boundary_data`` must cover
             the largest positive-weight particle age before the first release.
+        delta_o2_n2: Prepare per-meg delta(O2/N2) O2 rows (see
+            :mod:`~openghg_inversions.inversion_data.o2n2_preparation`). Requires
+            ``species="o2"``, per-meg observations, O2 ``boundary_data`` and an
+            explicit N2 policy, reference ratio and scales. Every response,
+            boundary term and ``mf_mod`` is in per meg; the O2 (and N2) gains
+            are applied once to native releases. Centered output needs
+            ``boundary_reference`` in per meg. ``boundary_mass_tolerance`` is
+            replaced by ``delta_o2_n2.mass_tolerance``.
+        sampling: ``"continuous"`` rows are averaged to the coarsest cadence.
+            ``"flask"`` rows need datetime ``fill_start`` and ``fill_end``; they
+            are not averaged, are labelled by the footprint interval holding
+            the fill midpoint, and take overlap-weighted native transport
+            (``footprint_weight`` in the output). Flask rows do not support
+            ``retain_temporal_footprints``.
 
     Returns:
         Dataset with aligned ``mf``, available errors/filter fields,
@@ -335,7 +460,12 @@ def prepare_surface_site(
         ordinary output contains ``bc_n/e/s/w`` on native curtain axes.
         Explicit centered output instead contains ``bc_anomaly_n/e/s/w``,
         dimensionless ``bc_mass_n/e/s/w`` and scalar ``bc_reference``.
-        ``bc_mod(time)`` is the absolute unit-factor contribution in both cases. Concentrations use output
+        ``bc_mod(time)`` is the absolute unit-factor contribution in both cases.
+        Delta(O2/N2) output adds ``delta_boundary``, ``o2_boundary`` and
+        ``n2_boundary`` (ppm), the gains ``o2_per_meg_gain``/``n2_per_meg_gain``,
+        the exact prior ``mf_mod_exact`` (boundary plus regional, per meg) for
+        checking the linearisation, and the OGI-written declaration in ``mf``
+        and site attributes plus ``o2_observable`` provenance. Concentrations use output
         units. Non-time spatial axis order follows labelled inputs; ``time`` is
         last. Payloads stay lazy where supported; inputs are never mutated.
 
@@ -352,12 +482,31 @@ def prepare_surface_site(
     """
     if species.lower() not in {"co2", "o2"}:
         raise ValueError("Surface preparation currently supports only CO2 and O2.")
+    if sampling not in {"continuous", "flask"}:
+        raise ValueError("sampling must be 'continuous' or 'flask'.")
+    if sampling == "flask" and retain_temporal_footprints:
+        raise ValueError("Flask rows do not support retain_temporal_footprints.")
+    if delta_o2_n2 is not None:
+        if species.lower() != "o2":
+            raise ValueError("delta_o2_n2 requires species='o2'.")
+        if boundary_data is None:
+            raise ValueError("delta(O2/N2) preparation requires O2 boundary_data to form boundary delta.")
+        if output_units is not None and not is_per_meg_unit(output_units):
+            raise ValueError("delta(O2/N2) output is in per meg.")
+        if boundary_mass_tolerance is not None:
+            raise ValueError("Use delta_o2_n2.mass_tolerance, not boundary_mass_tolerance, for delta(O2/N2).")
+        if boundary_representation == "centered" and (
+            boundary_reference is None or not is_per_meg_unit(boundary_reference_units)
+        ):
+            raise ValueError("Centered delta(O2/N2) boundaries require boundary_reference in per meg.")
+        if set(delta_o2_n2.n2_sources) - set(flux_data):
+            raise ValueError("delta_o2_n2.n2_sources must name flux sources.")
     if boundary_representation not in {"ordinary", "centered"}:
         raise ValueError("boundary_representation must be 'ordinary' or 'centered'.")
     if boundary_representation == "centered" and boundary_data is None:
         raise ValueError("Centered preparation requires boundary_data.")
     check_bc_time_method(bc_time_method, use_bc=boundary_data is not None)
-    _validate_platform(obs_data)
+    _validate_platform(obs_data, sampling)
     if not flux_data or set(flux_data) != set(transport):
         raise ValueError("transport must specify exactly one mode per flux source.")
     if any(not isinstance(source, str) for source in flux_data):
@@ -403,11 +552,19 @@ def prepare_surface_site(
         observation_variable=primary,
         particle_ages=bc_time_method == "mean_age",
     )
+    resolved_delta = (
+        resolve_delta_o2_n2(obs, primary, cast(xr.Dataset, boundary_view), delta_o2_n2)
+        if delta_o2_n2 is not None else None
+    )
     aligned_obs, site_fp, native_site_fp = _resolve_surface_observations(
         obs, site_footprint_view, roles=roles, output_units=output_units,
+        delta=resolved_delta, sampling=sampling,
     )
     native_footprints = {
-        source: native_site_fp if value is site_footprint_view else _select_native_footprint(value, aligned_obs, source=source)
+        source: native_site_fp if value is site_footprint_view else (
+            _select_flask_footprint(value, native_site_fp, source=source) if sampling == "flask"
+            else _select_native_footprint(value, aligned_obs, source=source)
+        )
         for source, value in source_footprint_views.items()
     }
     site = _surface_site_responses(
@@ -417,6 +574,7 @@ def prepare_surface_site(
         boundary_reference_units=boundary_reference_units, boundary_mass_tolerance=boundary_mass_tolerance,
         retain_temporal_footprints=retain_temporal_footprints,
         bc_time_method=bc_time_method,
+        delta=resolved_delta, delta_options=delta_o2_n2,
     )
     return _attach_surface_provenance(
         site, site_footprint=site_footprint, source_footprints=source_footprints,
@@ -494,15 +652,25 @@ def _surface_site_responses(
     boundary_reference_units: str | None, boundary_mass_tolerance: float | None,
     retain_temporal_footprints: bool = False,
     bc_time_method: BoundaryTimeMethod = "release_time",
+    delta: ResolvedDeltaO2N2 | None = None,
+    delta_options: DeltaO2N2Preparation | None = None,
 ) -> xr.Dataset:
-    """Form native source products and boundary operands before observation averaging."""
+    """Form native source products and boundary operands before observation averaging.
+
+    Delta(O2/N2) sites form O2/N2 amount responses (ppm) and the mixed boundary
+    parcel on native releases, apply the per-release per-meg gains once, and
+    only then average to observations.
+    """
     align, integrated, resolved = _surface_operations()
     units = aligned_obs.mf.attrs["units"]
     obs_times = _time_index(aligned_obs, "Aligned observations")
+    flask_weights = aligned_obs.get("footprint_weight")
     site = xr.merge([site_fp, aligned_obs], join="exact", compat="no_conflicts")
-    site.attrs = {**site_fp.attrs, **aligned_obs.attrs, "resample_to": "coarsest"}
+    site.attrs = {**site_fp.attrs, **aligned_obs.attrs, "resample_to": "flask" if flask_weights is not None else "coarsest"}
     def observation_means(values: xr.Dataset) -> xr.Dataset:
         # Form products on native releases before provider observation averaging.
+        if flask_weights is not None:
+            return _flask_means(values, flask_weights) if "time" in values.dims else values
         if "time" not in values.dims or values.indexes["time"].equals(obs_times):
             return values
         contribution_obs, averaged = align(aligned_obs.copy(deep=False), values, resample_to="obs")
@@ -511,6 +679,19 @@ def _surface_site_responses(
                              "contributions must preserve the explicit site footprint observation axis.")
         return averaged.reindex(time=obs_times, method="ffill")
 
+    native_delta = None
+    regional: dict[str, list[xr.DataArray]] = {"o2": [], "n2": []}
+    if delta is not None:
+        if boundary_view is None or delta_options is None:
+            raise ValueError("delta(O2/N2) preparation requires O2 boundary_data and its options.")
+        delta_fp, _ = _default_curtain_height_units(native_site_fp, boundary_view)
+        n2_policy = delta_options.n2
+        if isinstance(n2_policy, N2Curtain):
+            n2_policy = N2Curtain(_dataset(n2_policy.boundary), n2_policy.source)
+        native_delta = delta_boundary(
+            boundary_view, delta_fp, n2=n2_policy, reference_ratio=delta.declaration.reference_ratio,
+            mass_tolerance=delta_options.mass_tolerance, bc_time_method=bc_time_method,
+        )
     # Each source product is formed on native releases, then averaged to the bins.
     responses = []
     temporal_footprints: list[xr.DataArray] = []
@@ -548,7 +729,17 @@ def _surface_site_responses(
                 temporal_footprints.append(_convert(hourly.rename(H_back="temporal_lag"), "s m2 / mol"))
             if retain_temporal_footprints:
                 temporal_sources[source] = footprint_positions[id(aligned_fp)]
-        response = observation_means(_convert(response, units).rename("response").to_dataset()).response
+        if native_delta is not None and delta_options is not None:
+            # O2/N2 amounts per mole of arriving air, then the per-release per-meg gain, applied once.
+            if not aligned_fp.indexes["time"].equals(native_site_fp.indexes["time"]):
+                raise ValueError("delta(O2/N2) source footprints must share the site's native releases.")
+            amount = _convert(response, AMOUNT_UNITS)
+            tracer = "n2" if source in delta_options.n2_sources else "o2"
+            regional[tracer].append(amount.sum(["lat", "lon"], skipna=False))
+            response = (amount * native_delta[f"{tracer}_per_meg_gain"]).assign_attrs(units=PER_MEG)
+        else:
+            response = _convert(response, units)
+        response = observation_means(response.rename("response").to_dataset()).response
         if set(response.dims) != {"lat", "lon", "time"} or not response.indexes["time"].equals(obs_times):
             raise ValueError(
                 f"Provider returned incompatible observation-space coordinates for source {source!r}."
@@ -577,7 +768,52 @@ def _surface_site_responses(
     site["fp_x_flux"] = sectoral.sum("source", skipna=False, keep_attrs=True)
     site["mf_mod_sectoral"] = sectoral.sum(["lat", "lon"], skipna=False, keep_attrs=True)
     site["mf_mod"] = site.fp_x_flux.sum(["lat", "lon"], skipna=False, keep_attrs=True)
-    if boundary_view is not None:
+    if native_delta is not None and delta is not None and delta_options is not None:
+        site.attrs["bc_time_method"] = bc_time_method
+        if bc_time_method == "mean_age":
+            site.attrs["bc_time_policy"] = "interval_start"
+            site.attrs["bc_time_lag_source"] = "openghg#1806 helpers vendored in openghg_inversions"
+        native_names = ["delta_boundary", "o2_boundary", "n2_boundary", "o2_per_meg_gain", "n2_per_meg_gain"]
+        site = site.assign(observation_means(native_delta[native_names]))
+        absolute_delta = {f"bc_{direction}": native_delta[f"bc_{direction}"] for direction in "nesw"}
+        if boundary_representation == "ordinary":
+            absolute = dict(observation_means(xr.Dataset(absolute_delta)).data_vars)
+            site = site.assign(absolute)
+        else:
+            centered = centered_delta_boundary(native_delta, float(cast(float, boundary_reference)))
+            reference = centered.bc_reference
+            centered = observation_means(centered.drop_vars("bc_reference")).assign(bc_reference=reference)
+            absolute = {
+                f"bc_{direction}": (
+                    centered[f"bc_anomaly_{direction}"] + reference * centered[f"bc_mass_{direction}"]
+                ).assign_attrs(units=PER_MEG)
+                for direction in "nesw"
+            }
+            site.attrs["boundary_mass_tolerance"] = delta_options.mass_tolerance
+            site.attrs["boundary_normalization_policy"] = "joint-curtain-unit-mass-v1"
+            site.attrs["boundary_operator_owner"] = "openghg_inversions"
+            site.attrs["boundary_representation"] = "centered-v1"
+            site = site.assign(centered)
+        zero = xr.zeros_like(native_delta.delta_boundary)
+        exact = exact_delta(
+            native_delta, sum(regional["o2"], start=zero), sum(regional["n2"], start=zero),
+            delta.declaration.reference_ratio,
+        )
+        site["mf_mod_exact"] = observation_means(exact.rename("exact").to_dataset()).exact.assign_attrs(
+            units=PER_MEG, long_name="exact prior delta(O2/N2): boundary plus regional, before linearisation",
+        )
+        site.attrs["o2_observable"] = json.dumps(delta.provenance(), sort_keys=True)
+        site.attrs["delta_o2_n2_n2_sources"] = json.dumps(sorted(delta_options.n2_sources))
+        site.attrs["delta_o2_n2_gain"] = (
+            "k_O = 1e6 (R_b/R)/x_O2_b and k_N = -1e6 (R_b/R)/x_N2_b per meg per ppm, on each native release "
+            "about its mixed boundary parcel, applied once before observation averaging"
+        )
+        directional_totals = [
+            value.sum([dim for dim in value.dims if dim != "time"], skipna=False)
+            for value in absolute.values()
+        ]
+        site["bc_mod"] = sum(directional_totals[1:], start=directional_totals[0]).assign_attrs(units=PER_MEG)
+    elif boundary_view is not None:
         # Boundary operands use the same retained native releases as source products.
         site.attrs["bc_time_method"] = bc_time_method
         if bc_time_method == "mean_age":
