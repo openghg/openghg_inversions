@@ -182,10 +182,7 @@ def _sample_linked_cached(
         actual.update(algorithm="cached_ou_sigma_nuts", sigma_target_accept=sigma_target)
         if cached.states:
             actual.update(algorithm="cached_ou_sigma_then_state_nuts", state_target_accept=state_target)
-    if fixed:
-        trace = _sample_linked_rhime_model(built, sampling_sampler, fixed_ou_logp=cached.cached_state_logp)
-    else:
-        trace = _sample_linked_rhime_model(built, sampling_sampler)
+    trace = _sample_linked_rhime_model(built, sampling_sampler)
     trace = annotate_co2_o2_trace(trace, built=built)
     if recipe != "co2_o2":
         trace.attrs["rhime_recipe"] = recipe

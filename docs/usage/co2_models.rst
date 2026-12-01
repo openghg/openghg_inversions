@@ -1542,11 +1542,13 @@ state trajectories. Prepared observations, covariance, designs and activity
 masks must remain fixed; rebuild the recipe to replace them.
 
 ``log_likelihood.y`` contains one normalized scalar per ``(chain, draw)`` for
-the complete observation vector. With fixed amplitudes, the runner evaluates
-the same normalized quadratic used during sampling on the retained draws.
-Its ``rhime_likelihood_scope`` is ``joint_observation_vector``; it is unsuitable
-for pointwise LOO or WAIC. Set ``sampling.save_log_likelihood = false`` to omit
-the group while still saving posterior draws and sampler diagnostics.
+the complete observation vector. The sampler records it at the end of each
+sweep from the normalized state quadratic, which then belongs to that draw's
+site amplitudes, so saving needs no covariance factorization per draw for
+fixed or inferred amplitudes. Its ``rhime_likelihood_scope`` is
+``joint_observation_vector``; it is unsuitable for pointwise LOO or WAIC. Set
+``sampling.save_log_likelihood = false`` to omit the group and skip recording,
+while still saving posterior draws and sampler diagnostics.
 Both predictive groups contain complete correlated observation vectors and
 carry the same joint scope and concentration units. Prediction can be disabled
 independently through the sampling configuration.
