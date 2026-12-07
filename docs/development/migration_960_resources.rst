@@ -158,6 +158,42 @@ Ledger
        C: ``country-directory-is-not-one-modern-file``.
      - #949 converter; #951 support maps; #719 removal.
 
+Basis adapter disposition, 30 November 2026
+-------------------------------------------
+
+`PR 1158 <https://github.com/openghg/openghg_inversions/pull/1158>`_ removes
+the standalone ``basis.compatibility`` adapter under #951. The pinned
+``0a32d73a`` evidence above describes resource selection through the ordinary
+HBMCMC adapter. #719 removed that route, while the standalone basis adapter
+still offered discovery, directory-based maps and dated flat writing on the
+base of PR 1158 (``4ea165c7``). #1045 changed how generated partitions are
+weighted. The dispositions below concern resource and artifact handling.
+
+* **Basis case discovery is removed.** Callers select an exact retained
+  artifact via ``basis_path`` or a labelled flat partition via
+  ``basis_partition_path``. Use ``basis_partition_paths`` to name a collection
+  explicitly. Callers choose among the files that would have matched the old
+  case, including when a retained artifact and flat files coexist. #949 owns
+  any future converter policy for the historical inputs.
+* **Support-map directory lookup is removed.** Callers select exact
+  ``landsea_path`` and ``outer_regions_path`` files or use the configured
+  domain's packaged defaults where available. ``country_file`` still selects
+  reporting geometry independently. The modern replacements retain labelled
+  map values and attributes.
+* **The legacy flat writer is removed.** Configured ``basis_output_path`` and
+  ``BasisFunctions.save`` write retained artifacts to the chosen path. For a
+  dated flat file, export a single ``flat_basis()`` partition with the singleton
+  ``time`` coordinate restored from the start date, as shown in
+  :ref:`retained-basis-migration`. This preserves the date used by readers of
+  the old format.
+
+On the PR 1158 branch, ``tests/test_basis_paths.py`` exercises exact artifacts,
+labelled partition reads and support-map preflight, and
+``tests/test_basis_functions.py`` checks exact and packaged map data. A synthetic
+NetCDF round trip using the dated export recipe verified that
+``load_basis_partition`` can select the original start date and recover the
+same partition labels. This validation covers resource and artifact behavior.
+
 Fixture format and rerun
 ------------------------
 

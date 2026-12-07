@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
@@ -808,15 +809,24 @@ def test_array_valued_axis_attributes_round_trip(value: object, suffix: str, tmp
     """
     covariance, strategy, sensitivity, _ = _single_source_problem()
     sensitivity = sensitivity.assign_coords(observation=sensitivity["observation"].assign_attrs(valid=value))
-    basis = xr.DataArray(strategy.basis_prolongation)
-    basis = basis.assign_coords(state=basis["state"].assign_attrs(flag_values=value))
     products = project_native_covariance(
         covariance=covariance,
-        strategy=PreserveBucketProlongation(basis),
+        strategy=PreserveBucketProlongation(xr.DataArray(strategy.basis_prolongation)),
         state_dim="state",
         native_sensitivity=sensitivity,
         observation_dim="observation",
     )
+
+    # Tag the state axes after projection: older xarray drops coordinate
+    # attributes from the basis during projection, and this test is about storage.
+    def tag_state(array: xr.DataArray | None) -> xr.DataArray | None:
+        if array is None:
+            return None
+        names = [name for name in ("state", "state_cov") if name in array.coords]
+        return array.assign_coords({name: array[name].assign_attrs(flag_values=value) for name in names})
+
+    tagged: dict[str, Any] = {name: tag_state(getattr(products, name)) for name in PRODUCT_NAMES}
+    products = replace(products, **tagged)
     artifact = NativeCovarianceProductsArtifact(products, covariance, "sha256:prepared-inputs")
     path = tmp_path / f"products{suffix}"
     artifact.save(path)
