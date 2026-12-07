@@ -86,7 +86,7 @@ _BASIS_OPTION_NAMES = frozenset({
 }) | frozenset(_BASIS_FILE_FIELDS)
 _SAMPLING_OPTION_NAMES = frozenset({
     "draws", "burn", "tune", "chains", "nuts_sampler", "progressbar", "sample_prior_predictive",
-    "sample_posterior_predictive", "target_accept", "random_seed",
+    "sample_posterior_predictive", "target_accept", "random_seed", "save_log_likelihood",
 })
 _LIKELIHOOD_OPTION_NAMES = frozenset({
     "kind", "no_model_error", "sigma_prior", "fixed_model_mismatch", "fixed_site_amplitudes",
@@ -684,6 +684,10 @@ def _sampling(value: object) -> RhimeSampler:
             )
 
     sample_kwargs: dict[str, Any] = {}
+    if "save_log_likelihood" in options:
+        sample_kwargs["idata_kwargs"] = {
+            "log_likelihood": _bool(options.pop("save_log_likelihood"), "sampling.save_log_likelihood"),
+        }
     if "target_accept" in options:
         target_accept = _number(options.pop("target_accept"), "sampling.target_accept")
         if not 0.0 < target_accept < 1.0:
