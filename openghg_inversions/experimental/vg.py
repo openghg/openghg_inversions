@@ -1,0 +1,418 @@
+"""Prepare native-grid Verification Games sensitivities by UTC emission period.
+
+The preparer works on borrowed footprint and flux arrays before receptor
+aggregation or basis projection. The labelled output carries its schema version.
+"""
+
+from collections.abc import Iterator, Sequence
+from typing import Literal
+
+import dask
+import numpy as np
+import pandas as pd
+from pint.errors import PintError
+from sparse import COO
+import xarray as xr
+
+from openghg_inversions.array_ops import to_dense
+from openghg_inversions.inversion_data._units import cf_ureg
+
+
+def _footprint_fields(footprint: xr.Dataset) -> xr.Dataset:
+    """Normalise the two VG archive layouts to resolved and optional residual fields."""
+    if "srr_time_resolved" in footprint:
+        return footprint[["srr_time_resolved", "srr_residual"]].rename(
+            {
+                "srr_time_resolved": "fp_time_resolved",
+                "srr_residual": "fp_residual",
+                "resolution": "H_back",
+                "latitude": "lat",
+                "longitude": "lon",
+            }
+        )
+    if "fp_time_resolved" in footprint:
+        fields = ["fp_time_resolved", "fp_residual"] if "fp_residual" in footprint else ["fp_time_resolved"]
+        if "seed_weight" in footprint:
+            fields.append("seed_weight")
+        return footprint[fields]
+    if "fp_HiTRes" in footprint:
+        hourly = footprint.fp_HiTRes
+        units = hourly.attrs.get("units")
+        if not units and "fp" in footprint:
+            units = footprint.fp.attrs.get("units")
+        return xr.Dataset(
+            {
+                "fp_time_resolved": hourly.isel(H_back=slice(0, -1)).assign_attrs(units=units),
+                "fp_residual": hourly.isel(H_back=-1, drop=True).assign_attrs(units=units),
+            }
+        )
+    raise ValueError("Expected fp_time_resolved, srr_time_resolved or fp_HiTRes footprint fields.")
+
+
+def _hours(time: xr.DataArray) -> np.ndarray:
+    """Read UTC hourly interval starts as integer hours since the Unix epoch."""
+    if str(time.attrs.get("label", "left")).lower() not in {"left", "start", "beginning"}:
+        raise ValueError("Footprint and flux times must label interval starts.")
+    index = time.to_index()
+    if not isinstance(index, pd.DatetimeIndex):
+        raise ValueError("Footprint and flux times require a datetime index.")
+    if index.tz is not None:
+        index = index.tz_convert("UTC").tz_localize(None)
+    if index.empty or index.hasnans or not index.equals(index.floor("h")):
+        raise ValueError("Footprint and flux times must be UTC hour starts.")
+    return index.to_numpy(dtype="datetime64[h]").astype(np.int64)
+
+
+def _lags(lag: xr.DataArray) -> np.ndarray:
+    """Read a contiguous resolved footprint lag window starting at hour zero."""
+    if np.issubdtype(lag.dtype, np.timedelta64):
+        hours = lag.values / np.timedelta64(1, "h")
+    else:
+        hours = lag.values * _unit_scale(lag.attrs.get("units", "h"), "h")
+    expected = np.arange(hours.size)
+    if not hours.size or not np.array_equal(hours, expected):
+        raise ValueError("Resolved footprint lags must be consecutive hours starting at zero.")
+    return expected
+
+
+def _unit_scale(units: str | None, target: str) -> float:
+    """Read the multiplicative factor between declared and calculation units."""
+    if not units:
+        raise ValueError(f"Expected declared units convertible to {target}.")
+    try:
+        return float(cf_ureg.Quantity(1, units).to(target).magnitude)
+    except PintError as error:
+        raise ValueError(f"Expected units convertible to {target}, got {units!r}.") from error
+
+
+def _period_start(hours: np.ndarray, unit: Literal["D", "M"]) -> np.ndarray:
+    """Label integer source hours by the start of their UTC day or month."""
+    return (
+        hours.astype("datetime64[h]").astype(f"datetime64[{unit}]").astype("datetime64[h]").astype(np.int64)
+    )
+
+
+def _finite(values: np.ndarray, label: str) -> np.ndarray:
+    """Reject nonfinite values in an operand at the block calculation boundary."""
+    if not np.isfinite(values).all():
+        raise ValueError(f"Nonfinite {label} in source-period preparation.")
+    return values
+
+
+def _resolved_rows(
+    footprint: np.ndarray | COO,
+    flux: np.ndarray,
+    flux_positions: np.ndarray,
+    groups: np.ndarray,
+    weights: np.ndarray,
+    output: np.ndarray,
+) -> None:
+    """Accumulate each resolved row into source periods using its nonzero cells when sparse."""
+    if isinstance(footprint, COO):
+        if footprint.fill_value != 0:
+            raise ValueError("Sparse footprints must have a zero fill value.")
+        row, seed, lag, lat, lon = footprint.coords
+        cells = lat * footprint.shape[-1] + lon
+        fields = _finite(flux[flux_positions[row, lag], cells], "flux")
+        values = _finite(footprint.data, "footprint") * weights[row, seed]
+        np.add.at(output, (row, groups[row, lag], cells), values[:, None] * fields)
+        return
+
+    for i, (positions, codes) in enumerate(zip(flux_positions, groups, strict=True)):
+        field = _finite(footprint[i], "footprint").reshape(weights.shape[1], len(codes), -1)
+        field = np.einsum("a,alc->lc", weights[i], field)
+        for plane, position, group in zip(field, positions, codes, strict=True):
+            output[i, group] += plane[:, None] * _finite(flux[position], "flux")
+
+
+def _add_tail(
+    output: np.ndarray,
+    residual: np.ndarray,
+    flux: np.ndarray,
+    flux_hours: np.ndarray,
+    releases: np.ndarray,
+    periods: np.ndarray,
+    period_unit: Literal["D", "M"],
+    first_lag: int,
+    last_lag: int,
+    land: np.ndarray,
+    decay: np.ndarray,
+    calendar: bool,
+) -> None:
+    """Add the integrated footprint contracted with the period's share of the tail flux."""
+    hours = last_lag - first_lag + 1
+    period_ends = (
+        (periods.astype("datetime64[h]").astype(f"datetime64[{period_unit}]") + 1)
+        .astype("datetime64[h]")
+        .astype(np.int64)
+    )
+    running = np.zeros_like(output[0])
+    previous_start = previous_stop = np.searchsorted(flux_hours, periods)
+    daily_means: dict[int, np.ndarray] = {}
+    previous_day = None
+    previous_month = None
+
+    for i in np.argsort(releases, kind="stable"):
+        release = releases[i]
+        start = np.clip(release - last_lag, periods, period_ends)
+        stop = np.clip(release - first_lag + 1, periods, period_ends)
+        counts = stop - start
+        lo, hi = np.searchsorted(flux_hours, [start, stop])
+
+        if calendar:
+            month = release.astype("datetime64[h]").astype("datetime64[M]")
+            if month != previous_month:
+                # Search by hour, since flux_hours uses integer hour labels.
+                month_lo, month_hi = np.searchsorted(
+                    flux_hours,
+                    np.asarray([month, month + 1]).astype("datetime64[h]").astype(np.int64),
+                )
+                calendar_mean = flux[month_lo:month_hi].mean(axis=0, dtype=np.float64)
+                previous_month = month
+            tail_flux = counts[:, None, None] * calendar_mean / hours
+        else:
+            for p, (a, b) in enumerate(zip(lo, hi, strict=True)):
+                remove = flux[previous_start[p] : min(previous_stop[p], a)]
+                add = flux[max(previous_stop[p], a) : b]
+                if remove.size:
+                    running[p] -= remove.sum(axis=0, dtype=np.float64)
+                if add.size:
+                    running[p] += add.sum(axis=0, dtype=np.float64)
+                if a == b:
+                    running[p].fill(0)
+            previous_start, previous_stop = lo, hi
+            tail_flux = running / hours
+
+        if land.size:
+            day = release // 24 * 24
+            if day != previous_day:
+                source_days = day - 24 * np.arange(1, len(decay) + 1)
+                aged_land = np.zeros((*tail_flux.shape[:-1], len(land)))
+                for weight, source_day in zip(decay, source_days, strict=True):
+                    if source_day not in daily_means:
+                        a = np.searchsorted(flux_hours, source_day)
+                        daily_means[source_day] = flux[a : a + 24].mean(axis=0, dtype=np.float64)[:, land]
+                    period = _period_start(np.asarray(source_day), period_unit)
+                    aged_land[np.searchsorted(periods, period)] += weight * daily_means[source_day]
+                previous_day = day
+            tail_flux[..., land] = aged_land
+
+        output[i] += residual[i, None, :, None] * _finite(tail_flux, "tail flux")
+
+
+def prepare_source_period_rows(
+    footprint: xr.Dataset,
+    flux: xr.DataArray,
+    *,
+    period: Literal["day", "month"],
+    tail_end_hour: int | None = None,
+    tail: Literal["uniform", "exponential", "calendar"] = "uniform",
+    land_sources: Sequence[str] = (),
+    decay_days: float = 5.0,
+    block_size: int = 8,
+) -> Iterator[xr.Dataset]:
+    """Yield version 1 native-grid footprint × flux rows grouped by UTC source period.
+
+    Resolved bins use flux at the release interval start minus the labelled
+    lag. An integrated tail is allocated over its inclusive age range, which
+    starts immediately after the resolved bins. Each block is an eager
+    calculation on a selection of releases and the flux hours they need.
+
+    Args:
+        footprint: Dataset with `fp_time_resolved(time, H_back, lat, lon)` in
+            footprint sensitivity units and optional `fp_residual(time, lat, lon)`.
+            The VG archive layouts `srr_time_resolved`/`srr_residual` and
+            `fp_HiTRes` (final slot is the residual) are accepted as supplied.
+            A resolved-only ensemble can add a `seed` dimension and must then
+            provide nonnegative `seed_weight(time, seed)` (normalised per release).
+            An optional `release(time)` coordinate identifies each release.
+        flux: Signed, regularly spaced hourly `(time, lat, lon, source)` flux
+            on the same grid. Timestamps label UTC interval starts. The flux
+            and footprint fields must declare their physical units.
+        period: Group by the UTC source day or source month.
+        tail_end_hour: Inclusive maximum integrated age in hours, supplied
+            from the footprint provenance when a residual is present.
+        tail: The uniform treatment uses hourly flux and one common
+            denominator for the complete tail. The exponential treatment
+            uses UTC daily means over days 1–30 before release for
+            `land_sources`, with the uniform treatment for other sources.
+            It supports the 24–720 h archive tail. The calendar treatment
+            apportions the release-month mean by tail hour counts for
+            reproducing the sum in the archived production product.
+        land_sources: Flux source labels to receive the exponential tail.
+        decay_days: E-folding time of the exponential tail, in days.
+        block_size: Maximum number of releases in one output block.
+
+    Yields:
+        A dataset with `fp_x_flux(time, source_period, source, lat, lon)` in
+        ppm per unit scaling. Source periods are labelled by their UTC starts.
+        Release labels and any normalised seed weights accompany the rows.
+
+    Raises:
+        ValueError: The arguments, lag labels, weights, native grids, or flux
+            coverage are incompatible, or the calculation encounters nonfinite data.
+    """
+    if period not in ("day", "month") or tail not in ("uniform", "exponential", "calendar"):
+        raise ValueError("Expected a day or month period and a uniform, exponential or calendar tail.")
+    if isinstance(block_size, bool) or not isinstance(block_size, int) or block_size < 1:
+        raise ValueError("block_size must be a positive integer.")
+    period_unit: Literal["D", "M"] = "D" if period == "day" else "M"
+    fields = _footprint_fields(footprint)
+    resolved = fields.fp_time_resolved
+    lag = _lags(resolved.H_back)
+    releases = _hours(resolved.time)
+    flux_hours = _hours(flux.time)
+    if not np.all(np.diff(flux_hours) == 1):
+        raise ValueError("Flux must cover consecutive UTC hours without gaps.")
+    for axis in ("lat", "lon"):
+        if resolved.sizes[axis] != flux.sizes[axis] or not np.allclose(
+            resolved[axis], flux[axis], rtol=0, atol=1e-5
+        ):
+            raise ValueError(f"Flux and footprint {axis} coordinates must match the native grid.")
+    if not flux.get_index("source").is_unique:
+        raise ValueError("Flux source labels must be unique.")
+    flux = flux.transpose("time", "lat", "lon", "source")
+    flux_scale = _unit_scale(flux.attrs.get("units"), "mol / m^2 / s")
+    footprint_scale = _unit_scale(resolved.attrs.get("units"), "s m^2 / mol")
+
+    residual = fields.get("fp_residual")
+    if residual is None:
+        if tail_end_hour is not None or tail != "uniform":
+            raise ValueError("Tail options require a residual footprint.")
+        last_lag = int(lag[-1])
+    else:
+        if isinstance(tail_end_hour, bool) or not isinstance(tail_end_hour, int) or tail_end_hour < len(lag):
+            raise ValueError("Supply the inclusive tail_end_hour from the archive provenance.")
+        last_lag = tail_end_hour
+        residual = residual.transpose("time", "lat", "lon")
+        residual_scale = _unit_scale(residual.attrs.get("units"), "s m^2 / mol")
+
+    land = flux.get_index("source").get_indexer(pd.Index(land_sources))
+    if tail == "exponential":
+        if (
+            len(lag) != 24
+            or last_lag != 720
+            or not len(land)
+            or np.any(land < 0)
+            or len(np.unique(land)) != len(land)
+            or not np.isfinite(decay_days)
+            or decay_days <= 0
+        ):
+            raise ValueError(
+                "The exponential tail requires ages 24–720 h, unique land sources and positive decay_days."
+            )
+        decay = np.exp(-np.arange(30) / decay_days)
+        decay /= decay.sum()
+    else:
+        if len(land):
+            raise ValueError("land_sources applies to the exponential tail.")
+        decay = np.empty(0)
+
+    seed_weight = fields.get("seed_weight")
+    if "seed" in resolved.dims:
+        if seed_weight is None or residual is not None or not resolved.get_index("seed").is_unique:
+            raise ValueError("Ensembles require unique seeds, seed_weight and no residual footprint.")
+        seed_weight = seed_weight.transpose("time", "seed")
+    else:
+        if seed_weight is not None:
+            raise ValueError("seed_weight requires a seed dimension.")
+        resolved = resolved.expand_dims(seed=[0])
+    resolved = resolved.transpose("time", "seed", "H_back", "lat", "lon")
+
+    for lo in range(0, len(releases), block_size):
+        take = slice(lo, lo + block_size)
+        release = releases[take]
+        support_start = release - last_lag
+        support_stop = release + 1
+        if tail == "exponential":
+            support_start = release // 24 * 24 - 720
+        period_hours = np.unique(
+            np.concatenate([np.arange(a, b) for a, b in zip(support_start, support_stop, strict=True)])
+        )
+        periods = np.unique(_period_start(period_hours, period_unit))
+        needed = period_hours
+        if tail == "calendar":
+            months = release.astype("datetime64[h]").astype("datetime64[M]")
+            month_starts = months.astype("datetime64[h]").astype(np.int64)
+            month_ends = (months + 1).astype("datetime64[h]").astype(np.int64)
+            needed = np.unique(
+                np.concatenate(
+                    [needed, *[np.arange(a, b) for a, b in zip(month_starts, month_ends, strict=True)]]
+                )
+            )
+        if needed[0] < flux_hours[0] or needed[-1] > flux_hours[-1]:
+            raise ValueError(
+                "Flux coverage must include all source hours and complete calendar averaging windows."
+            )
+        offsets = needed - flux_hours[0]
+        indexer = (
+            slice(offsets[0], offsets[-1] + 1) if len(offsets) == offsets[-1] - offsets[0] + 1 else offsets
+        )
+
+        operands = [resolved.isel(time=take), to_dense(flux.isel(time=indexer))]
+        if residual is not None:
+            operands.append(to_dense(residual.isel(time=take)))
+        if seed_weight is not None:
+            operands.append(seed_weight.isel(time=take))
+        materialised = dask.compute(*operands)
+        young, flux_data = (value.data for value in materialised[:2])
+        if flux_scale != 1:
+            flux_data = flux_data * flux_scale
+        flux_data = flux_data.reshape(len(needed), -1, flux.sizes["source"])
+        weights = np.ones((len(release), 1))
+        if seed_weight is not None:
+            weights = _finite(materialised[-1].to_numpy().astype(float), "seed weights")
+            sums = weights.sum(axis=1)
+            if np.any(weights < 0) or not np.isfinite(sums).all() or np.any(sums <= 0):
+                raise ValueError("Each release needs nonnegative seed weights with a positive sum.")
+            weights = weights / sums[:, None]
+        emission = release[:, None] - lag
+        positions = np.searchsorted(needed, emission)
+        groups = np.searchsorted(periods, _period_start(emission, period_unit))
+        nlat, nlon, nsource = flux.sizes["lat"], flux.sizes["lon"], flux.sizes["source"]
+        output = np.zeros((len(release), len(periods), nlat * nlon, nsource))
+        _resolved_rows(young, flux_data, positions, groups, weights, output)
+        output *= footprint_scale
+        if residual is not None:
+            old = _finite(materialised[2].to_numpy().reshape(len(release), -1), "residual footprint")
+            _add_tail(
+                output,
+                old * residual_scale,
+                flux_data,
+                needed,
+                release,
+                periods,
+                period_unit,
+                len(lag),
+                last_lag,
+                land,
+                decay,
+                tail == "calendar",
+            )
+        output *= 1e6
+        coords = {
+            "time": release.astype("datetime64[h]"),
+            "source_period": periods.astype("datetime64[h]"),
+            "source": flux.source,
+            "lat": resolved.lat,
+            "lon": resolved.lon,
+        }
+        if "release" in resolved.coords:
+            coords["release"] = ("time", resolved.release.isel(time=take).values)
+        block = xr.Dataset(
+            {
+                "fp_x_flux": (
+                    ("time", "source_period", "source", "lat", "lon"),
+                    output.reshape(len(release), len(periods), nlat, nlon, nsource).transpose(0, 1, 4, 2, 3),
+                    {"units": "ppm"},
+                )
+            },
+            coords=coords,
+            attrs={"schema_version": 1, "period": period, "resolved_hours": len(lag)},
+        )
+        if residual is not None:
+            block.attrs.update(tail=tail, tail_end_hour=last_lag)
+        if seed_weight is not None:
+            block = block.assign_coords(seed=resolved.seed)
+            block["seed_weight"] = (("time", "seed"), weights)
+        yield block

@@ -1,8 +1,7 @@
-"""Experimental inversion models built on the modern OpenGHG stack.
+"""Experimental inversion models and scientific preparation.
 
-The current entry point is :mod:`openghg_inversions.experimental.ramsden2022`,
-an isolated methane/ethane shared-state model. Modules in this package are
-outside the stable public API, and compatibility is not guaranteed while their
-contracts are evaluated. Importing the package performs no retrieval or
-sampling.
+:mod:`openghg_inversions.experimental.ramsden2022` contains an isolated
+methane/ethane shared-state model. :mod:`openghg_inversions.experimental.vg`
+prepares native-grid Verification Games sensitivities by UTC emission period.
+Importing this package performs no retrieval or sampling.
 """
