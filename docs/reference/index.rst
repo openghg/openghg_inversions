@@ -9,7 +9,7 @@ objects fit together; the tables below link to signatures and detailed API
 documentation.
 
 For the experimental Verification Games preparation interface, see
-:func:`~openghg_inversions.experimental.vg.prepare_source_period_rows` in the
+:func:`~openghg_inversions.experimental.flux_periods.prepare_flux_period_rows` in the
 :doc:`experimental guide </experimental/index>`.
 
 Run an inversion

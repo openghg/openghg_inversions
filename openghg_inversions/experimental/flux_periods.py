@@ -1,4 +1,4 @@
-"""Prepare native-grid Verification Games sensitivities by UTC emission period.
+"""Prepare native-grid Verification Games sensitivities by UTC flux period.
 
 The preparer works on borrowed footprint and flux arrays before receptor
 aggregation or basis projection. The labelled output carries its schema version.
@@ -83,7 +83,7 @@ def _unit_scale(units: str | None, target: str) -> float:
 
 
 def _period_start(hours: np.ndarray, unit: Literal["D", "M"]) -> np.ndarray:
-    """Label integer source hours by the start of their UTC day or month."""
+    """Label integer flux hours by the start of their UTC day or month."""
     return (
         hours.astype("datetime64[h]").astype(f"datetime64[{unit}]").astype("datetime64[h]").astype(np.int64)
     )
@@ -93,7 +93,7 @@ def _finite(values: np.ndarray, label: str) -> np.ndarray:
     """Reject nonfinite values, scanning leading-axis slices to bound temporary memory."""
     parts = values if values.ndim > 1 else (values,)
     if not all(np.isfinite(part).all() for part in parts):
-        raise ValueError(f"Nonfinite {label} in source-period preparation.")
+        raise ValueError(f"Nonfinite {label} in flux-period preparation.")
     return values
 
 
@@ -105,7 +105,7 @@ def _resolved_rows(
     weights: np.ndarray,
     output: np.ndarray,
 ) -> None:
-    """Accumulate resolved footprint × flux products into source periods.
+    """Accumulate resolved footprint × flux products into flux periods.
 
     The caller has checked that every operand is finite. Sparse footprints are
     contracted only at their stored cells; dense footprints are contracted lag by lag.
@@ -115,9 +115,9 @@ def _resolved_rows(
             dense or as a zero-filled `sparse.COO`.
         flux: Block flux with shape `(hour, lat * lon, source)`, in calculation units.
         flux_positions: Index into the `flux` hour axis for each `(release, lag)`.
-        groups: Index into the output source-period axis for each `(release, lag)`.
+        groups: Index into the output flux-period axis for each `(release, lag)`.
         weights: Normalised seed weights with shape `(release, seed)`.
-        output: Accumulator with shape `(release, source_period, lat * lon, source)`,
+        output: Accumulator with shape `(release, flux_period, lat * lon, source)`,
             updated in place.
 
     Raises:
@@ -154,7 +154,7 @@ def _add_tail(
     decay: np.ndarray,
     calendar: bool,
 ) -> None:
-    """Add the integrated footprint contracted with each source period's share of the tail flux.
+    """Add the integrated footprint contracted with each flux period's share of the tail flux.
 
     Tail ages run from `first_lag` to `last_lag` inclusive. The uniform and
     calendar treatments divide by the number of tail hours, so the period
@@ -163,17 +163,17 @@ def _add_tail(
     every operand is finite.
 
     Args:
-        output: Accumulator with shape `(release, source_period, lat * lon, source)`,
+        output: Accumulator with shape `(release, flux_period, lat * lon, source)`,
             updated in place.
         residual: Integrated footprint in calculation units, with shape
             `(release, lat * lon)`.
         flux: Block flux with shape `(hour, lat * lon, source)`, in calculation units.
         flux_hours: Sorted integer UTC hours labelling the `flux` hour axis. They
             may contain gaps between release histories, but each release's tail,
-            calendar month and exponential source days are complete.
+            calendar month and exponential flux days are complete.
         releases: Integer UTC release hours, in output row order.
-        periods: Sorted integer UTC starts of the block's source periods.
-        period_unit: NumPy calendar unit of the source periods.
+        periods: Sorted integer UTC starts of the block's flux periods.
+        period_unit: NumPy calendar unit of the flux periods.
         first_lag: First integrated age in hours, equal to the resolved lag count.
         last_lag: Last integrated age in hours.
         land: Source-axis indices receiving the exponential tail; empty otherwise.
@@ -227,21 +227,21 @@ def _add_tail(
         if land.size:
             day = release // 24 * 24
             if day != previous_day:
-                source_days = day - 24 * np.arange(1, len(decay) + 1)
+                flux_days = day - 24 * np.arange(1, len(decay) + 1)
                 aged_land = np.zeros((*tail_flux.shape[:-1], len(land)))
-                for weight, source_day in zip(decay, source_days, strict=True):
-                    if source_day not in daily_means:
-                        a = np.searchsorted(flux_hours, source_day)
-                        daily_means[source_day] = flux[a : a + 24].mean(axis=0, dtype=np.float64)[:, land]
-                    period = _period_start(np.asarray(source_day), period_unit)
-                    aged_land[np.searchsorted(periods, period)] += weight * daily_means[source_day]
+                for weight, flux_day in zip(decay, flux_days, strict=True):
+                    if flux_day not in daily_means:
+                        a = np.searchsorted(flux_hours, flux_day)
+                        daily_means[flux_day] = flux[a : a + 24].mean(axis=0, dtype=np.float64)[:, land]
+                    period = _period_start(np.asarray(flux_day), period_unit)
+                    aged_land[np.searchsorted(periods, period)] += weight * daily_means[flux_day]
                 previous_day = day
             tail_flux[..., land] = aged_land
 
         output[i] += residual[i, None, :, None] * tail_flux
 
 
-def prepare_source_period_rows(
+def prepare_flux_period_rows(
     footprint: xr.Dataset,
     flux: xr.DataArray,
     *,
@@ -252,7 +252,7 @@ def prepare_source_period_rows(
     decay_days: float = 5.0,
     block_size: int = 8,
 ) -> Iterator[xr.Dataset]:
-    """Yield version 1 native-grid footprint × flux rows grouped by UTC source period.
+    """Yield version 1 native-grid footprint × flux rows grouped by UTC flux period.
 
     Resolved bins use flux at the release interval start minus the labelled
     lag. An integrated tail is allocated over its inclusive age range, which
@@ -271,7 +271,7 @@ def prepare_source_period_rows(
         flux: Signed, regularly spaced hourly `(time, lat, lon, source)` flux
             on the same grid. Timestamps label UTC interval starts. The flux
             and footprint fields must declare their physical units.
-        period: Group by the UTC source day or source month.
+        period: Group flux hours by UTC day or month.
         tail_end_hour: Inclusive maximum integrated age in hours, supplied
             from the footprint provenance when a residual is present.
         tail: The uniform treatment uses hourly flux and one common
@@ -286,8 +286,8 @@ def prepare_source_period_rows(
         block_size: Maximum number of releases in one output block.
 
     Yields:
-        A dataset with `fp_x_flux(time, source_period, source, lat, lon)` in
-        ppm per unit scaling. Source periods are labelled by their UTC starts.
+        A dataset with `fp_x_flux(time, flux_period, source, lat, lon)` in
+        ppm per unit scaling. Flux periods are labelled by their UTC starts.
         Release labels and any normalised seed weights accompany the rows.
         A footprint without releases yields no blocks.
 
@@ -394,7 +394,7 @@ def prepare_source_period_rows(
             )
         if needed[0] < flux_hours[0] or needed[-1] > flux_hours[-1]:
             raise ValueError(
-                "Flux coverage must include all source hours and complete calendar averaging windows."
+                "Flux coverage must include all lagged flux hours and complete calendar averaging windows."
             )
         offsets = needed - flux_hours[0]
         indexer = (
@@ -419,9 +419,9 @@ def prepare_source_period_rows(
             if np.any(weights < 0) or not np.isfinite(sums).all() or np.any(sums <= 0):
                 raise ValueError("Each release needs nonnegative seed weights with a positive sum.")
             weights = weights / sums[:, None]
-        emission = release[:, None] - lag
-        positions = np.searchsorted(needed, emission)
-        groups = np.searchsorted(periods, _period_start(emission, period_unit))
+        lagged_hours = release[:, None] - lag
+        positions = np.searchsorted(needed, lagged_hours)
+        groups = np.searchsorted(periods, _period_start(lagged_hours, period_unit))
         nlat, nlon, nsource = flux.sizes["lat"], flux.sizes["lon"], flux.sizes["source"]
         output = np.zeros((len(release), len(periods), nlat * nlon, nsource))
         _resolved_rows(young, flux_data, positions, groups, weights, output)
@@ -445,7 +445,7 @@ def prepare_source_period_rows(
         output *= 1e6
         coords = {
             "time": release.astype("datetime64[h]"),
-            "source_period": periods.astype("datetime64[h]"),
+            "flux_period": periods.astype("datetime64[h]"),
             "source": flux.source,
             "lat": resolved.lat,
             "lon": resolved.lon,
@@ -455,7 +455,7 @@ def prepare_source_period_rows(
         block = xr.Dataset(
             {
                 "fp_x_flux": (
-                    ("time", "source_period", "source", "lat", "lon"),
+                    ("time", "flux_period", "source", "lat", "lon"),
                     output.reshape(len(release), len(periods), nlat, nlon, nsource).transpose(0, 1, 4, 2, 3),
                     {"units": "ppm"},
                 )

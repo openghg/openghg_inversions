@@ -1,4 +1,4 @@
-"""Replay the saved BP1 production, source-day and source-month VG references."""
+"""Replay the saved BP1 production, flux-day and flux-month VG references."""
 
 import argparse
 from contextlib import contextmanager
@@ -15,8 +15,8 @@ from scipy.sparse import csr_matrix
 import sparse
 import xarray as xr
 
-from openghg_inversions.experimental import vg
-from openghg_inversions.experimental.vg import prepare_source_period_rows
+from openghg_inversions.experimental import flux_periods
+from openghg_inversions.experimental.flux_periods import prepare_flux_period_rows
 
 _BASE = ("co2_BASE_GPP", "co2_BASE_TER", "co2_BASE_FF", "co2_BASE_ocean")
 _ROOT = Path("/group/chem/acrg/verification_games_round_2")
@@ -106,7 +106,7 @@ def _archive(work: Path, shard: int, shards: int, limit: int | None) -> dict:
             inventory = inventory.copy(data=buffer)
             errors = np.zeros(len(_BASE))
             checked = 0
-            for block in prepare_source_period_rows(
+            for block in prepare_flux_period_rows(
                 selection,
                 inventory,
                 period="month",
@@ -118,7 +118,7 @@ def _archive(work: Path, shard: int, shards: int, limit: int | None) -> dict:
                 np.testing.assert_array_equal(block.source, reference.source)
                 for axis in ("lat", "lon"):
                     np.testing.assert_allclose(block[axis], reference[axis], atol=1e-5, rtol=0)
-                actual = block.fp_x_flux.sum(dim="source_period").to_numpy()
+                actual = block.fp_x_flux.sum(dim="flux_period").to_numpy()
                 expected = reference.sel(time=block.time).to_numpy()
                 errors = np.maximum(errors, _maxima(actual, expected, (0, 2, 3)))
                 checked += len(block.time)
@@ -228,7 +228,7 @@ def _name_footprint(row: dict, seed_paths: dict, lat: np.ndarray, lon: np.ndarra
 
 
 def _daily(work: Path, shard: int, shards: int, limit: int | None) -> dict:
-    """Compare the union of nonzeros in the saved and replayed source-day rows."""
+    """Compare the union of nonzeros in the saved and replayed flux-day rows."""
     network = work / "ope268-may-network-refit-20261207"
     full = work / "ope268-may-full24-refit-20261208"
     reference = work / "ope270-spain-null-20261208/prior-options/timing/daily-rows"
@@ -257,7 +257,7 @@ def _daily(work: Path, shard: int, shards: int, limit: int | None) -> dict:
             assert want.shape == (len(rows), 2 * len(_DAYS) * cell_count)
         for i, row in enumerate(rows):
             footprint = _name_footprint(row, paths, lat, lon)
-            (block,) = prepare_source_period_rows(footprint, flux, period="day")
+            (block,) = prepare_flux_period_rows(footprint, flux, period="day")
             assert block.release.item() == row["release"] and block.attrs["resolved_hours"] == 241
             np.testing.assert_array_equal(block.source, list(_BASE[:2]))
             np.testing.assert_array_equal(block.lat, lat)
@@ -265,7 +265,7 @@ def _daily(work: Path, shard: int, shards: int, limit: int | None) -> dict:
             np.testing.assert_array_equal(
                 block.seed_weight, np.full((1, len(row["seeds"])), 1 / len(row["seeds"]))
             )
-            period_positions = _DAYS.get_indexer(block.source_period.values)
+            period_positions = _DAYS.get_indexer(block.flux_period.values)
             assert (period_positions >= 0).all()
             values = block.fp_x_flux.isel(time=0).to_numpy().reshape(len(period_positions), 2, cell_count)
             day, sector, cell = np.nonzero(values)
@@ -330,7 +330,7 @@ def _monthly(work: Path, shard: int, shards: int, limit: int | None) -> dict:
                 modes = {}
                 for mode, ref in (("uniform", uniform_ref), ("exponential", aged_ref)):
                     sums = np.zeros((len(_MONTHS), len(days), len(_BASE), len(flux.lat), len(flux.lon)))
-                    for block in prepare_source_period_rows(
+                    for block in prepare_flux_period_rows(
                         site_rows,
                         flux,
                         period="month",
@@ -342,8 +342,8 @@ def _monthly(work: Path, shard: int, shards: int, limit: int | None) -> dict:
                         assert block.attrs["resolved_hours"] == first_lag
                         selected = hours.set_index("interval_start").loc[block.time.values]
                         day_positions = np.searchsorted(days, selected.day_index)
-                        periods = np.searchsorted(_MONTHS, block.source_period.values)
-                        np.testing.assert_array_equal(block.source_period, _MONTHS[periods])
+                        periods = np.searchsorted(_MONTHS, block.flux_period.values)
+                        np.testing.assert_array_equal(block.flux_period, _MONTHS[periods])
                         np.testing.assert_array_equal(block.source, list(_BASE))
                         for i, (day, weight) in enumerate(zip(day_positions, selected.weight, strict=True)):
                             sums[periods, day] += weight * block.fp_x_flux.isel(time=i).to_numpy()
@@ -394,7 +394,7 @@ def main() -> None:
     check = {"archive": _archive, "daily": _daily, "monthly": _monthly}[args.mode]
     results = check(args.work, args.shard, args.shards, args.limit)
     passed = results["passed"] if args.mode == "daily" else all(site["passed"] for site in results.values())
-    with Path(vg.__file__).open("rb") as implementation:
+    with Path(flux_periods.__file__).open("rb") as implementation:
         digest = hashlib.file_digest(implementation, "sha256").hexdigest()
     receipt = {
         "mode": args.mode,

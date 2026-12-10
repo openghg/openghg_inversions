@@ -16,4 +16,4 @@ openghg\_inversions.experimental
 .. toctree::
    :maxdepth: 4
 
-   openghg_inversions.experimental.vg
+   openghg_inversions.experimental.flux_periods
