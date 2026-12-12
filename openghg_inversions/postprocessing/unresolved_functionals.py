@@ -308,9 +308,10 @@ def complete_functional_draws(
                 need_covariance = rng is not None and (root is None or solve.varies_by_draw)
                 rhs = np.column_stack([draw_residual, cross_values.T]) if need_covariance else draw_residual
                 solution = solve.solve(rhs, chain_labels[chain], draw_labels[draw])
-                values[chain, draw] += cross_values @ solution[:, 0]
+                shift, conditional = _gaussian_update(cross_values, solution, unresolved if need_covariance else None)
+                values[chain, draw] += shift
                 if need_covariance:
-                    conditional = unresolved - cross_values @ solution[:, 1:]
+                    assert conditional is not None
                     root, eigenvalue = _covariance_root(
                         conditional,
                         scale,
@@ -330,6 +331,14 @@ def complete_functional_draws(
             conditional_covariance_min_eigenvalue=min_eigenvalue,
         )
     )
+
+
+def _gaussian_update(
+    cross: FloatArray, solution: FloatArray, covariance: FloatArray | None
+) -> tuple[FloatArray, FloatArray | None]:
+    """Apply the Gaussian mean and covariance corrections to solved right-hand sides."""
+    shift = cross @ solution[:, 0]
+    return shift, None if covariance is None else covariance - cross @ solution[:, 1:]
 
 
 def _require_residual_units(residual: xr.DataArray, effective_operator: xr.DataArray) -> None:
