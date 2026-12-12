@@ -136,25 +136,69 @@ def test_boundary_delta_gain_and_sensitivity_match_prototype(delta_inputs):
     assert float(abs(site.mf_mod + site.bc_mod - site.mf_mod_exact).max()) < 0.01
 
 
-def test_mean_age_lags_both_curtains_before_forming_delta(delta_inputs):
-    """Lag N₂ along with O₂, even when the N₂ change is only one part per million."""
+@pytest.fixture
+def lagged_inputs(delta_inputs):
+    """Put each boundary field one hour before its matching release."""
     obs, fp, flux, o2, n2 = delta_inputs
-    # Each release samples the field from one hour earlier.
     for direction in "nesw":
         fp[f"mean_age_particles_{direction}"] = xr.ones_like(
             fp[f"particle_locations_{direction}"]
         ).assign_attrs(units="hours")
     previous = TIMES - pd.Timedelta("1h")
-    lagged_o2 = o2.assign_coords(time=previous)
-    lagged_n2 = n2.assign_coords(time=previous)
+    return obs, fp, flux, o2.assign_coords(time=previous), n2.assign_coords(time=previous)
+
+
+def test_mean_age_lags_both_curtains_before_forming_delta(lagged_inputs):
+    """Lag N₂ along with O₂, even when the N₂ change is only one part per million."""
+    obs, fp, flux, lagged_o2, lagged_n2 = lagged_inputs
     lagged = _prepare(obs, fp, flux, lagged_o2, _options(lagged_n2), bc_time_method="mean_age")
-    expected_o2 = _prototype_boundary(fp, o2)
-    expected_n2 = _prototype_boundary(fp, n2)
+    expected_o2 = _prototype_boundary(fp, lagged_o2.assign_coords(time=TIMES))
+    expected_n2 = _prototype_boundary(fp, lagged_n2.assign_coords(time=TIMES))
     np.testing.assert_allclose(lagged.o2_boundary, expected_o2, rtol=1e-12)
     np.testing.assert_allclose(lagged.n2_boundary, expected_n2, rtol=1e-12)
     np.testing.assert_allclose(
         lagged.bc_mod, 1e6 * (expected_o2 / expected_n2 / R_CORSO - 1), rtol=0, atol=1e-8,
     )
+
+
+@pytest.mark.parametrize("policy", ["station", "mass_balance"])
+@pytest.mark.parametrize("declared", [None, "release_time"])
+def test_mean_age_rejects_unlagged_boundary_series(lagged_inputs, policy, declared):
+    """A release-indexed series cannot acquire a cell-wise lag after mixing."""
+    obs, fp, flux, o2, n2 = lagged_inputs
+    series = xr.DataArray(np.full(len(TIMES), 410.0), coords={"time": TIMES}, attrs={"units": "ppm"})
+    if declared is not None:
+        series = series.assign_attrs(bc_time_method=declared)
+    composition = {"o2": 0.20946, "n2": 0.78084, "co2": 400e-6}
+    supplied = N2Station(series, "station") if policy == "station" else N2MassBalance(series, composition, "test")
+    with pytest.raises(ValueError, match="bc_time_method.*mean_age"):
+        _prepare(obs, fp, flux, o2, _options(n2, n2=supplied), bc_time_method="mean_age")
+
+
+def test_supplied_boundary_series_reuse_the_same_lag_once(lagged_inputs):
+    """Reuse pre-mixed N₂ and CO₂ on the release axis without a second time shift."""
+    obs, fp, flux, o2, n2 = lagged_inputs
+    mixed = _prepare(obs, fp, flux, o2, _options(n2), bc_time_method="mean_age")
+    station = N2Station(mixed.n2_boundary, "mixed N2 curtain")
+    reused = _prepare(obs, fp, flux, o2, _options(n2, n2=station), bc_time_method="mean_age")
+    xr.testing.assert_allclose(reused.delta_boundary, mixed.delta_boundary)
+    assert mixed.n2_boundary.attrs["bc_time_method"] == mixed.o2_boundary.attrs["bc_time_method"] == "mean_age"
+
+    co2_obs = xr.Dataset({"co2": ("time", np.full(len(TIMES), 410.), {"units": "ppm"})},
+                         coords={"time": TIMES}, attrs=obs.attrs)
+    co2 = _curtains(np.random.default_rng(77), 410e-6, 1e-6).assign_coords(time=o2.time)
+    carbon = prepare_surface_site(
+        co2_obs, fp, {"land": flux["land"]}, species="co2", transport={"land": "integrated"},
+        boundary_data=co2, bc_time_method="mean_age", boundary_representation="centered",
+        boundary_reference=410., boundary_reference_units="ppm", boundary_mass_tolerance=1e-9,
+    )
+    expected_co2 = _prototype_boundary(fp, co2.assign_coords(time=TIMES))
+    np.testing.assert_allclose(carbon.bc_mod, expected_co2)
+    composition = {"o2": 0.20946, "n2": 0.78084, "co2": 400e-6}
+    policy = N2MassBalance(carbon.bc_mod, composition, "mixed CO2 curtain")
+    balanced = _prepare(obs, fp, flux, o2, _options(n2, n2=policy), bc_time_method="mean_age")
+    share = composition["n2"] / (1 - composition["o2"] - composition["co2"])
+    np.testing.assert_allclose(balanced.n2_boundary, share * (1e6 - mixed.o2_boundary - expected_co2))
 
 
 def test_declaration_is_written_by_preparation_and_round_trips(delta_inputs):

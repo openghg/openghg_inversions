@@ -538,6 +538,9 @@ def _validate_prepared_inputs(prepared: Co2O2PreparedInputs) -> None:
         raise ValueError(
             "Aggregation covariance observation_units_cov must match prepared observation units."
         )
+    timing = _linked_boundary_timing(prepared.boundary_sensitivity, prepared.boundary_operands, prepared.provenance)
+    if timing != prepared.provenance.get("bc_time_method"):
+        raise ValueError("Saved provenance is missing the linked bc_time_method. Prepare the inputs again.")
     _validate_centered_channels(prepared.boundary_operands, prepared.boundary_sensitivity, prepared.co2_sensitivity, prepared.o2_sensitivity, channel_units["co2"], channel_units["o2"])
     if set(prepared.boundary_sensitivity) - {"co2", "o2"}:
         raise ValueError("boundary_sensitivity must be keyed only by co2 and o2.")
@@ -1014,23 +1017,9 @@ def prepare_co2_o2_inputs(
         prepared_provenance[O2_OBSERVABLE_PROVENANCE_KEY] = {"kind": MOLE_FRACTION}
 
     boundary_sensitivity = dict(boundary_sensitivity or {})
-    # Surface products and their projections carry bc_time_method; every input
-    # must declare it, or none may, and provenance cannot label undeclared inputs.
-    linked_inputs: list[xr.DataArray | xr.Dataset] = [
-        *boundary_sensitivity.values(), *(boundary_operands or {}).values()
-    ]
-    declared = [_declared_bc_time_method(values) for values in linked_inputs]
-    boundary_timing = {timing for timing in declared if timing is not None}
-    if boundary_timing and None in declared:
-        raise ValueError("Every linked boundary input must declare bc_time_method when any does.")
-    if "bc_time_method" in prepared_provenance:
-        if declared and not boundary_timing:
-            raise ValueError("Declare bc_time_method on the linked boundary inputs, not only in provenance.")
-        boundary_timing.add(prepared_provenance["bc_time_method"])
-    if len(boundary_timing) > 1:
-        raise ValueError(f"Linked channels require one boundary timing (bc_time_method); got {sorted(boundary_timing)}.")
-    if boundary_timing:
-        prepared_provenance["bc_time_method"] = next(iter(boundary_timing))
+    timing = _linked_boundary_timing(boundary_sensitivity, boundary_operands or {}, prepared_provenance)
+    if timing is not None:
+        prepared_provenance["bc_time_method"] = timing
     raw_operands = _raw_centered_channels(boundary_operands or {}, bc_centering_weights or {})
     _validate_centered_channels(raw_operands, boundary_sensitivity, co2_observations, o2_observations, co2_units, o2_units)
     if set(boundary_sensitivity) - {"co2", "o2"}:
@@ -1188,6 +1177,36 @@ def prepare_co2_o2_inputs(
         boundary_operands=raw_operands,
         independent_error_sd=independent_error_sd,
     )
+
+
+def _linked_boundary_timing(
+    absolute: Mapping[str, xr.DataArray], centered: Mapping[str, xr.Dataset], provenance: Mapping[str, Any],
+) -> str | None:
+    """Resolve one timing for the linked channels at preparation and reload.
+
+    Args:
+        absolute: Absolute boundary sensitivities by channel.
+        centered: Centered boundary operands by channel.
+        provenance: The timing recorded for the joint preparation, if supplied.
+
+    Returns:
+        The shared timing or None when all inputs are unlabelled.
+
+    Raises:
+        ValueError: If declarations conflict or only some inputs declare timing.
+    """
+    inputs: list[xr.DataArray | xr.Dataset] = [*absolute.values(), *centered.values()]
+    declared = [_declared_bc_time_method(values) for values in inputs]
+    timings = {value for value in declared if value is not None}
+    if timings and None in declared:
+        raise ValueError("Every linked boundary input must declare bc_time_method when any does.")
+    if "bc_time_method" in provenance:
+        if declared and not timings:
+            raise ValueError("Declare bc_time_method on the linked boundary inputs, not only in provenance.")
+        timings.add(provenance["bc_time_method"])
+    if len(timings) > 1:
+        raise ValueError(f"Linked channels require one boundary timing (bc_time_method); got {sorted(timings)}.")
+    return next(iter(timings), None)
 
 
 def _declared_bc_time_method(values: xr.DataArray | xr.Dataset) -> str | None:

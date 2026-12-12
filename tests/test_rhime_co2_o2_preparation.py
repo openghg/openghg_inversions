@@ -636,6 +636,7 @@ def _durable_inputs(*, ratio_available: bool = True) -> dict[str, object]:
 
 
 def test_linked_boundaries_share_and_record_one_bc_time_method():
+    """Check the same timing on input, in provenance and after reloading a linked tree."""
     inputs = _durable_inputs(ratio_available=True)
     boundaries = inputs["boundary_sensitivity"]
     assert "bc_time_method" not in prepare_co2_o2_inputs(**inputs).provenance
@@ -648,7 +649,13 @@ def test_linked_boundaries_share_and_record_one_bc_time_method():
     with pytest.raises(ValueError, match="one boundary timing"):
         prepare_co2_o2_inputs(**inputs)
     boundaries["o2"] = boundaries["o2"].assign_attrs(bc_time_method="mean_age")
-    assert prepare_co2_o2_inputs(**inputs).provenance["bc_time_method"] == "mean_age"
+    prepared = prepare_co2_o2_inputs(**inputs)
+    assert prepared.provenance["bc_time_method"] == "mean_age"
+    tree = prepared.to_datatree()
+    assert Co2O2PreparedInputs.from_datatree(tree).provenance["bc_time_method"] == "mean_age"
+    tree["co2_boundary/boundary_sensitivity"].attrs["bc_time_method"] = "release_time"
+    with pytest.raises(ValueError, match="one boundary timing"):
+        Co2O2PreparedInputs.from_datatree(tree)
     inputs["provenance"] = {**(inputs.get("provenance") or {}), "bc_time_method": "release_time"}
     with pytest.raises(ValueError, match="one boundary timing"):
         prepare_co2_o2_inputs(**inputs)

@@ -34,6 +34,7 @@ from typing import Any
 import numpy as np
 import xarray as xr
 
+from ._boundary import BoundaryTimeMethod
 from ._units import mole_fraction_unit_scale
 from .o2n2 import (
     DELTA_O2_N2,
@@ -135,8 +136,10 @@ class N2Station:
     carries no directional N2 information.
 
     Attributes:
-        series: N2 on an indexed ``time`` covering every footprint release, with
-            mole-fraction units.
+        series: Mixed N2 on an indexed ``time`` covering every footprint release,
+            with mole-fraction units. For mean-age timing the series must
+            already use the same cell-wise lags and declare
+            ``bc_time_method="mean_age"``.
         source: Where the series comes from.
     """
 
@@ -160,8 +163,9 @@ class N2MassBalance:
     and omits any independent N2 exchange.
 
     Attributes:
-        co2: Boundary CO2 on an indexed ``time`` covering every footprint
-            release, with mole-fraction units.
+        co2: Mixed boundary CO2 on an indexed ``time`` covering every footprint
+            release, with mole-fraction units. For mean-age timing supply CO2
+            prepared with the same lags and labelled ``bc_time_method="mean_age"``.
         reference_composition: ``o2``, ``n2`` and ``co2`` in mol/mol.
         source: Where the composition comes from.
     """
@@ -401,8 +405,17 @@ def _ppm(values: xr.DataArray, context: str) -> xr.DataArray:
     return (values.astype("float64") * scale).assign_attrs(units=AMOUNT_UNITS)
 
 
-def _at_releases(series: xr.DataArray, release_times: xr.DataArray, context: str) -> xr.DataArray:
-    """Select exact release timestamps and convert their mole fractions to ppm."""
+def _at_releases(
+    series: xr.DataArray, release_times: xr.DataArray, context: str, bc_time_method: BoundaryTimeMethod,
+) -> xr.DataArray:
+    """Select parcels already mixed with the requested timing, indexed by release."""
+    # A mixed series has no curtain cells left to lag. Applying an average
+    # shift here would also double-lag a correctly prepared series.
+    if series.attrs.get("bc_time_method", "release_time") != bc_time_method:
+        raise ValueError(
+            f"{context} must be prepared with bc_time_method={bc_time_method!r} to match O2. "
+            "Supply a release-indexed series with the same boundary timing recorded in its attributes."
+        )
     try:
         return _ppm(series, context).sel(time=release_times)
     except KeyError as exc:
@@ -410,7 +423,7 @@ def _at_releases(series: xr.DataArray, release_times: xr.DataArray, context: str
 
 
 def _boundary_operands(
-    boundary: xr.Dataset, footprint: xr.Dataset, *, species: str, mass_tolerance: float, bc_time_method: str,
+    boundary: xr.Dataset, footprint: xr.Dataset, *, species: str, mass_tolerance: float, bc_time_method: BoundaryTimeMethod,
 ) -> tuple[xr.Dataset, xr.DataArray, float]:
     """Return per-cell anomaly/mass operands, the mixed parcel (ppm) and the numerical centre."""
     from ._boundary import baseline_reference_sensitivities
@@ -421,7 +434,7 @@ def _boundary_operands(
     operands = baseline_reference_sensitivities(
         boundary, footprint, species=species, reference=centre,
         reference_units="mol/mol", mass_tolerance=mass_tolerance,
-        bc_time_method=bc_time_method,  # type: ignore[arg-type]
+        bc_time_method=bc_time_method,
     )
     scale = mole_fraction_unit_scale(operands.bc_reference.attrs["units"], context=f"{species} boundary") / 1e-6
     anomalies = {direction: operands[f"bc_anomaly_{direction}"] * scale for direction in "nesw"}
@@ -453,7 +466,7 @@ def delta_boundary(
     n2: N2Policy,
     reference_ratio: float,
     mass_tolerance: float,
-    bc_time_method: str,
+    bc_time_method: BoundaryTimeMethod,
 ) -> xr.Dataset:
     """Form boundary delta after mixing, with per-release gains, on native releases.
 
@@ -474,7 +487,8 @@ def delta_boundary(
         n2: N2 policy.
         reference_ratio: O2/N2 reference ratio.
         mass_tolerance: Allowed absolute deviation of total mass from one.
-        bc_time_method: ``"release_time"`` or ``"mean_age"``; applies to both curtains.
+        bc_time_method: ``"release_time"`` or ``"mean_age"`` for all boundary
+            concentrations. Supplied mixed series must use the same method.
 
     Returns:
         Dataset on native releases with per-meg ``bc_n/e/s/w``, ``bc_mass_n/e/s/w``
@@ -490,9 +504,9 @@ def delta_boundary(
             n2.boundary, footprint, species="n2", mass_tolerance=mass_tolerance, bc_time_method=bc_time_method,
         )
     elif isinstance(n2, N2Station):
-        n2_b = _at_releases(n2.series, footprint.time, "N2 station series")
+        n2_b = _at_releases(n2.series, footprint.time, "N2 station series", bc_time_method)
     else:
-        co2 = _at_releases(n2.co2, footprint.time, "N2 mass-balance CO2")
+        co2 = _at_releases(n2.co2, footprint.time, "N2 mass-balance CO2", bc_time_method)
         composition = n2.reference_composition
         share = composition["n2"] / (1.0 - composition["o2"] - composition["co2"])
         n2_b = share * (1e6 - o2_b - co2)
@@ -510,9 +524,9 @@ def delta_boundary(
             cell = cell + k_n2 * (n2_operands[f"anomaly_{direction}"] - mass * (n2_b - n2_centre))
         result[f"bc_{direction}"] = cell.assign_attrs(units=PER_MEG)
         result[f"bc_mass_{direction}"] = mass.assign_attrs(units="1")
-    result["delta_boundary"] = delta_b.assign_attrs(units=PER_MEG)
-    result["o2_boundary"] = o2_b.assign_attrs(units=AMOUNT_UNITS)
-    result["n2_boundary"] = n2_b.assign_attrs(units=AMOUNT_UNITS)
+    result["delta_boundary"] = delta_b.assign_attrs(units=PER_MEG, bc_time_method=bc_time_method)
+    result["o2_boundary"] = o2_b.assign_attrs(units=AMOUNT_UNITS, bc_time_method=bc_time_method)
+    result["n2_boundary"] = n2_b.assign_attrs(units=AMOUNT_UNITS, bc_time_method=bc_time_method)
     result["o2_per_meg_gain"] = k_o2.assign_attrs(units=f"{PER_MEG} / {AMOUNT_UNITS}")
     result["n2_per_meg_gain"] = k_n2.assign_attrs(units=f"{PER_MEG} / {AMOUNT_UNITS}")
     return xr.Dataset(result)

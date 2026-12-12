@@ -192,6 +192,20 @@ forms δ itself:
    The separate ``delta_preparation`` record includes the original and target
    scales, any conversion and the composition used for mass balance.
 
+Use one ``bc_time_method`` for CO₂, O₂ and N₂. With ``"mean_age"``, each
+curtain cell samples the interval containing the release time minus that
+cell's particle age. The model mixes those concentrations with the same
+particle weights before forming δ. With ``"release_time"``, all gases use
+the release time.
+
+For ``N2Station`` or ``N2MassBalance``, supply N₂ or CO₂ already computed
+with the same timing, indexed by native release time. A mixed series has
+lost the individual cell ages, so applying a single lag to it would give
+a different result. For mean-age runs the series must carry
+``attrs["bc_time_method"] = "mean_age"``. The prepared ``n2_boundary``
+and CO₂ ``bc_mod`` arrays carry this attribute. An unlabelled series is
+treated as release-time data.
+
 The exact prior δ, ``mf_mod_exact``, is kept beside the linear
 ``mf_mod + bc_mod`` so the linearisation can be checked. When supplying
 boundary sensitivity separately, pass only ``mf_mod`` as the O₂ prior forward

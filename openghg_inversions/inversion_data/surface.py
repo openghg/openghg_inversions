@@ -844,7 +844,9 @@ def _surface_site_responses(
             value.sum([dim for dim in value.dims if dim != "time"], skipna=False)
             for value in absolute.values()
         ]
-        site["bc_mod"] = sum(directional_totals[1:], start=directional_totals[0]).assign_attrs(units=PER_MEG)
+        site["bc_mod"] = sum(directional_totals[1:], start=directional_totals[0]).assign_attrs(
+            units=PER_MEG, bc_time_method=bc_time_method,
+        )
     elif boundary_view is not None:
         # Boundary operands use the same retained native releases as source products.
         site.attrs["bc_time_method"] = bc_time_method
@@ -903,7 +905,9 @@ def _surface_site_responses(
             value.sum([dim for dim in value.dims if dim != "time"], skipna=False)
             for value in absolute.values()
         ]
-        site["bc_mod"] = sum(directional_totals[1:], start=directional_totals[0]).assign_attrs(units=units)
+        site["bc_mod"] = sum(directional_totals[1:], start=directional_totals[0]).assign_attrs(
+            units=units, bc_time_method=bc_time_method,
+        )
     site = site.transpose(..., "time")
     if flask_weights is not None:
         site["footprint_weight"] = flask_weights
