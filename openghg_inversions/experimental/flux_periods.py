@@ -247,9 +247,9 @@ def prepare_flux_period_rows(
     *,
     period: Literal["day", "month"],
     tail_end_hour: int | None = None,
-    tail: Literal["uniform", "exponential", "calendar"] = "uniform",
+    tail: Literal["uniform", "exponential", "calendar"] | None = None,
     land_sources: Sequence[str] = (),
-    decay_days: float = 5.0,
+    decay_days: float | None = None,
     block_size: int = 8,
 ) -> Iterator[xr.Dataset]:
     """Yield version 1 native-grid footprint × flux rows grouped by UTC flux period.
@@ -258,6 +258,21 @@ def prepare_flux_period_rows(
     lag. An integrated tail is allocated over its inclusive age range, which
     starts immediately after the resolved bins. Each block is an eager
     calculation on a selection of releases and the flux hours they need.
+
+    Note:
+        Rows are accumulated in float64 and yielded as float32, which has a
+        relative precision of about 6e-8. Peak memory for one block is
+        roughly the dense flux slab, `hours × lat × lon × source` at the
+        flux itemsize (scaled flux is a second copy), plus the dense
+        footprint block, plus `12 × releases × flux_periods × lat × lon ×
+        source` bytes for the float64 accumulator and float32 rows. A
+        residual adds up to about `32 × flux_periods × lat × lon × source`
+        bytes of float64 tail work arrays, and the exponential tail keeps
+        `8 × lat × lon × len(land_sources)` bytes for each UTC daily mean
+        the block reads. The slab spans every lagged hour of the block's
+        releases and, for the calendar tail, their complete release
+        months, so it often dominates; smaller `block_size` values reduce
+        the slab and the rows.
 
     Args:
         footprint: Dataset with `fp_time_resolved(time, H_back, lat, lon)` in
@@ -272,22 +287,32 @@ def prepare_flux_period_rows(
             on the same grid. Timestamps label UTC interval starts. The flux
             and footprint fields must declare their physical units.
         period: Group flux hours by UTC day or month.
-        tail_end_hour: Inclusive maximum integrated age in hours, supplied
+        tail_end_hour: Inclusive maximum integrated age in hours, required
             from the footprint provenance when a residual is present.
-        tail: The uniform treatment uses hourly flux and one common
-            denominator for the complete tail. The exponential treatment
-            uses UTC daily means over days 1–30 before release for
-            `land_sources`, with the uniform treatment for other sources.
-            It supports the 24–720 h archive tail. The calendar treatment
-            apportions the release-month mean by tail hour counts for
-            reproducing the sum in the archived production product.
+        tail: Integrated-tail treatment, required when a residual is present
+            and rejected otherwise. The uniform treatment uses hourly flux
+            and one common denominator for the complete tail. The calendar
+            treatment apportions the release-month mean by tail hour counts
+            for reproducing the sum in the archived production product. The
+            exponential treatment supports only the 24–720 h archive tail
+            and keeps the uniform treatment for sources outside
+            `land_sources`. For a land source, the integrated footprint
+            multiplies a weighted mean of UTC daily mean flux over the 30
+            complete UTC days before the release day, with weight
+            proportional to `exp(-(k - 1) / decay_days)` for day `k`. For a
+            release starting `h` hours after UTC midnight, those days span
+            ages `h + 1` to `h + 720` h rather than the 24–720 h tail: they
+            include the final `23 - h` resolved hours and extend `h` hours
+            beyond `tail_end_hour`.
         land_sources: Flux source labels to receive the exponential tail.
-        decay_days: E-folding time of the exponential tail, in days.
+        decay_days: E-folding time of the exponential tail, in days,
+            required for that tail and rejected otherwise.
         block_size: Maximum number of releases in one output block.
 
     Yields:
-        A dataset with `fp_x_flux(time, flux_period, source, lat, lon)` in
-        ppm per unit scaling. Flux periods are labelled by their UTC starts.
+        A dataset with float32 `fp_x_flux(time, flux_period, source, lat,
+        lon)` in ppm per unit scaling. Flux periods are labelled by their
+        UTC starts.
         Release labels and any normalised seed weights accompany the rows.
         A footprint without releases yields no blocks.
 
@@ -297,7 +322,7 @@ def prepare_flux_period_rows(
             weight or flux values. Every flux cell in the hours a block reads
             must be finite, whatever the footprint storage.
     """
-    if period not in ("day", "month") or tail not in ("uniform", "exponential", "calendar"):
+    if period not in ("day", "month") or tail not in (None, "uniform", "exponential", "calendar"):
         raise ValueError("Expected a day or month period and a uniform, exponential or calendar tail.")
     if isinstance(block_size, bool) or not isinstance(block_size, Integral) or block_size < 1:
         raise ValueError("block_size must be a positive integer.")
@@ -325,7 +350,7 @@ def prepare_flux_period_rows(
 
     residual = fields.get("fp_residual")
     if residual is None:
-        if tail_end_hour is not None or tail != "uniform":
+        if tail_end_hour is not None or tail is not None or decay_days is not None:
             raise ValueError("Tail options require a residual footprint.")
         last_lag = int(lag[-1])
     else:
@@ -335,6 +360,8 @@ def prepare_flux_period_rows(
             or tail_end_hour < len(lag)
         ):
             raise ValueError("Supply the inclusive tail_end_hour from the archive provenance.")
+        if tail is None:
+            raise ValueError("Supply the tail treatment for the residual footprint.")
         last_lag = int(tail_end_hour)
         residual = residual.transpose("time", "lat", "lon")
         residual_scale = _unit_scale(residual.attrs.get("units"), "s m^2 / mol")
@@ -347,6 +374,7 @@ def prepare_flux_period_rows(
             or not len(land)
             or np.any(land < 0)
             or len(np.unique(land)) != len(land)
+            or decay_days is None
             or not np.isfinite(decay_days)
             or decay_days <= 0
         ):
@@ -356,8 +384,8 @@ def prepare_flux_period_rows(
         decay = np.exp(-np.arange(30) / decay_days)
         decay /= decay.sum()
     else:
-        if len(land):
-            raise ValueError("land_sources applies to the exponential tail.")
+        if len(land) or decay_days is not None:
+            raise ValueError("land_sources and decay_days apply to the exponential tail.")
         decay = np.empty(0)
 
     seed_weight = fields.get("seed_weight")
@@ -443,6 +471,9 @@ def prepare_flux_period_rows(
                 tail == "calendar",
             )
         output *= 1e6
+        rows = output.reshape(len(release), len(periods), nlat, nlon, nsource).transpose(0, 1, 4, 2, 3)
+        rows = rows.astype(np.float32)
+        del output
         coords = {
             "time": release.astype("datetime64[h]"),
             "flux_period": periods.astype("datetime64[h]"),
@@ -456,7 +487,7 @@ def prepare_flux_period_rows(
             {
                 "fp_x_flux": (
                     ("time", "flux_period", "source", "lat", "lon"),
-                    output.reshape(len(release), len(periods), nlat, nlon, nsource).transpose(0, 1, 4, 2, 3),
+                    rows,
                     {"units": "ppm"},
                 )
             },

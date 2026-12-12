@@ -338,6 +338,8 @@ def _monthly(work: Path, shard: int, shards: int, limit: int | None) -> dict:
                         tail=mode,
                         block_size=24,
                         land_sources=_BASE[:3] if mode == "exponential" else (),
+                        # OPE-266 built the age-weighted reference with a five-day e-folding time.
+                        decay_days=5.0 if mode == "exponential" else None,
                     ):
                         assert block.attrs["resolved_hours"] == first_lag
                         selected = hours.set_index("interval_start").loc[block.time.values]

@@ -30,7 +30,7 @@ without restoring the obsolete historical loader, sampler, or output system.
 The Verification Games
 :func:`~openghg_inversions.experimental.flux_periods.prepare_flux_period_rows` function
 groups native-grid footprint × flux sensitivities by the UTC day or month of
-the flux. It yields release blocks that retain the source labels, native grid
+the flux. It yields float32 release blocks that retain the source labels, native grid
 and any seed weights. See the :doc:`preparation API </reference/openghg_inversions.experimental.flux_periods>`
 for input formats and integrated-tail treatments.
 
