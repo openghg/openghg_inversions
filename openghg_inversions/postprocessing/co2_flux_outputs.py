@@ -27,6 +27,8 @@ from .unresolved_functionals import UnresolvedFunctionalConditioning, complete_f
 if TYPE_CHECKING:
     from openghg_inversions.rhime.co2.co2_affine_output import BoundCo2AffineFluxMap
 
+    from .border_countries import BorderCheck
+
 
 __all__ = [
     "co2_native_flux_outputs",
@@ -394,6 +396,7 @@ def co2_country_flux_outputs(
     *,
     unresolved: UnresolvedFunctionalConditioning | None = None,
     source_to_sector: Mapping[str, str] | None = None,
+    border_check: BorderCheck | None = None,
 ) -> xr.Dataset:
     """Summarize affine CO2 country flux without constructing native flux draws.
 
@@ -428,6 +431,13 @@ def co2_country_flux_outputs(
             totals are summed from the same draws as the source and total
             values, so complete sector totals keep the unresolved
             contribution and the cross-source covariance.
+        border_check (openghg_inversions.postprocessing.border_countries.BorderCheck):
+            Optional basis-design diagnostic from
+            :func:`~openghg_inversions.postprocessing.border_countries.co2_border_check`
+            covering every country of ``countries``. Each country row then
+            carries a ``border_leak_fraction`` coordinate; zero means no
+            source's basis regions cross its border. It labels rows only: no
+            total or uncertainty scope changes.
 
     Returns:
         xarray.Dataset:
@@ -450,7 +460,7 @@ def co2_country_flux_outputs(
             fail, if ``source_to_sector`` uses the reserved sector name
             ``total``, if a requested quantity depends on a marginalised outer
             state, or if ``unresolved`` is incompatible with the functional or
-            the fit.
+            the fit, or if ``border_check`` does not cover every country.
 
     Notes:
         Country reference values ``A F m`` and responses ``A F U*`` are formed
@@ -462,6 +472,9 @@ def co2_country_flux_outputs(
         the products' ``D``; this is an eager per-draw boundary. Source
         totals are summed per draw.
     """
+    leak = None
+    if border_check is not None:
+        leak = border_check.leak_fraction_coordinate(countries.matrix["country"].values)
     marginalised_outer_flux = _marginalises_outer_flux(trace)
     if unresolved is not None:
         _check_complete_country_scope(marginalised_outer_flux)
@@ -476,15 +489,18 @@ def co2_country_flux_outputs(
             raise ValueError("CO2 source_to_sector must map every native source exactly once.")
         attrs["source_to_sector"] = json.dumps(dict(source_to_sector), sort_keys=True)
     if unresolved is not None:
-        return _complete_country_outputs(
-            trace,
-            samples,
-            bound,
-            countries,
-            unresolved,
-            source_dim=source_dim,
-            attrs=attrs,
-            source_to_sector=source_to_sector,
+        return _with_border_leak(
+            _complete_country_outputs(
+                trace,
+                samples,
+                bound,
+                countries,
+                unresolved,
+                source_dim=source_dim,
+                attrs=attrs,
+                source_to_sector=source_to_sector,
+            ),
+            leak,
         )
     affine = bound.affine_map
     weighted_flux = _weighted_country_flux(affine.flux, countries, source_dim=source_dim)
@@ -514,7 +530,15 @@ def co2_country_flux_outputs(
                 draws, prefix="country", group=group, source_dim=source_dim, source_to_sector=source_to_sector
             )
         )
-    return _with_metadata(xr.merge(outputs), attrs, units="g yr-1")
+    return _with_border_leak(_with_metadata(xr.merge(outputs), attrs, units="g yr-1"), leak)
+
+
+def _with_border_leak(result: xr.Dataset, leak: xr.DataArray | None) -> xr.Dataset:
+    """Attach the optional ``border_leak_fraction`` coordinate to country rows."""
+    if leak is None:
+        return result
+    selected = leak.sel(country=[str(country) for country in result["country"].values])
+    return result.assign_coords(border_leak_fraction=("country", selected.values, selected.attrs))
 
 
 def _complete_country_outputs(
