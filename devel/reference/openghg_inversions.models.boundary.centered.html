@@ -390,6 +390,7 @@
 <li class="toctree-l4"><a class="reference internal" href="openghg_inversions.experimental.ramsden2022.model.html">openghg_inversions.experimental.ramsden2022.model</a></li>
 </ul>
 </details></li>
+<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.experimental.flux_periods.html">openghg_inversions.experimental.flux_periods</a></li>
 </ul>
 </details></li>
 <li class="toctree-l2 has-children"><a class="reference internal" href="openghg_inversions.inference.html">openghg_inversions.inference</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -785,8 +786,8 @@ state, its response, an affine block whose sensitivity is <code class="docutils 
 <li><p><strong>anomaly</strong> (<em>pytensor.tensor.variable.TensorVariable</em>) – <code class="docutils literal notranslate"><span class="pre">A</span></code> registered as model data.</p></li>
 <li><p><strong>mass</strong> (<em>pytensor.tensor.variable.TensorVariable</em>) – <code class="docutils literal notranslate"><span class="pre">M</span></code> registered as model data.</p></li>
 <li><p><strong>reference</strong> (<em>pytensor.tensor.variable.TensorVariable</em>) – The scalar <code class="docutils literal notranslate"><span class="pre">c</span></code> registered as model data.</p></li>
-<li><p><strong>reference_shift</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – The fixed <code class="docutils literal notranslate"><span class="pre">c</span> <span class="pre">M</span> <span class="pre">1</span></code>.</p></li>
-<li><p><strong>fixed</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – The fixed contribution <code class="docutils literal notranslate"><span class="pre">A</span> <span class="pre">1</span></code>.</p></li>
+<li><p><strong>reference_shift</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – The fixed <code class="docutils literal notranslate"><span class="pre">c</span> <span class="pre">M</span> <span class="pre">1</span></code>.</p></li>
+<li><p><strong>fixed</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – The fixed contribution <code class="docutils literal notranslate"><span class="pre">A</span> <span class="pre">1</span></code>.</p></li>
 <li><p><strong>output_dim</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Observation dimension registered by the model.</p></li>
 <li><p><strong>state_dim</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Owner-qualified boundary-state dimension.</p></li>
 <li><p><strong>prefix</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Prefix for graph variable names.</p></li>
@@ -801,7 +802,7 @@ state, its response, an affine block whose sensitivity is <code class="docutils 
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>array</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Materialized array on observation and/or boundary-state axes.</p></li>
+<li><p><strong>array</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Materialized array on observation and/or boundary-state axes.</p></li>
 <li><p><strong>name</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Unprefixed graph name.</p></li>
 </ul>
 </dd>

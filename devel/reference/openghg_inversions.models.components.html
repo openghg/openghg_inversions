@@ -390,6 +390,7 @@
 <li class="toctree-l4"><a class="reference internal" href="openghg_inversions.experimental.ramsden2022.model.html">openghg_inversions.experimental.ramsden2022.model</a></li>
 </ul>
 </details></li>
+<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.experimental.flux_periods.html">openghg_inversions.experimental.flux_periods</a></li>
 </ul>
 </details></li>
 <li class="toctree-l2 has-children"><a class="reference internal" href="openghg_inversions.inference.html">openghg_inversions.inference</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -698,7 +699,7 @@ present on the active model, otherwise <code class="docutils literal notranslate
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>model</strong> (<a class="reference external" href="https://www.pymc.io/projects/docs/en/stable/api/model/generated/pymc.model.core.Model.html#pymc.model.core.Model" title="(in PyMC v6.4.0)"><em>Model</em></a>) – PyMC model to inspect.</p></li>
+<li><p><strong>model</strong> (<a class="reference external" href="https://www.pymc.io/projects/docs/en/stable/api/model/generated/pymc.model.core.Model.html#pymc.model.core.Model" title="(in PyMC v6.5.0)"><em>Model</em></a>) – PyMC model to inspect.</p></li>
 <li><p><strong>base_name</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Base variable name to resolve.</p></li>
 </ul>
 </dd>
@@ -820,7 +821,7 @@ the prepared sensitivity and owns the resulting deterministic output.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>fixed_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Labelled affine intercept
+<li><p><strong>fixed_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Labelled affine intercept
 <code class="docutils literal notranslate"><span class="pre">mu_prior</span> <span class="pre">-</span> <span class="pre">H_alpha</span> <span class="pre">&#64;</span> <span class="pre">m_alpha</span></code>, not the full prior-forward mean.
 Its name owns the registered <code class="docutils literal notranslate"><span class="pre">pm.Data</span></code> name and its coordinates
 own the output axis labels.</p></li>
@@ -863,7 +864,7 @@ require the contribution to be affine in its parameters.</p>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>output</strong> (<em>pytensor.tensor.variable.TensorVariable</em>) – Absolute concentration contribution.</p></li>
 <li><p><strong>likelihood_contribution</strong> (<em>pytensor.tensor.variable.TensorVariable</em>) – This term’s contribution to the likelihood mean.</p></li>
-<li><p><strong>observation_shift</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a><em> | </em><em>None</em>) – Labelled concentration subtracted from the
+<li><p><strong>observation_shift</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a><em> | </em><em>None</em>) – Labelled concentration subtracted from the
 observations, or <code class="docutils literal notranslate"><span class="pre">None</span></code> when the term enters absolutely.</p></li>
 </ul>
 </dd>
@@ -904,7 +905,7 @@ physical units remain separate until the numerical consumer lowers them.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Variables<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>design</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Labelled observation-by-coefficient matrix.</p></li>
+<li><p><strong>design</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Labelled observation-by-coefficient matrix.</p></li>
 <li><p><strong>coefficients</strong> (<em>pytensor.tensor.variable.TensorVariable</em>) – One-dimensional physical coefficient expression, ordered
 like the design’s columns.</p></li>
 </ul>
@@ -939,7 +940,7 @@ the term as an ordinary <a class="reference internal" href="#openghg_inversions.
 <dl class="field-list simple">
 <dt class="field-odd">Variables<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>fixed_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Labelled concentration vector, in observation-row
+<li><p><strong>fixed_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Labelled concentration vector, in observation-row
 order, that does not depend on the coefficients.</p></li>
 <li><p><strong>blocks</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)"><em>tuple</em></a><em>[</em><a class="reference internal" href="#openghg_inversions.models.components.AffineBlock" title="openghg_inversions.models.components.AffineBlock"><em>openghg_inversions.models.components.AffineBlock</em></a><em>, </em><em>...</em><em>]</em>) – Design/coefficient pairs whose products add to the fixed
 contribution.</p></li>
@@ -989,7 +990,7 @@ contributions must follow the observations’ row order and use
 their concentration units. Shifts must have exactly the
 observations’ dimensions; those and indexed row labels are
 checked here.</p></li>
-<li><p><strong>observations</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Labelled observations in the contributions’ common units.</p></li>
+<li><p><strong>observations</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Labelled observations in the contributions’ common units.</p></li>
 <li><p><strong>modelled_mean</strong> (<em>TensorVariable</em>) – Prebuilt absolute mean from those same term outputs,
 retaining the recipe’s summation grouping and deterministic name.</p></li>
 </ul>
@@ -1004,7 +1005,7 @@ observations’ attributes.</p>
     shift, or between shifts.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)">tuple</a>[<em>TensorVariable</em>, <a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>]</p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#tuple" title="(in Python v3.15)">tuple</a>[<em>TensorVariable</em>, <a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>]</p>
 </dd>
 </dl>
 </dd></dl>
@@ -1287,7 +1288,7 @@ deterministic variable.</p></li>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>observations</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Observation data carrying an observation-aligned
+<li><p><strong>observations</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Observation data carrying an observation-aligned
 <code class="docutils literal notranslate"><span class="pre">site</span></code> coordinate.</p></li>
 <li><p><strong>prior_args</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#dict" title="(in Python v3.15)"><em>dict</em></a>) – Prior specification for the offset latent variable.</p></li>
 <li><p><strong>offset_freq</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><em>None</em>) – Optional frequency string used to derive periods from the

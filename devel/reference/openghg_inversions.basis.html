@@ -390,6 +390,7 @@
 <li class="toctree-l4"><a class="reference internal" href="openghg_inversions.experimental.ramsden2022.model.html">openghg_inversions.experimental.ramsden2022.model</a></li>
 </ul>
 </details></li>
+<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.experimental.flux_periods.html">openghg_inversions.experimental.flux_periods</a></li>
 </ul>
 </details></li>
 <li class="toctree-l2 has-children"><a class="reference internal" href="openghg_inversions.inference.html">openghg_inversions.inference</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -631,7 +632,7 @@ coordinate units, with no unit or datum conversion (for example
     split height is invalid.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Callable" title="(in Python v3.15)"><em>Callable</em></a>[[<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a>], <a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a>]</p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Callable" title="(in Python v3.15)"><em>Callable</em></a>[[<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a>], <a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a>]</p>
 </dd>
 </dl>
 </dd></dl>
@@ -642,7 +643,7 @@ coordinate units, with no unit or datum conversion (for example
 <dd><p>Assign each whole NESW curtain to its own region.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>curtains</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a>) – Site dataset. It is not read; the basis is independent of
+<dd class="field-odd"><p><strong>curtains</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a>) – Site dataset. It is not read; the basis is independent of
 curtain geometry and payloads.</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
@@ -650,7 +651,7 @@ curtain geometry and payloads.</p>
 <code class="docutils literal notranslate"><span class="pre">n,e,s,w</span></code>, with no spatial dimensions.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -662,7 +663,7 @@ curtain geometry and payloads.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>curtains</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a>) – Dataset carrying indexed <code class="docutils literal notranslate"><span class="pre">height</span></code>, <code class="docutils literal notranslate"><span class="pre">lat</span></code> and <code class="docutils literal notranslate"><span class="pre">lon</span></code>
+<li><p><strong>curtains</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a>) – Dataset carrying indexed <code class="docutils literal notranslate"><span class="pre">height</span></code>, <code class="docutils literal notranslate"><span class="pre">lat</span></code> and <code class="docutils literal notranslate"><span class="pre">lon</span></code>
 coordinates. Only coordinates are read; curtain payloads are borrowed.</p></li>
 <li><p><strong>split_height</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Native height-coordinate value separating lower cells
 (strictly below) from upper cells (at or above). The initial 3000
@@ -683,7 +684,7 @@ one region. There is no top boundary. Coordinate attributes are retained.</p>
     numeric values, or a required indexed coordinate is absent/empty.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a></p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -720,7 +721,7 @@ field once, densifying sparse payloads. Borrowed inputs are unchanged.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a><em>]</em>) – Non-empty mapping of filtered site datasets. Each contains
+<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a><em>]</em>) – Non-empty mapping of filtered site datasets. Each contains
 <code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code> (or <code class="docutils literal notranslate"><span class="pre">fp_x_flux_sectoral</span></code> with a <code class="docutils literal notranslate"><span class="pre">source</span></code>
 dimension when <code class="docutils literal notranslate"><span class="pre">multisector</span></code>) with <code class="docutils literal notranslate"><span class="pre">time</span></code> and <code class="docutils literal notranslate"><span class="pre">lat</span></code>/<code class="docutils literal notranslate"><span class="pre">lon</span></code>
 dimensions, with the same spatial coordinates at every site. Sites
@@ -729,7 +730,7 @@ may have no retained observations, provided at least one remains overall.</p></l
 scaling states instead of the shared total response.</p></li>
 <li><p><strong>weight_rule</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'abs_of_sum'</em><em>, </em><em>'sum_of_abs'</em><em>] </em><em>| </em><em>None</em>) – <code class="docutils literal notranslate"><span class="pre">&quot;abs_of_sum&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;sum_of_abs&quot;</span></code>; None selects the
 state-layout default. <code class="docutils literal notranslate"><span class="pre">&quot;sum_of_abs&quot;</span></code> requires <code class="docutils literal notranslate"><span class="pre">multisector</span></code>.</p></li>
-<li><p><strong>mask</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional Boolean mask with exactly the <code class="docutils literal notranslate"><span class="pre">lat</span></code>/<code class="docutils literal notranslate"><span class="pre">lon</span></code>
+<li><p><strong>mask</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional Boolean mask with exactly the <code class="docutils literal notranslate"><span class="pre">lat</span></code>/<code class="docutils literal notranslate"><span class="pre">lon</span></code>
 dimensions and sizes of the weights. Cells are matched by
 position: the mask’s coordinates are replaced by the response
 grid’s. Cells outside it are dropped.</p></li>
@@ -745,7 +746,7 @@ grid’s. Cells outside it are dropped.</p></li>
     grids differ, or the mask is not Boolean on the weights’ grid.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -762,9 +763,9 @@ Prepared basis state coordinates use <code class="docutils literal notranslate">
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Resolved native prior on the partition grid, optionally with
+<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Resolved native prior on the partition grid, optionally with
 <code class="docutils literal notranslate"><span class="pre">time</span></code> and <code class="docutils literal notranslate"><span class="pre">source</span></code>. Non-finite values are replaced with zero.</p></li>
-<li><p><strong>basis_flat</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em>]</em>) – Shared spatial region labels, or source-keyed partitions.
+<li><p><strong>basis_flat</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em>]</em>) – Shared spatial region labels, or source-keyed partitions.
 For source-indexed flux, every runtime source must have a partition;
 extra partitions are omitted and runtime source order is retained.
 A flux without <code class="docutils literal notranslate"><span class="pre">source</span></code> is shared across all supplied partitions.</p></li>
@@ -806,13 +807,13 @@ flux <code class="docutils literal notranslate"><span class="pre">F</span></code
 <p>The value borrows its inputs and does not materialize their payloads on
 construction. A bucket prolongation remains a <code class="xref py py-class docutils literal notranslate"><span class="pre">BasisOperator</span></code>;
 for a supplied restriction, the resulting exact <code class="docutils literal notranslate"><span class="pre">U*</span></code> is a labelled
-native-by-state <a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><code class="xref py py-class docutils literal notranslate"><span class="pre">xarray.DataArray</span></code></a>.</p>
+native-by-state <a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><code class="xref py py-class docutils literal notranslate"><span class="pre">xarray.DataArray</span></code></a>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>native_mean</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Dimensionless native scaling mean <code class="docutils literal notranslate"><span class="pre">m</span></code>.</p></li>
-<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Signed reference flux <code class="docutils literal notranslate"><span class="pre">F</span></code> containing every native dimension.</p></li>
-<li><p><strong>prolongation</strong> (<a class="reference internal" href="openghg_inversions.basis.operators.html#openghg_inversions.basis.operators.BucketBasisOperator" title="openghg_inversions.basis.operators.BucketBasisOperator"><em>BucketBasisOperator</em></a><em> | </em><a class="reference internal" href="openghg_inversions.basis.operators.html#openghg_inversions.basis.operators.MultiSourceBucketBasisOperator" title="openghg_inversions.basis.operators.MultiSourceBucketBasisOperator"><em>MultiSourceBucketBasisOperator</em></a><em> | </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Bucket operator or explicit dimensionless <code class="docutils literal notranslate"><span class="pre">U*</span></code>.</p></li>
+<li><p><strong>native_mean</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Dimensionless native scaling mean <code class="docutils literal notranslate"><span class="pre">m</span></code>.</p></li>
+<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Signed reference flux <code class="docutils literal notranslate"><span class="pre">F</span></code> containing every native dimension.</p></li>
+<li><p><strong>prolongation</strong> (<a class="reference internal" href="openghg_inversions.basis.operators.html#openghg_inversions.basis.operators.BucketBasisOperator" title="openghg_inversions.basis.operators.BucketBasisOperator"><em>BucketBasisOperator</em></a><em> | </em><a class="reference internal" href="openghg_inversions.basis.operators.html#openghg_inversions.basis.operators.MultiSourceBucketBasisOperator" title="openghg_inversions.basis.operators.MultiSourceBucketBasisOperator"><em>MultiSourceBucketBasisOperator</em></a><em> | </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Bucket operator or explicit dimensionless <code class="docutils literal notranslate"><span class="pre">U*</span></code>.</p></li>
 <li><p><strong>state_dim</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Retained-state dimension.</p></li>
 <li><p><strong>uncertainty_scope</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'retained_state_conditional'</em><em>]</em>) – Fixed machine-readable scope of reconstructed data.</p></li>
 </ul>
@@ -837,9 +838,9 @@ native-by-state <a class="reference external" href="https://docs.xarray.dev/en/s
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>state</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Dimensionless retained state <code class="docutils literal notranslate"><span class="pre">alpha</span></code> with the map’s exact
+<li><p><strong>state</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Dimensionless retained state <code class="docutils literal notranslate"><span class="pre">alpha</span></code> with the map’s exact
 state labels. Other dimensions are state-input axes.</p></li>
-<li><p><strong>reference_state</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Dimensionless authoritative <code class="docutils literal notranslate"><span class="pre">alpha_ref</span></code> with
+<li><p><strong>reference_state</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Dimensionless authoritative <code class="docutils literal notranslate"><span class="pre">alpha_ref</span></code> with
 only the retained-state dimension and the same state labels.</p></li>
 </ul>
 </dd>
@@ -855,7 +856,7 @@ name collides with a native or flux dimension is renamed to
     reference state has incompatible dimensions or labels.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -867,9 +868,9 @@ name collides with a native or flux dimension is renamed to
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>state</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Dimensionless retained state <code class="docutils literal notranslate"><span class="pre">alpha</span></code> with the map’s exact
+<li><p><strong>state</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Dimensionless retained state <code class="docutils literal notranslate"><span class="pre">alpha</span></code> with the map’s exact
 state labels. Other dimensions are state-input axes.</p></li>
-<li><p><strong>reference_state</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Dimensionless authoritative <code class="docutils literal notranslate"><span class="pre">alpha_ref</span></code> with
+<li><p><strong>reference_state</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Dimensionless authoritative <code class="docutils literal notranslate"><span class="pre">alpha_ref</span></code> with
 only the retained-state dimension and the same state labels.</p></li>
 </ul>
 </dd>
@@ -885,7 +886,7 @@ name collides with a native or flux dimension is renamed to
     reference state has incompatible dimensions or labels.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -940,11 +941,11 @@ Resolve map files before calling. One of <code class="docutils literal notransla
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Two-dimensional basis weight field.</p></li>
+<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Two-dimensional basis weight field.</p></li>
 <li><p><strong>start_date</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Start date of the inversion period.</p></li>
 <li><p><strong>domain</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Domain across which to calculate basis functions.</p></li>
 <li><p><strong>nbasis</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – Desired number of basis regions.</p></li>
-<li><p><strong>landsea_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Borrowed map on the weights grid. Coordinates are
+<li><p><strong>landsea_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Borrowed map on the weights grid. Coordinates are
 normalized to that grid before fitting. Classes 0 and 1 are split
 separately; other values remain label 0.</p></li>
 <li><p><strong>landsea_indices</strong> (<a class="reference external" href="https://numpy.org/doc/stable/reference/generated/numpy.ndarray.html#numpy.ndarray" title="(in NumPy v2.5)"><em>ndarray</em></a><em> | </em><em>None</em>) – Pre-aligned dense class array with the same shape and
@@ -956,7 +957,7 @@ axis order as <code class="docutils literal notranslate"><span class="pre">weigh
 dimension, and integer region labels.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1009,9 +1010,9 @@ weights normally.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a><em>]</em>) – Borrowed filtered site datasets containing <code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code>,
+<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a><em>]</em>) – Borrowed filtered site datasets containing <code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code>,
 or <code class="docutils literal notranslate"><span class="pre">fp_x_flux_sectoral</span></code> when <code class="docutils literal notranslate"><span class="pre">multisector</span></code>.</p></li>
-<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Borrowed native flux whose spatial grid is authoritative for the
+<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Borrowed native flux whose spatial grid is authoritative for the
 outer-region map. Its values are not used for weighting.</p></li>
 <li><p><strong>start_date</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Start date of the inversion period.</p></li>
 <li><p><strong>basis_algorithm</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Algorithm used to fit the inner region. Supported
@@ -1024,9 +1025,9 @@ separate scaling states instead of the shared total response.</p></li>
 <li><p><strong>weight_rule</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'abs_of_sum'</em><em>, </em><em>'sum_of_abs'</em><em>] </em><em>| </em><em>None</em>) – <code class="docutils literal notranslate"><span class="pre">&quot;abs_of_sum&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;sum_of_abs&quot;</span></code> sector reduction;
 None selects the state-layout default. See
 <a class="reference internal" href="#openghg_inversions.basis.basis_weights_from_data" title="openghg_inversions.basis.basis_weights_from_data"><code class="xref py py-func docutils literal notranslate"><span class="pre">basis_weights_from_data()</span></code></a>.</p></li>
-<li><p><strong>outer_regions</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Borrowed resolved fixed outer-region map.</p></li>
-<li><p><strong>landsea_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Borrowed resolved land/sea classes for weighted fitting.</p></li>
-<li><p><strong>region_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Region or country class field used only with
+<li><p><strong>outer_regions</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Borrowed resolved fixed outer-region map.</p></li>
+<li><p><strong>landsea_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Borrowed resolved land/sea classes for weighted fitting.</p></li>
+<li><p><strong>region_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Region or country class field used only with
 <code class="docutils literal notranslate"><span class="pre">basis_algorithm=&quot;region_constrained&quot;</span></code>. File loading should
 happen before calling this helper.</p></li>
 <li><p><strong>region_allocation</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'weight'</em><em>, </em><em>'area'</em><em>]</em>) – Allocation mode for <code class="docutils literal notranslate"><span class="pre">region_constrained</span></code>. One of
@@ -1035,16 +1036,16 @@ happen before calling this helper.</p></li>
 mapped class when using <code class="docutils literal notranslate"><span class="pre">region_constrained</span></code>.</p></li>
 <li><p><strong>split_acceptance</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'none'</em><em>, </em><em>'contrast_score'</em><em>]</em>) – Optional split-acceptance criterion for
 <code class="docutils literal notranslate"><span class="pre">region_constrained</span></code> inner-region splitting.</p></li>
-<li><p><strong>contrast_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Design contribution array used only when
+<li><p><strong>contrast_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Design contribution array used only when
 <code class="docutils literal notranslate"><span class="pre">split_acceptance=&quot;contrast_score&quot;</span></code>.</p></li>
-<li><p><strong>contrast_cell_weight</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional prior flux or split-mass field used for
+<li><p><strong>contrast_cell_weight</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional prior flux or split-mass field used for
 contrast scoring.</p></li>
 <li><p><strong>min_contrast_delta_eig</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Optional minimum contrast <code class="docutils literal notranslate"><span class="pre">delta_eig</span></code>.</p></li>
 <li><p><strong>min_contrast_lambda</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Optional minimum contrast <code class="docutils literal notranslate"><span class="pre">lambda</span></code>.</p></li>
 <li><p><strong>contrast_tau</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Prior standard deviation of the split contrast
 coefficient. If omitted, <code class="docutils literal notranslate"><span class="pre">tau=1</span></code> is uncalibrated.</p></li>
 <li><p><strong>contrast_sigma_design</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Optional scalar design standard deviation.</p></li>
-<li><p><strong>contrast_s_diag</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional diagonal design covariance entries.</p></li>
+<li><p><strong>contrast_s_diag</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional diagonal design covariance entries.</p></li>
 <li><p><strong>allow_empty_inner_region</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – If true, keep the inner label unsplit when
 its masked weights contain finite values but all are zero. Intended
 for nested outer-domain preparation.</p></li>
@@ -1058,7 +1059,7 @@ for nested outer-domain preparation.</p></li>
 zero, its label is kept unsplit.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1095,18 +1096,18 @@ zero, its label is kept unsplit.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Variables<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>restriction</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Dimensionless <code class="docutils literal notranslate"><span class="pre">Pi</span></code> with dimensions
+<li><p><strong>restriction</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Dimensionless <code class="docutils literal notranslate"><span class="pre">Pi</span></code> with dimensions
 <code class="docutils literal notranslate"><span class="pre">(state_dim,</span> <span class="pre">*native_dims)</span></code>. It is eager; a sparse payload
 selected by the strategy remains sparse.</p></li>
-<li><p><strong>prolongation</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Derived dimensionless covariance-natural <code class="docutils literal notranslate"><span class="pre">U_*</span></code> with
+<li><p><strong>prolongation</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Derived dimensionless covariance-natural <code class="docutils literal notranslate"><span class="pre">U_*</span></code> with
 dimensions <code class="docutils literal notranslate"><span class="pre">(*native_dims,</span> <span class="pre">state_dim)</span></code>.</p></li>
-<li><p><strong>state_covariance</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Positive-definite dimensionless <code class="docutils literal notranslate"><span class="pre">C_alpha</span></code> with
+<li><p><strong>state_covariance</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Positive-definite dimensionless <code class="docutils literal notranslate"><span class="pre">C_alpha</span></code> with
 distinct typed row/column state dimensions.</p></li>
-<li><p><strong>effective_observation_operator</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – <code class="docutils literal notranslate"><span class="pre">H</span> <span class="pre">U_*</span></code> with dimensions
+<li><p><strong>effective_observation_operator</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – <code class="docutils literal notranslate"><span class="pre">H</span> <span class="pre">U_*</span></code> with dimensions
 <code class="docutils literal notranslate"><span class="pre">(observation_dim,</span> <span class="pre">state_dim)</span></code> and sensitivity units.</p></li>
-<li><p><strong>observation_state_cross_covariance</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – <code class="docutils literal notranslate"><span class="pre">H</span> <span class="pre">B</span> <span class="pre">Pi.T</span></code> with dimensions
+<li><p><strong>observation_state_cross_covariance</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – <code class="docutils literal notranslate"><span class="pre">H</span> <span class="pre">B</span> <span class="pre">Pi.T</span></code> with dimensions
 <code class="docutils literal notranslate"><span class="pre">(observation_dim,</span> <span class="pre">state_column_dim)</span></code> and sensitivity units.</p></li>
-<li><p><strong>native_observation_covariance</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Dense positive-semidefinite (and
+<li><p><strong>native_observation_covariance</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Dense positive-semidefinite (and
 possibly singular) <code class="docutils literal notranslate"><span class="pre">H</span> <span class="pre">B</span> <span class="pre">H.T</span></code> on distinct typed observation axes,
 or its nonnegative observation-axis diagonal. Units are squared
 sensitivity units.</p></li>
@@ -1185,7 +1186,7 @@ projection is computed.</p></li>
 <dl class="field-list simple">
 <dt class="field-odd">Variables<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>restriction</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Dimensionless <code class="docutils literal notranslate"><span class="pre">Pi</span></code> with dimensions
+<li><p><strong>restriction</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Dimensionless <code class="docutils literal notranslate"><span class="pre">Pi</span></code> with dimensions
 <code class="docutils literal notranslate"><span class="pre">(state_dim,</span> <span class="pre">*native_dims)</span></code>. The frozen dataclass does not freeze
 this mutable DataArray.</p></li>
 <li><p><strong>strategy</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Stable identifier for the scientific projection choice.</p></li>
@@ -1357,12 +1358,12 @@ zero weight store nothing.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>regions</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em>]</em>) – Non-empty insertion-ordered mapping from source label to an
+<li><p><strong>regions</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em>]</em>) – Non-empty insertion-ordered mapping from source label to an
 integer region-label array on the spatial native grid. Zero and
 positive labels are active regions, so zero-based labels such as
 those from <code class="docutils literal notranslate"><span class="pre">range</span></code> work directly; negative labels mark inactive
 cells, which receive no weight.</p></li>
-<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Signed per-cell weights <code class="docutils literal notranslate"><span class="pre">q</span></code> with dimensions
+<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Signed per-cell weights <code class="docutils literal notranslate"><span class="pre">q</span></code> with dimensions
 <code class="docutils literal notranslate"><span class="pre">(native_source_dim,</span> <span class="pre">*spatial_dims)</span></code>. Its source coordinate must
 list the <code class="docutils literal notranslate"><span class="pre">regions</span></code> keys in the same order, and its spatial
 coordinates must match each region array exactly. Only absolute
@@ -1390,7 +1391,7 @@ For maps without inactive cells, this numbering matches
     an active region has zero total absolute weight.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1444,10 +1445,10 @@ Borrowed inputs are not modified.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a><em>]</em>) – Filtered site datasets whose retained <code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code>
+<li><p><strong>site_data</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a><em>]</em>) – Filtered site datasets whose retained <code class="docutils literal notranslate"><span class="pre">fp_x_flux</span></code>
 responses (<code class="docutils literal notranslate"><span class="pre">fp_x_flux_sectoral</span></code> when <code class="docutils literal notranslate"><span class="pre">multisector</span></code>) weight
 generation. Unused when an artifact or partition is selected.</p></li>
-<li><p><strong>runtime_flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Resolved native prior containing all retained sources on
+<li><p><strong>runtime_flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Resolved native prior containing all retained sources on
 their inventory time axis, independent of observation-aligned
 responses. Replaces any saved prior when an operator is reused.
 Resolve source combination with
@@ -1471,26 +1472,26 @@ or <code class="docutils literal notranslate"><span class="pre">&quot;region_con
 <li><p><strong>fix_outer_regions</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Fit only the inner region of <code class="docutils literal notranslate"><span class="pre">outer_regions</span></code>.</p></li>
 <li><p><strong>basis_path</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/pathlib.html#pathlib.Path" title="(in Python v3.15)"><em>Path</em></a><em> | </em><em>None</em>) – Exact retained .nc or .zarr artifact to load. Mutually
 exclusive with <code class="docutils literal notranslate"><span class="pre">basis_partition</span></code>; either bypasses generation.</p></li>
-<li><p><strong>basis_partition</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em>] </em><em>| </em><em>None</em>) – Labelled partition, or source-keyed partitions, to
+<li><p><strong>basis_partition</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em>] </em><em>| </em><em>None</em>) – Labelled partition, or source-keyed partitions, to
 bind to runtime flux. Spatial coordinates must match the flux grid.</p></li>
-<li><p><strong>landsea_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Resolved labelled map required for weighted fitting.
+<li><p><strong>landsea_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Resolved labelled map required for weighted fitting.
 Values 0 and 1 are split separately; other cells retain label 0.</p></li>
-<li><p><strong>outer_regions</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Resolved fixed-outer map on the flux grid, required when
+<li><p><strong>outer_regions</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Resolved fixed-outer map on the flux grid, required when
 generating with <code class="docutils literal notranslate"><span class="pre">fix_outer_regions=True</span></code>. The <code class="docutils literal notranslate"><span class="pre">inner_region_label</span></code>
 attribute selects the inner label, falling back to the maximum label.</p></li>
-<li><p><strong>region_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Resolved class map required for region-constrained fitting.</p></li>
+<li><p><strong>region_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Resolved class map required for region-constrained fitting.</p></li>
 <li><p><strong>region_allocation</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'weight'</em><em>, </em><em>'area'</em><em>]</em>) – Distribute the inner region budget by <code class="docutils literal notranslate"><span class="pre">&quot;weight&quot;</span></code>
 (default) or <code class="docutils literal notranslate"><span class="pre">&quot;area&quot;</span></code> for region-constrained fitting.</p></li>
 <li><p><strong>min_regions_per_class</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – Minimum automatic budget per non-empty class.</p></li>
 <li><p><strong>split_acceptance</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'none'</em><em>, </em><em>'contrast_score'</em><em>]</em>) – <code class="docutils literal notranslate"><span class="pre">&quot;none&quot;</span></code> accepts ordinary geometric splits;
 <code class="docutils literal notranslate"><span class="pre">&quot;contrast_score&quot;</span></code> applies the supplied contrast design criterion.</p></li>
-<li><p><strong>contrast_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Design contributions for contrast scoring.</p></li>
-<li><p><strong>contrast_cell_weight</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional prior-flux or split-mass field for scoring.</p></li>
+<li><p><strong>contrast_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Design contributions for contrast scoring.</p></li>
+<li><p><strong>contrast_cell_weight</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional prior-flux or split-mass field for scoring.</p></li>
 <li><p><strong>min_contrast_delta_eig</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Optional minimum contrast information gain.</p></li>
 <li><p><strong>min_contrast_lambda</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Optional minimum contrast <code class="docutils literal notranslate"><span class="pre">lambda</span></code> score.</p></li>
 <li><p><strong>contrast_tau</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Contrast prior standard deviation; None uses uncalibrated 1.</p></li>
 <li><p><strong>contrast_sigma_design</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Optional scalar design standard deviation.</p></li>
-<li><p><strong>contrast_s_diag</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional diagonal design covariance entries.</p></li>
+<li><p><strong>contrast_s_diag</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional diagonal design covariance entries.</p></li>
 <li><p><strong>allow_empty_inner_region</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#bool" title="(in Python v3.15)"><em>bool</em></a>) – Keep a finite, all-zero inner region unsplit
 during fixed-outer fitting; intended for nested outer domains.</p></li>
 <li><p><strong>seed</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><em>None</em>) – Seed for a generated quadtree fit, making the basis reproducible.
@@ -1556,7 +1557,7 @@ or class interpretation is performed here.</p>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1572,7 +1573,7 @@ are loaded into memory before the file closes, without grid alignment or
 label validation. A missing <code class="docutils literal notranslate"><span class="pre">basis</span></code> variable raises KeyError.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1610,17 +1611,17 @@ multiplicative scale uncertainty is undefined.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>basis_functions</strong> (<a class="reference internal" href="openghg_inversions.basis.basis_functions.html#openghg_inversions.basis.basis_functions.FluxWeightedBasis" title="openghg_inversions.basis.basis_functions.FluxWeightedBasis"><em>FluxWeightedBasis</em></a>) – Retained basis artifact and operator.</p></li>
-<li><p><strong>area_grid</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Grid-cell areas on the operator grid.</p></li>
-<li><p><strong>grid_cell_prior_stdev</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Independent grid-cell scale-factor standard
+<li><p><strong>area_grid</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Grid-cell areas on the operator grid.</p></li>
+<li><p><strong>grid_cell_prior_stdev</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Independent grid-cell scale-factor standard
 deviation.</p></li>
-<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional replacement flux.  The retained flux is used by default.</p></li>
+<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional replacement flux.  The retained flux is used by default.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>Labelled state standard deviations named <code class="docutils literal notranslate"><span class="pre">x_prior_stdev</span></code>.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1651,7 +1652,7 @@ define <code class="docutils literal notranslate"><span class="pre">Pi</span></c
 basis prolongation, or <a class="reference internal" href="#openghg_inversions.basis.SuppliedRestriction" title="openghg_inversions.basis.SuppliedRestriction"><code class="xref py py-class docutils literal notranslate"><span class="pre">SuppliedRestriction</span></code></a> with a
 physical restriction.</p></li>
 <li><p><strong>state_dim</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Retained-state dimension of <code class="docutils literal notranslate"><span class="pre">Pi</span></code>.</p></li>
-<li><p><strong>native_sensitivity</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Canonical labelled native sensitivity <code class="docutils literal notranslate"><span class="pre">H</span></code>.</p></li>
+<li><p><strong>native_sensitivity</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Canonical labelled native sensitivity <code class="docutils literal notranslate"><span class="pre">H</span></code>.</p></li>
 <li><p><strong>observation_dim</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Observation dimension in <code class="docutils literal notranslate"><span class="pre">H</span></code>.</p></li>
 <li><p><strong>observation_covariance</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'dense'</em><em>, </em><em>'diagonal'</em><em>]</em>) – Return dense <code class="docutils literal notranslate"><span class="pre">H</span> <span class="pre">B</span> <span class="pre">H.T</span></code> or its diagonal.</p></li>
 <li><p><strong>observation_batch_size</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – Positive integral number of covariance
@@ -1686,7 +1687,7 @@ certify a matrix-free <code class="docutils literal notranslate"><span class="pr
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Two-dimensional basis weight field.</p></li>
+<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Two-dimensional basis weight field.</p></li>
 <li><p><strong>start_date</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Start date of the inversion period.</p></li>
 <li><p><strong>domain</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Domain across which to calculate basis functions.</p></li>
 <li><p><strong>nbasis</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a>) – Desired number of basis regions.</p></li>
@@ -1698,7 +1699,7 @@ certify a matrix-free <code class="docutils literal notranslate"><span class="pr
 dimension, and integer region labels.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1735,10 +1736,10 @@ region class.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Two-dimensional basis weight field.</p></li>
+<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Two-dimensional basis weight field.</p></li>
 <li><p><strong>start_date</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Start date of the inversion period.</p></li>
 <li><p><strong>domain</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Domain across which to calculate basis functions.</p></li>
-<li><p><strong>region_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Two-dimensional class field on the same spatial grid as
+<li><p><strong>region_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Two-dimensional class field on the same spatial grid as
 <code class="docutils literal notranslate"><span class="pre">weights</span></code>. A full-domain field may be supplied when <code class="docutils literal notranslate"><span class="pre">weights</span></code>
 are a rectangular crop of that grid.</p></li>
 <li><p><strong>nbasis</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Hashable" title="(in Python v3.15)"><em>Hashable</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em>]</em>) – Total number of basis regions, or class-local allocation
@@ -1754,8 +1755,8 @@ default greedy generator is used, optionally configured by
 <li><p><strong>split_acceptance</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'none'</em><em>, </em><em>'contrast_score'</em><em>]</em>) – Optional split-acceptance criterion. The default
 <code class="docutils literal notranslate"><span class="pre">&quot;none&quot;</span></code> preserves existing behavior. <code class="docutils literal notranslate"><span class="pre">&quot;contrast_score&quot;</span></code> uses
 a mass-preserving observation-space contrast gate.</p></li>
-<li><p><strong>contrast_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Design contribution array for contrast scoring.</p></li>
-<li><p><strong>contrast_cell_weight</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional prior flux or split-mass field used as
+<li><p><strong>contrast_contribution</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Design contribution array for contrast scoring.</p></li>
+<li><p><strong>contrast_cell_weight</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional prior flux or split-mass field used as
 <code class="docutils literal notranslate"><span class="pre">mu</span></code> in contrast scoring. When omitted, the unnormalised input
 weights are used as a split-mass proxy.</p></li>
 <li><p><strong>min_contrast_delta_eig</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Optional minimum <code class="docutils literal notranslate"><span class="pre">delta_eig</span></code> threshold.</p></li>
@@ -1764,7 +1765,7 @@ weights are used as a split-mass proxy.</p></li>
 coefficient <code class="docutils literal notranslate"><span class="pre">delta</span> <span class="pre">=</span> <span class="pre">alpha_A</span> <span class="pre">-</span> <span class="pre">alpha_B</span></code>.</p></li>
 <li><p><strong>contrast_sigma_design</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a><em> | </em><em>None</em>) – Optional scalar design standard deviation,
 equivalent to <code class="docutils literal notranslate"><span class="pre">S</span> <span class="pre">=</span> <span class="pre">contrast_sigma_design**2</span> <span class="pre">I</span></code>.</p></li>
-<li><p><strong>contrast_s_diag</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional diagonal design covariance entries in the
+<li><p><strong>contrast_s_diag</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional diagonal design covariance entries in the
 same row space as <code class="docutils literal notranslate"><span class="pre">contrast_contribution</span></code>.</p></li>
 </ul>
 </dd>
@@ -1777,7 +1778,7 @@ same row space as <code class="docutils literal notranslate"><span class="pre">c
     <code class="docutils literal notranslate"><span class="pre">split_acceptance</span></code> are supplied.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1810,7 +1811,7 @@ are globally disjoint.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Non-negative, two-dimensional whole-domain basis weight field
+<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Non-negative, two-dimensional whole-domain basis weight field
 whose grid defines the output coordinates. Non-finite cells are
 replaced by zero, but at least one finite cell is required. Unlike
 <a class="reference internal" href="#openghg_inversions.basis.region_constrained_basis_from_weights" title="openghg_inversions.basis.region_constrained_basis_from_weights"><code class="xref py py-func docutils literal notranslate"><span class="pre">region_constrained_basis_from_weights()</span></code></a>, this fixed-outer
@@ -1819,8 +1820,8 @@ states as well as the bounded inner states.</p></li>
 <li><p><strong>start_date</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Start date of the inversion period.</p></li>
 <li><p><strong>domain</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a>) – Domain used for output metadata.</p></li>
 <li><p><strong>nbasis</strong> (<a class="reference external" href="https://docs.python.org/3/builtins/functions.html#int" title="(in Python v3.15)"><em>int</em></a><em> | </em><a class="reference external" href="https://numpy.org/doc/stable/reference/arrays.scalars.html#numpy.integer" title="(in NumPy v2.5)"><em>integer</em></a>) – Total number of requested inner-region basis labels.</p></li>
-<li><p><strong>outer_regions</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Borrowed resolved InTEM outer-region map.</p></li>
-<li><p><strong>region_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Borrowed inner classification, such as a binary
+<li><p><strong>outer_regions</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Borrowed resolved InTEM outer-region map.</p></li>
+<li><p><strong>region_classes</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Borrowed inner classification, such as a binary
 land/sea or multi-country integer map. Each distinct non-null
 selected value is a class. Resolve maps before numerical work.</p></li>
 <li><p><strong>allocation</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'weight'</em><em>, </em><em>'area'</em><em>]</em>) – Mode used to distribute <code class="docutils literal notranslate"><span class="pre">nbasis</span></code> across selected inner
@@ -1846,12 +1847,12 @@ allocated across the inner classes. Null outer cells remain label
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#TypeError" title="(in Python v3.15)"><strong>TypeError</strong></a> – If <code class="docutils literal notranslate"><span class="pre">nbasis</span></code> is not a non-Boolean integral value.</p></li>
 <li><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If weights, dimensions, dimension names, outer-map values,
     inner classes, allocation, or split-strategy labels are invalid.</p></li>
-<li><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.AlignmentError.html#xarray.AlignmentError" title="(in xarray v2026.9.0)"><strong>xarray.AlignmentError</strong></a> – If the supplied fields are not on
+<li><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.AlignmentError.html#xarray.AlignmentError" title="(in xarray v2026.12.0)"><strong>xarray.AlignmentError</strong></a> – If the supplied fields are not on
     physically compatible spatial grids.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1893,23 +1894,23 @@ signed total cancels to zero.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>basis_functions</strong> (<a class="reference internal" href="openghg_inversions.basis.basis_functions.html#openghg_inversions.basis.basis_functions.FluxWeightedBasis" title="openghg_inversions.basis.basis_functions.FluxWeightedBasis"><em>FluxWeightedBasis</em></a>) – Retained basis artifact and operator.</p></li>
-<li><p><strong>area_grid</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Grid-cell areas on the operator grid.</p></li>
-<li><p><strong>target_matrix</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Caller-defined target masks or weights.</p></li>
-<li><p><strong>target_relative_stdev</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Requested relative standard deviation, scalar or
+<li><p><strong>area_grid</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Grid-cell areas on the operator grid.</p></li>
+<li><p><strong>target_matrix</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Caller-defined target masks or weights.</p></li>
+<li><p><strong>target_relative_stdev</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><a class="reference external" href="https://docs.python.org/3/builtins/functions.html#float" title="(in Python v3.15)"><em>float</em></a>) – Requested relative standard deviation, scalar or
 source-labelled.</p></li>
 <li><p><strong>target_statistic</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'median-relative'</em><em>, </em><em>'mean-total'</em><em>]</em>) – Aggregate calibration statistic, either
 <code class="docutils literal notranslate"><span class="pre">&quot;median-relative&quot;</span></code> or <code class="docutils literal notranslate"><span class="pre">&quot;mean-total&quot;</span></code>.</p></li>
-<li><p><strong>state_is_active</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional labelled Boolean state mask. Inactive state
+<li><p><strong>state_is_active</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional labelled Boolean state mask. Inactive state
 widths are set to zero and omitted from target uncertainty, matching
 active-state model sampling.</p></li>
-<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional replacement flux.  The retained flux is used by default.</p></li>
+<li><p><strong>flux</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional replacement flux.  The retained flux is used by default.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>Dataset containing calibrated widths and projection diagnostics.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a></p>
 </dd>
 </dl>
 </dd></dl>

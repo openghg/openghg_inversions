@@ -390,6 +390,7 @@
 <li class="toctree-l4"><a class="reference internal" href="openghg_inversions.experimental.ramsden2022.model.html">openghg_inversions.experimental.ramsden2022.model</a></li>
 </ul>
 </details></li>
+<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.experimental.flux_periods.html">openghg_inversions.experimental.flux_periods</a></li>
 </ul>
 </details></li>
 <li class="toctree-l2 has-children"><a class="reference internal" href="openghg_inversions.inference.html">openghg_inversions.inference</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -595,12 +596,11 @@
                   
   <section id="module-openghg_inversions.experimental">
 <span id="openghg-inversions-experimental"></span><h1>openghg_inversions.experimental<a class="headerlink" href="#module-openghg_inversions.experimental" title="Link to this heading">#</a></h1>
-<p>Experimental inversion models built on the modern OpenGHG stack.</p>
-<p>The current entry point is <a class="reference internal" href="openghg_inversions.experimental.ramsden2022.html#module-openghg_inversions.experimental.ramsden2022" title="openghg_inversions.experimental.ramsden2022"><code class="xref py py-mod docutils literal notranslate"><span class="pre">openghg_inversions.experimental.ramsden2022</span></code></a>,
-an isolated methane/ethane shared-state model. Modules in this package are
-outside the stable public API, and compatibility is not guaranteed while their
-contracts are evaluated. Importing the package performs no retrieval or
-sampling.</p>
+<p>Experimental inversion models and scientific preparation.</p>
+<p><a class="reference internal" href="openghg_inversions.experimental.ramsden2022.html#module-openghg_inversions.experimental.ramsden2022" title="openghg_inversions.experimental.ramsden2022"><code class="xref py py-mod docutils literal notranslate"><span class="pre">openghg_inversions.experimental.ramsden2022</span></code></a> contains an isolated
+methane/ethane shared-state model. <a class="reference internal" href="openghg_inversions.experimental.flux_periods.html#module-openghg_inversions.experimental.flux_periods" title="openghg_inversions.experimental.flux_periods"><code class="xref py py-mod docutils literal notranslate"><span class="pre">openghg_inversions.experimental.flux_periods</span></code></a>
+prepares native-grid Verification Games sensitivities by UTC flux period.
+Importing this package performs no retrieval or sampling.</p>
 <div class="toctree-wrapper compound">
 <ul>
 <li class="toctree-l1"><a class="reference internal" href="openghg_inversions.experimental.ramsden2022.html">openghg_inversions.experimental.ramsden2022</a><ul>
@@ -621,6 +621,14 @@ sampling.</p>
 <li class="toctree-l3"><a class="reference internal" href="openghg_inversions.experimental.ramsden2022.model.html#openghg_inversions.experimental.ramsden2022.model.run_ramsden_from_prepared_inputs"><code class="docutils literal notranslate"><span class="pre">run_ramsden_from_prepared_inputs()</span></code></a></li>
 </ul>
 </li>
+</ul>
+</li>
+</ul>
+</div>
+<div class="toctree-wrapper compound">
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="openghg_inversions.experimental.flux_periods.html">openghg_inversions.experimental.flux_periods</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="openghg_inversions.experimental.flux_periods.html#openghg_inversions.experimental.flux_periods.prepare_flux_period_rows"><code class="docutils literal notranslate"><span class="pre">prepare_flux_period_rows()</span></code></a></li>
 </ul>
 </li>
 </ul>

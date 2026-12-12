@@ -391,6 +391,7 @@
 <li class="toctree-l4"><a class="reference internal" href="openghg_inversions.experimental.ramsden2022.model.html">openghg_inversions.experimental.ramsden2022.model</a></li>
 </ul>
 </details></li>
+<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.experimental.flux_periods.html">openghg_inversions.experimental.flux_periods</a></li>
 </ul>
 </details></li>
 <li class="toctree-l2 has-children"><a class="reference internal" href="openghg_inversions.inference.html">openghg_inversions.inference</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -667,7 +668,7 @@ country functional products relies on that; an artifact that stores
 kept-state versions must use other variable names.</p>
 <dl class="py property">
 <dt class="sig sig-object py" id="openghg_inversions.rhime.co2.co2_preparation.Co2PreparedInputs.inv_inputs">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">inv_inputs</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><span class="pre">Dataset</span></a></span><a class="headerlink" href="#openghg_inversions.rhime.co2.co2_preparation.Co2PreparedInputs.inv_inputs" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">inv_inputs</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><span class="pre">Dataset</span></a></span><a class="headerlink" href="#openghg_inversions.rhime.co2.co2_preparation.Co2PreparedInputs.inv_inputs" title="Link to this definition">#</a></dt>
 <dd><p>Return the labelled dataset consumed by CO2 runners.</p>
 </dd></dl>
 
@@ -699,7 +700,7 @@ artifact share it.</p>
 
 <dl class="py property">
 <dt class="sig sig-object py" id="openghg_inversions.rhime.co2.co2_preparation.Co2PreparedInputs.site_metadata">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">site_metadata</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><span class="pre">Dataset</span></a></span><a class="headerlink" href="#openghg_inversions.rhime.co2.co2_preparation.Co2PreparedInputs.site_metadata" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">site_metadata</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><span class="pre">Dataset</span></a></span><a class="headerlink" href="#openghg_inversions.rhime.co2.co2_preparation.Co2PreparedInputs.site_metadata" title="Link to this definition">#</a></dt>
 <dd><p>Return authoritative site metadata.</p>
 </dd></dl>
 
@@ -747,7 +748,7 @@ the restored artifact must reproduce.</p>
     provenance cannot be serialized.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataTree.html#xarray.DataTree" title="(in xarray v2026.9.0)"><em>DataTree</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataTree.html#xarray.DataTree" title="(in xarray v2026.12.0)"><em>DataTree</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -758,7 +759,7 @@ the restored artifact must reproduce.</p>
 <dd><p>Restore absolute or centered CO2 inputs from the dedicated schema.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>tree</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataTree.html#xarray.DataTree" title="(in xarray v2026.9.0)"><em>DataTree</em></a>) – In-memory tree using the CO2 prepared-input schema.</p>
+<dd class="field-odd"><p><strong>tree</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataTree.html#xarray.DataTree" title="(in xarray v2026.12.0)"><em>DataTree</em></a>) – In-memory tree using the CO2 prepared-input schema.</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>The validated prepared CO2 artifact.</p>
@@ -831,7 +832,7 @@ materializing numerical payloads.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>inputs</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a>) – Prepared <code class="docutils literal notranslate"><span class="pre">inv_inputs</span></code>.</p></li>
+<li><p><strong>inputs</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a>) – Prepared <code class="docutils literal notranslate"><span class="pre">inv_inputs</span></code>.</p></li>
 <li><p><strong>boundary</strong> (<a class="reference internal" href="openghg_inversions.models.boundary.html#openghg_inversions.models.boundary.Choice" title="openghg_inversions.models.boundary.Choice"><em>Choice</em></a><em> | </em><em>None</em>) – Configured boundary choice, or <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p></li>
 <li><p><strong>representation</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'ordinary'</em><em>, </em><em>'centered'</em><em>] </em><em>| </em><em>None</em>) – Explicitly requested representation, or <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p></li>
 </ul>
@@ -910,7 +911,7 @@ integer, <code class="docutils literal notranslate"><span class="pre">&quot;whit
 <code class="docutils literal notranslate"><span class="pre">aggregation_error_rank_selection</span></code> records the reference
 description, the count above the threshold, the chosen rank and
 the dropped-mode KL.</p></li>
-<li><p><strong>reference_covariance</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Reference mismatch covariance <span class="math notranslate nohighlight">\(R_0\)</span> for
+<li><p><strong>reference_covariance</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Reference mismatch covariance <span class="math notranslate nohighlight">\(R_0\)</span> for
 the rank rule, required with a <code class="docutils literal notranslate"><span class="pre">WhitenedRankRule</span></code>. Supply a
 labelled positive-definite covariance in canonical observation
 order on both axes, with squared mole-fraction units and an
@@ -918,7 +919,7 @@ optional <code class="docutils literal notranslate"><span class="pre">descriptio
 example, evaluate a mismatch covariance at fixed parameters with
 <a class="reference internal" href="openghg_inversions.models.fixed_ou.html#openghg_inversions.models.fixed_ou.fixed_ou_mismatch_covariance" title="openghg_inversions.models.fixed_ou.fixed_ou_mismatch_covariance"><code class="xref py py-func docutils literal notranslate"><span class="pre">fixed_ou_mismatch_covariance()</span></code></a>.
 Only valid with low-rank storage.</p></li>
-<li><p><strong>bc_centering_weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Positive dimensionless averaging weights on
+<li><p><strong>bc_centering_weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Positive dimensionless averaging weights on
 <code class="docutils literal notranslate"><span class="pre">(bc_curtain,</span> <span class="pre">bc_period)</span></code>, with interval start times as period
 labels. Raw transport stays spatial and reusable; binding stacks
 these weights against the selected fit calendar. Model construction
@@ -926,7 +927,7 @@ normalizes them to sum to one. Omit to retain existing weights.</p></li>
 <li><p><strong>provenance</strong> (<a class="reference external" href="https://docs.python.org/3/library/collections.abc.html#collections.abc.Mapping" title="(in Python v3.15)"><em>Mapping</em></a><em>[</em><a class="reference external" href="https://docs.python.org/3/builtins/stdtypes.html#str" title="(in Python v3.15)"><em>str</em></a><em>, </em><a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Any" title="(in Python v3.15)"><em>Any</em></a><em>] </em><em>| </em><em>None</em>) – Optional JSON-serializable project or preparation
 provenance. The reduction strategy and LRPD diagnostics are added
 by this boundary.</p></li>
-<li><p><strong>prior_marginal</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional marginal family name per retained state, on
+<li><p><strong>prior_marginal</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Optional marginal family name per retained state, on
 the reduction’s retained-state labels. It is stored as
 <code class="docutils literal notranslate"><span class="pre">alpha_prior_marginal</span></code> and selects each state’s marginal in the
 runners’ <a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a>.
@@ -936,7 +937,7 @@ Omit it for the lognormal prior.</p></li>
 <a class="reference internal" href="openghg_inversions.correlated_state.html#openghg_inversions.correlated_state.CorrelatedPrior" title="openghg_inversions.correlated_state.CorrelatedPrior"><code class="xref py py-class docutils literal notranslate"><span class="pre">CorrelatedPrior</span></code></a>.
 Requires <code class="docutils literal notranslate"><span class="pre">prior_marginal</span></code>, and is stored as its
 <code class="docutils literal notranslate"><span class="pre">latent_correlation_floor</span></code> attribute.</p></li>
-<li><p><strong>temporal_aggregation_covariance</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Fixed positive-semidefinite covariance
+<li><p><strong>temporal_aggregation_covariance</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Fixed positive-semidefinite covariance
 of independent, mass-conserving hourly innovations, on the same axes
 and numeric units as the unresolved covariance. It is added before
 compression. The innovations must have zero monthly country totals.</p></li>

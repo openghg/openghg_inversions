@@ -390,6 +390,7 @@
 <li class="toctree-l4"><a class="reference internal" href="openghg_inversions.experimental.ramsden2022.model.html">openghg_inversions.experimental.ramsden2022.model</a></li>
 </ul>
 </details></li>
+<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.experimental.flux_periods.html">openghg_inversions.experimental.flux_periods</a></li>
 </ul>
 </details></li>
 <li class="toctree-l2 has-children"><a class="reference internal" href="openghg_inversions.inference.html">openghg_inversions.inference</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -676,13 +677,13 @@ positive definite is rejected by default. An explicit
 arithmetic correlation changes. See <a class="reference internal" href="#openghg_inversions.correlated_state.CorrelatedPrior.latent_correlation_repair" title="openghg_inversions.correlated_state.CorrelatedPrior.latent_correlation_repair"><code class="xref py py-attr docutils literal notranslate"><span class="pre">latent_correlation_repair</span></code></a>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Variables<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>marginal</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Marginal family name on the state dimension, in mean-label
+<dd class="field-odd"><p><strong>marginal</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>xarray.core.dataarray.DataArray</em></a>) – Marginal family name on the state dimension, in mean-label
 order. Treat it as read-only.</p>
 </dd>
 </dl>
 <dl class="py property">
 <dt class="sig sig-object py" id="openghg_inversions.correlated_state.CorrelatedPrior.mean">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">mean</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.mean" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">mean</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.mean" title="Link to this definition">#</a></dt>
 <dd><p>Return the arithmetic mean.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Returns<span class="colon">:</span></dt>
@@ -693,7 +694,7 @@ order. Treat it as read-only.</p>
 
 <dl class="py property">
 <dt class="sig sig-object py" id="openghg_inversions.correlated_state.CorrelatedPrior.arithmetic_covariance">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">arithmetic_covariance</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.arithmetic_covariance" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">arithmetic_covariance</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.arithmetic_covariance" title="Link to this definition">#</a></dt>
 <dd><p>Return the arithmetic covariance of this copula.</p>
 <p>After an applied repair, the covariance is implied by the repaired
 latent correlation and the selected marginals.</p>
@@ -740,7 +741,7 @@ repair was requested.</p>
 
 <dl class="py property">
 <dt class="sig sig-object py" id="openghg_inversions.correlated_state.CorrelatedPrior.latent_correlation">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">latent_correlation</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.latent_correlation" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">latent_correlation</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.latent_correlation" title="Link to this definition">#</a></dt>
 <dd><p>Return the copula’s latent correlation <code class="docutils literal notranslate"><span class="pre">L</span> <span class="pre">L^T</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Returns<span class="colon">:</span></dt>
@@ -751,7 +752,7 @@ repair was requested.</p>
 
 <dl class="py property">
 <dt class="sig sig-object py" id="openghg_inversions.correlated_state.CorrelatedPrior.latent_correlation_cholesky">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">latent_correlation_cholesky</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.latent_correlation_cholesky" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">latent_correlation_cholesky</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.latent_correlation_cholesky" title="Link to this definition">#</a></dt>
 <dd><p>Return the lower Cholesky factor <code class="docutils literal notranslate"><span class="pre">L</span></code> of the latent correlation.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Returns<span class="colon">:</span></dt>
@@ -775,7 +776,7 @@ squared mean units) and <code class="docutils literal notranslate"><span class="
 
 <dl class="py property">
 <dt class="sig sig-object py" id="openghg_inversions.correlated_state.CorrelatedPrior.marginal_shape">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">marginal_shape</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.marginal_shape" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">marginal_shape</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.marginal_shape" title="Link to this definition">#</a></dt>
 <dd><p>Return each state’s marginal shape.</p>
 <p>Lognormal: SD of the log state. Weibull and gamma: the shape <code class="docutils literal notranslate"><span class="pre">k</span></code>.
 Normal: NaN.</p>
@@ -783,7 +784,7 @@ Normal: NaN.</p>
 
 <dl class="py property">
 <dt class="sig sig-object py" id="openghg_inversions.correlated_state.CorrelatedPrior.marginal_scale">
-<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">marginal_scale</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.marginal_scale" title="Link to this definition">#</a></dt>
+<span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">marginal_scale</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><span class="pre">DataArray</span></a></span><a class="headerlink" href="#openghg_inversions.correlated_state.CorrelatedPrior.marginal_scale" title="Link to this definition">#</a></dt>
 <dd><p>Return each state’s marginal scale, in the mean’s units.</p>
 <p>Lognormal: the median. Normal: the SD. Weibull and gamma: the scale.</p>
 </dd></dl>

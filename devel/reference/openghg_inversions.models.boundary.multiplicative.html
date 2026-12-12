@@ -390,6 +390,7 @@
 <li class="toctree-l4"><a class="reference internal" href="openghg_inversions.experimental.ramsden2022.model.html">openghg_inversions.experimental.ramsden2022.model</a></li>
 </ul>
 </details></li>
+<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.experimental.flux_periods.html">openghg_inversions.experimental.flux_periods</a></li>
 </ul>
 </details></li>
 <li class="toctree-l2 has-children"><a class="reference internal" href="openghg_inversions.inference.html">openghg_inversions.inference</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -713,7 +714,7 @@ applied to both role keys and graph names; metadata is unprefixed.</p>
 <dt class="field-odd">Variables<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>choice</strong> (<a class="reference internal" href="#openghg_inversions.models.boundary.multiplicative.MultiplicativeChoice" title="openghg_inversions.models.boundary.multiplicative.MultiplicativeChoice"><em>openghg_inversions.models.boundary.multiplicative.MultiplicativeChoice</em></a>) – The resolved multiplicative choice.</p></li>
-<li><p><strong>data</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>xarray.core.dataset.Dataset</em></a>) – Absolute <code class="docutils literal notranslate"><span class="pre">H_bc</span></code> (concentration units) on <code class="docutils literal notranslate"><span class="pre">(observation,</span>
+<li><p><strong>data</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>xarray.core.dataset.Dataset</em></a>) – Absolute <code class="docutils literal notranslate"><span class="pre">H_bc</span></code> (concentration units) on <code class="docutils literal notranslate"><span class="pre">(observation,</span>
 <span class="pre">state)</span></code>. It keeps its own supported state layouts and has no
 contract. The array is borrowed and may be Dask-backed.
 Materialize it jointly with the other model inputs and the choice
@@ -861,7 +862,7 @@ defaults <code class="docutils literal notranslate"><span class="pre">bc_freq_an
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>observations</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – One channel’s observations with its observation axis
+<li><p><strong>observations</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – One channel’s observations with its observation axis
 first. Its labels select and order the sensitivity rows; its
 <code class="docutils literal notranslate"><span class="pre">time</span></code> values assign rows to boundary periods.</p></li>
 <li><p><strong>sensitivity</strong> (<a class="reference internal" href="openghg_inversions.models.boundary.contracts.html#openghg_inversions.models.boundary.contracts.RawCenteredSensitivity" title="openghg_inversions.models.boundary.contracts.RawCenteredSensitivity"><em>RawCenteredSensitivity</em></a>) – Raw centered sensitivity on the raw <code class="docutils literal notranslate"><span class="pre">nmeasure</span></code> or
@@ -895,8 +896,8 @@ first. Its labels select and order the sensitivity rows; its
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
-<li><p><strong>observations</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – As for <a class="reference internal" href="#openghg_inversions.models.boundary.multiplicative.MultiplicativeChoice.bind" title="openghg_inversions.models.boundary.multiplicative.MultiplicativeChoice.bind"><code class="xref py py-meth docutils literal notranslate"><span class="pre">bind()</span></code></a>.</p></li>
-<li><p><strong>sensitivity</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Absolute <code class="docutils literal notranslate"><span class="pre">H_bc</span></code> in concentration units on the raw
+<li><p><strong>observations</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – As for <a class="reference internal" href="#openghg_inversions.models.boundary.multiplicative.MultiplicativeChoice.bind" title="openghg_inversions.models.boundary.multiplicative.MultiplicativeChoice.bind"><code class="xref py py-meth docutils literal notranslate"><span class="pre">bind()</span></code></a>.</p></li>
+<li><p><strong>sensitivity</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Absolute <code class="docutils literal notranslate"><span class="pre">H_bc</span></code> in concentration units on the raw
 <code class="docutils literal notranslate"><span class="pre">nmeasure</span></code> or <code class="docutils literal notranslate"><span class="pre">time</span></code> axis. Sensitivity already expanded to
 periods is accepted only without a <code class="docutils literal notranslate"><span class="pre">frequency</span></code> or
 <code class="docutils literal notranslate"><span class="pre">anchor_time</span></code>.</p></li>

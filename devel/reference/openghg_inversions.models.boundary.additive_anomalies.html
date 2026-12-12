@@ -390,6 +390,7 @@
 <li class="toctree-l4"><a class="reference internal" href="openghg_inversions.experimental.ramsden2022.model.html">openghg_inversions.experimental.ramsden2022.model</a></li>
 </ul>
 </details></li>
+<li class="toctree-l3"><a class="reference internal" href="openghg_inversions.experimental.flux_periods.html">openghg_inversions.experimental.flux_periods</a></li>
 </ul>
 </details></li>
 <li class="toctree-l2 has-children"><a class="reference internal" href="openghg_inversions.inference.html">openghg_inversions.inference</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
@@ -637,13 +638,13 @@ one coordinate on the bound states; see
 <dd><p>Normalize the centering weights that weighted anomalies use.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>data</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.9.0)"><em>Dataset</em></a>) – Materialized bound sensitivity.</p>
+<dd class="field-odd"><p><strong>data</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.Dataset.html#xarray.Dataset" title="(in xarray v2026.12.0)"><em>Dataset</em></a>) – Materialized bound sensitivity.</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>Normalized weights for sampled <code class="docutils literal notranslate"><span class="pre">&quot;weighted&quot;</span></code> anomalies, else <code class="docutils literal notranslate"><span class="pre">None</span></code>.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a> | None</p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a> | None</p>
 </dd>
 </dl>
 </dd></dl>
@@ -699,8 +700,8 @@ always declared, as sampled values or constant zeros.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>structure</strong> (<a class="reference external" href="https://docs.python.org/3/library/typing.html#typing.Literal" title="(in Python v3.15)"><em>Literal</em></a><em>[</em><em>'weighted'</em><em>, </em><em>'period_contrasts'</em><em>, </em><em>'independent'</em><em>]</em>) – Selected additive anomaly formulation.</p></li>
-<li><p><strong>states</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Bound <code class="docutils literal notranslate"><span class="pre">bc_region</span></code> coordinate with a <code class="docutils literal notranslate"><span class="pre">bc_period</span></code> level.</p></li>
-<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Normalized centering weights from
+<li><p><strong>states</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Bound <code class="docutils literal notranslate"><span class="pre">bc_region</span></code> coordinate with a <code class="docutils literal notranslate"><span class="pre">bc_period</span></code> level.</p></li>
+<li><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a><em> | </em><em>None</em>) – Normalized centering weights from
 <a class="reference internal" href="openghg_inversions.models.boundary.contracts.html#openghg_inversions.models.boundary.contracts.normalize_centering_weights" title="openghg_inversions.models.boundary.contracts.normalize_centering_weights"><code class="xref py py-func docutils literal notranslate"><span class="pre">normalize_centering_weights()</span></code></a>; required for <code class="docutils literal notranslate"><span class="pre">&quot;weighted&quot;</span></code>
 and ignored otherwise.</p></li>
 </ul>
@@ -713,7 +714,7 @@ and ignored otherwise.</p></li>
 <dd class="field-odd"><p><a class="reference external" href="https://docs.python.org/3/builtins/exceptions.html#ValueError" title="(in Python v3.15)"><strong>ValueError</strong></a> – If weighted anomalies have no weights.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a> | None</p>
+<dd class="field-even"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a> | None</p>
 </dd>
 </dl>
 </dd></dl>
@@ -724,7 +725,7 @@ and ignored otherwise.</p></li>
 <dd><p>Build separate equal-weight curtain contrasts within each period.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>states</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Bound <code class="docutils literal notranslate"><span class="pre">bc_region</span></code> coordinate with a <code class="docutils literal notranslate"><span class="pre">bc_period</span></code> level.</p>
+<dd class="field-odd"><p><strong>states</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Bound <code class="docutils literal notranslate"><span class="pre">bc_region</span></code> coordinate with a <code class="docutils literal notranslate"><span class="pre">bc_period</span></code> level.</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
 <dd class="field-even"><p>Dimensionless basis on <code class="docutils literal notranslate"><span class="pre">(bc_region,</span> <span class="pre">bc_contrast)</span></code> with <code class="docutils literal notranslate"><span class="pre">N</span> <span class="pre">-</span> <span class="pre">P</span></code>
@@ -732,7 +733,7 @@ columns for <code class="docutils literal notranslate"><span class="pre">N</span
 within every period; periods have separate contrast coordinates.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
@@ -743,7 +744,7 @@ within every period; periods have separate contrast coordinates.</p>
 <dd><p>Build the globally weighted contrast basis <code class="docutils literal notranslate"><span class="pre">Q</span> <span class="pre">-</span> <span class="pre">1</span> <span class="pre">wᵀQ</span></code>.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a>) – Materialized, normalized weights on <code class="docutils literal notranslate"><span class="pre">bc_region</span></code> with the
+<dd class="field-odd"><p><strong>weights</strong> (<a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a>) – Materialized, normalized weights on <code class="docutils literal notranslate"><span class="pre">bc_region</span></code> with the
 bound curtain/period state coordinates.</p>
 </dd>
 <dt class="field-even">Returns<span class="colon">:</span></dt>
@@ -751,7 +752,7 @@ bound curtain/period state coordinates.</p>
 columns for <code class="docutils literal notranslate"><span class="pre">N</span></code> states. Its weighted state mean is zero.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.9.0)"><em>DataArray</em></a></p>
+<dd class="field-odd"><p><a class="reference external" href="https://docs.xarray.dev/en/stable/generated/xarray.DataArray.html#xarray.DataArray" title="(in xarray v2026.12.0)"><em>DataArray</em></a></p>
 </dd>
 </dl>
 </dd></dl>
