@@ -390,7 +390,13 @@ def _normalize_flux_period(time_period: object) -> str | None:
     try:
         offset = period_offset(time_period, name="Flux")
     except ValueError:
-        return None
+        # Inference also emits pandas duration strings such as "0 days 03:00:00".
+        # PARIS must be able to consume those labels when building time bounds.
+        try:
+            duration = pd.Timedelta(str(time_period).strip())
+        except ValueError:
+            return None
+        return str(duration) if duration > pd.Timedelta(0) else None
     return _offset_label(offset)
 
 
@@ -400,6 +406,8 @@ def _offset_label(offset: pd.DateOffset | pd.Timedelta | None) -> str | None:
         return "yearly"
     if offset == pd.DateOffset(months=1):
         return "monthly"
+    if isinstance(offset, pd.DateOffset) and offset.kwds.keys() == {"weeks"}:
+        return str(pd.Timedelta(weeks=offset.kwds["weeks"]))
     return str(offset) if isinstance(offset, pd.Timedelta) else None
 
 

@@ -8,6 +8,7 @@ import xarray as xr
 from openghg_inversions.postprocessing.make_paris_outputs import (
     DEFAULT_PARIS_TEMPLATE_VERSION,
     _assign_flux_time_bounds,
+    _flux_frequency_to_offset,
     _flux_interval_midpoints,
     infer_flux_frequency,
     paris_template_files,
@@ -58,6 +59,13 @@ def test_infer_flux_frequency_normalizes_period_spellings(
     flux = xr.DataArray([1.0], dims="flux_time", attrs={"time_period": time_period})
 
     assert infer_flux_frequency(flux) == expected
+
+
+@pytest.mark.parametrize("period", ["3h", "1 day", "1W", "0 days 03:00:00"])
+def test_fixed_flux_period_round_trips_through_paris(period: str) -> None:
+    """A duration returned by inference must be usable for PARIS time bounds."""
+    flux = xr.DataArray([1.0], dims="flux_time", attrs={"time_period": period})
+    assert _flux_frequency_to_offset(infer_flux_frequency(flux)) == pd.Timedelta(period)
 
 
 def test_infer_flux_frequency_recognizes_calendar_periods_without_attrs() -> None:
