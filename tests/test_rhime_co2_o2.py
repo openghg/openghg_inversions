@@ -337,17 +337,21 @@ def test_channel_offsets_allow_mixed_ppm_and_per_meg_units(per_site: bool) -> No
     np.testing.assert_allclose(modelled, expected, rtol=1e-6, atol=1e-6)
 
 
-def test_linked_boundaries_still_require_identical_units() -> None:
-    from openghg_inversions.rhime.co2.co2_o2_model import _add_co2_o2_baseline_components
-
-    prepared = prepare_co2_o2_inputs(**_site_inputs())
-    with pytest.raises(ValueError, match="boundary components currently require identical channel units"):
-        _add_co2_o2_baseline_components(
-            observations=prepared.observations,
-            co2_sensitivity=prepared.co2_sensitivity,
-            o2_sensitivity=prepared.o2_sensitivity,
-            boundary={"co2": object()},
-        )
+@pytest.mark.parametrize("channel", ["co2", "o2"])
+def test_linked_boundary_units_follow_their_own_channel(channel: str) -> None:
+    """#1137: ppm CO2 and per-meg O2 boundaries are accepted; each must use its channel's units."""
+    inputs = _site_inputs()
+    dim = f"{channel}_measure"
+    rows = inputs[f"{channel}_observations"][dim]
+    boundary = xr.DataArray(
+        np.ones((rows.size, 1)), dims=(dim, "boundary"), coords={dim: rows, "boundary": ["north"]},
+    )
+    own = "ppm" if channel == "co2" else "per meg"
+    prepared = prepare_co2_o2_inputs(**inputs, boundary_sensitivity={channel: boundary.assign_attrs(units=own)})
+    assert prepared.boundary_sensitivity[channel].attrs["units"] == own
+    other = "per meg" if channel == "co2" else "ppm"
+    with pytest.raises(ValueError, match="boundary sensitivity units must match its channel units"):
+        prepare_co2_o2_inputs(**inputs, boundary_sensitivity={channel: boundary.assign_attrs(units=other)})
 
 
 def test_fixed_state_changes_prior_closure_and_is_not_sampled() -> None:
