@@ -8,6 +8,10 @@ workflow fits a scientific question. The tutorials and guides explain how the
 objects fit together; the tables below link to signatures and detailed API
 documentation.
 
+For the experimental Verification Games preparation interface, see
+:func:`~openghg_inversions.experimental.flux_periods.prepare_flux_period_rows` in the
+:doc:`experimental guide </experimental/index>`.
+
 Run an inversion
 ----------------
 
@@ -234,6 +238,8 @@ executed layout example and :doc:`affine native-flux reconstruction
    openghg_inversions.basis.basis_functions.FluxWeightedBasis.load
    openghg_inversions.basis.packaged_basis_support_path
    openghg_inversions.basis.load_basis_support_map
+   openghg_inversions.region_maps.load_region_map
+   openghg_inversions.region_maps.load_country_dataset
    openghg_inversions.basis.load_basis_partition
    openghg_inversions.basis.basis_functions_from_flat_basis
    openghg_inversions.basis.basis_weights_from_data
