@@ -149,7 +149,9 @@ the whitened eigenvalues and the rank-selection record. These steps are
 :math:`O(n^3)` and need :math:`O(n^2)` peak storage.
 The saved factor and diagonal use :math:`O(nr+n)` storage. For an ordinary
 diagonal-plus-factor likelihood, Woodbury evaluation uses
-:math:`O(nr^2+r^3)` work. Reducing :math:`r` therefore shrinks the artifact and
+:math:`O(nr^2+r^3)` work per density evaluation when the diagonal is inferred.
+The fixed-error likelihood factors its covariance once when the model is
+built, so each evaluation then uses :math:`O(nr+r^2)` work. Reducing :math:`r` therefore shrinks the artifact and
 downstream structured-likelihood work; it does not make preparation
 matrix-free or avoid the dense eigendecomposition.
 
