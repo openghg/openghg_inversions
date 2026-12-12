@@ -499,6 +499,10 @@ uses NumPyro, while configured linked fixed OU defaults to and requires PyMC.
      - ``false``
      - ``false``
      - Boolean.
+   * - ``save_log_likelihood``
+     - ``true``
+     - ``true``
+     - Boolean. Set to ``false`` to skip computing and saving the posterior log likelihood.
    * - ``sample_prior_predictive``
      - ``true``
      - ``true``
@@ -1639,8 +1643,11 @@ state trajectories. Prepared observations, covariance, designs and activity
 masks must remain fixed; rebuild the recipe to replace them.
 
 ``log_likelihood.y`` contains one normalized scalar per ``(chain, draw)`` for
-the complete observation vector. Its ``rhime_likelihood_scope`` is
-``joint_observation_vector``; it is unsuitable for pointwise LOO or WAIC.
+the complete observation vector. With fixed amplitudes, the runner evaluates
+the same normalized quadratic used during sampling on the retained draws.
+Its ``rhime_likelihood_scope`` is ``joint_observation_vector``; it is unsuitable
+for pointwise LOO or WAIC. Set ``sampling.save_log_likelihood = false`` to omit
+the group while still saving posterior draws and sampler diagnostics.
 Both predictive groups contain complete correlated observation vectors and
 carry the same joint scope and concentration units. Prediction can be disabled
 independently through the sampling configuration.

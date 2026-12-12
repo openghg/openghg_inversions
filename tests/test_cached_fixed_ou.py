@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import tomllib
 from typing import Any
 
 import numpy as np
@@ -146,6 +147,81 @@ def _assert_state_cost_matches(cached, plain, dense_logp, points):
                 - dense_cost(DictToArrayBijection.rmap(flat._replace(data=minus)))
             ) / 2e-6
         np.testing.assert_allclose(gradient, expected_gradient, rtol=1e-6, atol=1e-7)
+
+
+@pytest.mark.parametrize("compact", [False, True])
+@pytest.mark.usefixtures("double_precision")
+def test_fixed_ou_saving_uses_retained_draws_and_honours_toml_opt_out(monkeypatch, compact):
+    """Both recorder paths can skip likelihood saving without affecting the chain."""
+    from openghg_inversions.inference import sampling as sampling_module
+
+    cached = _fixed_co2()
+    options = {"draws": 5, "burn": 2, "tune": 3, "chains": 1}
+    config = {"sampling": options}
+    sampling_model = {
+        "likelihood_builder": add_fixed_ou_gaussian_likelihood,
+        "likelihood_kwargs": {"tau_hours": TAU, "fixed_site_amplitudes": AMPLITUDES},
+    }
+
+    def run(config):
+        sampler = _resolve_co2_sampling(config, model=sampling_model).sampler
+        sampler.sample_prior_predictive = False
+        sampler.sample_posterior_predictive = False
+        sampler.sample_kwargs = {**(sampler.sample_kwargs or {}), "random_seed": 38}
+        sampler = co2_cached_sigma_runner._sampler_for_cached_graph(sampler, cached_model=cached)
+        return sampler._sample(
+            cached.model, defer_deterministics=compact, fixed_ou_logp=cached.cached_state_logp,
+        )
+
+    timings = []
+    monkeypatch.setattr(sampling_module, "log_timing", lambda label, *_args, **_kwargs: timings.append(label))
+    exact = pm.compute_log_likelihood
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Unexpected likelihood evaluation")
+
+    monkeypatch.setattr(pm, "compute_log_likelihood", unexpected)
+    saved = run(config)
+    assert timings.count("rhime.sampler.log_likelihood") == 1
+    assert timings.index("rhime.sampler.burn_slicing") < timings.index("rhime.sampler.log_likelihood")
+    reference = exact(
+        saved, model=cached.model, extend_inferencedata=False, progressbar=False,
+        compile_kwargs=sampling_module._numpy_callback_compile_kwargs(cached.model),
+    )
+    xr.testing.assert_allclose(saved.log_likelihood.y, reference.y)
+    np.testing.assert_array_equal(saved.log_likelihood.draw, [0, 1, 2])
+
+    timings.clear()
+    monkeypatch.setattr(sampling_module, "_extend_fixed_ou_log_likelihood", unexpected)
+    disabled = tomllib.loads("[sampling]\nsave_log_likelihood = false")
+    disabled["sampling"].update(options)
+    skipped = run(disabled)
+    assert "log_likelihood" not in skipped.children
+    assert "rhime.sampler.log_likelihood" not in timings
+    xr.testing.assert_equal(skipped.posterior.to_dataset(), saved.posterior.to_dataset())
+    timing_fields = {"process_time_diff", "perf_counter_diff", "perf_counter_start"}
+    xr.testing.assert_equal(
+        skipped.sample_stats.to_dataset().drop_vars(timing_fields, errors="ignore"),
+        saved.sample_stats.to_dataset().drop_vars(timing_fields, errors="ignore"),
+    )
+
+
+def test_fixed_ou_saving_keeps_exact_path_for_other_observed_variables():
+    """A cached ``y`` likelihood must not drop other requested observed likelihoods."""
+    with pm.Model() as model:
+        mean = pm.Normal("x")
+        pm.Normal("y", mu=mean, sigma=1.0, observed=[0.1, -0.2])
+        pm.Normal("calibration", mu=mean, sigma=2.0, observed=[0.3])
+    sampler = RhimeSampler(
+        draws=2, tune=1, chains=1, sample_prior_predictive=False, sample_posterior_predictive=False,
+        sample_kwargs={"cores": 1, "random_seed": 5, "progressbar": False},
+    )
+    # A sentinel that would replace ``y`` if the cached route were taken.
+    trace = sampler._sample(model, defer_deterministics=True, fixed_ou_logp=pt.as_tensor_variable(123.0))
+
+    reference = pm.compute_log_likelihood(trace, model=model, extend_inferencedata=False, progressbar=False)
+    assert set(trace.log_likelihood.data_vars) == {"y", "calibration"}
+    xr.testing.assert_allclose(trace.log_likelihood.to_dataset(), reference)
 
 
 @pytest.mark.usefixtures("double_precision")
@@ -443,7 +519,8 @@ def _assert_state_only_trace(trace, calls, *, target_accept):
 
 
 @pytest.mark.usefixtures("double_precision")
-def test_configured_linked_fixed_ou_sample_uses_cached_state_step(tmp_path, captured_steps):
+@pytest.mark.parametrize("save_log_likelihood", [True, False])
+def test_configured_linked_fixed_ou_sample_uses_cached_state_step(tmp_path, captured_steps, save_log_likelihood):
     prepared = synthetic_inputs()
     prior = prepared.retained_prior
     mean = prior.mean.assign_coords(basis_group=("state", ["inner", "inner", "inner", "outer", "outer"]))
@@ -456,6 +533,7 @@ def test_configured_linked_fixed_ou_sample_uses_cached_state_step(tmp_path, capt
         "sampling": {
             "draws": 4, "tune": 4, "chains": 1, "random_seed": 23,
             "sample_posterior_predictive": ["y", "modelled_concentration"],
+            "save_log_likelihood": save_log_likelihood,
         },
     }
     sample_manifest = co2_o2_handoffs.sample(
@@ -476,7 +554,11 @@ def test_configured_linked_fixed_ou_sample_uses_cached_state_step(tmp_path, capt
     roles = json.loads(trace.attrs["rhime_variable_roles"])
     assert roles["fixed_ou_site_amplitude"] == "ou_site_amplitude"
     assert json.loads(amplitude.attrs["rhime_scientific_roles"]) == ["fixed_ou_site_amplitude"]
-    assert trace.log_likelihood.y.dims == ("chain", "draw")
+    assert ("log_likelihood" in trace.children) is save_log_likelihood
+    if save_log_likelihood:
+        assert trace.log_likelihood.y.dims == ("chain", "draw")
+        assert trace.log_likelihood.y.attrs["rhime_likelihood_scope"] == "joint_observation_vector"
+        assert trace.log_likelihood.y.attrs["rhime_normalized_log_likelihood"] == 1
     assert {"y", "modelled_concentration"} <= set(trace.posterior_predictive)
     assert json.loads(trace.attrs["rhime_model_metadata"])["outer_flux_mode"] == "fixed"
     np.testing.assert_array_equal(trace.posterior.flux_scaling.sel(state=["co2-ocean:1", "o2-ocean:1"]), 1.0)
