@@ -283,7 +283,7 @@ def build_co2_model(
         fixed_prior_contribution=fixed_prior_contribution,
         observations=observations,
         observation_error=observation_error,
-        aggregation_error=aggregation_error,
+        observation_covariance=aggregation_error,
         likelihood_builder=likelihood_builder,
         likelihood_kwargs=likelihood_kwargs,
         sigma_alignment=sigma_alignment,
@@ -304,7 +304,7 @@ def _build_co2_model(
     fixed_prior_contribution: xr.DataArray,
     observations: xr.DataArray,
     observation_error: xr.DataArray,
-    aggregation_error: ObservationCovariance,
+    observation_covariance: ObservationCovariance,
     likelihood_builder: RhimeLikelihoodBuilder | None = None,
     likelihood_kwargs: Mapping[str, Any] | None = None,
     sigma_alignment: SigmaAlignment | None = None,
@@ -398,7 +398,7 @@ def _build_co2_model(
             if outer_states is not None and outer_states.choice.mode == "marginalise"
             else None
         )
-        fixed_covariance = aggregation_error.with_added_factor(outer_flux_factor)
+        fixed_covariance = observation_covariance.with_added_factor(outer_flux_factor)
         if likelihood_builder is None:
             add_additive_sigma_likelihood(
                 observations=likelihood_observations,
