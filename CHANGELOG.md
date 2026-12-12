@@ -1,7 +1,9 @@
-## 0.7.5 (2026-10-16)
+## 0.7.5 (2026-12-12)
 
 
 ### Bug fixes
+
+- Require OpenGHG 0.16.0 or later for multi-inlet observations, unit conversion and boundary sensitivities. ([#729](https://github.com/openghg/openghg_inversions/issues/729))
 
 - Report observation retrieval `AttributeError` exceptions with site and store context and stop the run instead of silently treating them as missing observations. ([#765](https://github.com/openghg/openghg_inversions/issues/765))
 
@@ -9,11 +11,17 @@
 
   Fix inversion-grid flux reconstruction for signed, Dask-backed prior flux whose sparse chunks have differing positive and negative zero fill values. ([#862](https://github.com/openghg/openghg_inversions/issues/862))
 
+- Restore merged-data and prepared-artifact saving with OpenGHG devel and Zarr 3 while retaining format 2 storage and support for released OpenGHG versions. Preserve ZIP-store integrity, source-covariance string labels, and absent footprint metadata. ([#985](https://github.com/openghg/openghg_inversions/issues/985))
+
 ### Documentation
 
 - Document observation-uncertainty handling, its decision history, and count and precision failures in resampling, distinguishing supplied variability from variability calculated during averaging. ([#765](https://github.com/openghg/openghg_inversions/issues/765))
 
 - Publish separate release and development documentation on GitHub Pages, with a version selector and the supported release as the default. ([#884](https://github.com/openghg/openghg_inversions/issues/884))
+
+### Features
+
+- Allow INI configurations to select the labelled per-site IID mismatch likelihood in both RHIME and the HBMCMC compatibility runner. ([#995](https://github.com/openghg/openghg_inversions/issues/995))
 
 ## 0.7.4 (2026-10-01)
 
