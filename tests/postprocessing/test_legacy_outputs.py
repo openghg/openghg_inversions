@@ -113,6 +113,7 @@ def _legacy_inv_out(
         constant_vars = {
             "hx": (("nmeasure", "region"), np.array([[0.25], [0.75]])),
             "sigma_period_index": (("nmeasure",), np.array([0, 1])),
+            "sigma_site_index": (("nmeasure",), np.array([0, 0])),
         }
         constant_coords: dict[str, object] = {"nmeasure": np.arange(2), "region": np.array([0])}
         if include_bc:

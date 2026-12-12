@@ -589,7 +589,9 @@ def _legacy_postprocess_fields(inv_out: InversionOutput, *, use_bc: bool) -> dic
         model_data = inv_out.model_data()
     except ValueError:
         model_data = xr.Dataset()
-    if "sigma_site_index" in model_data:
+    # Multi-period models also register a site index. Only site amplitudes
+    # imply a single run-wide period.
+    if "sigma_site" in model_data or "sigma_site" in _posterior_first_chain(inv_out):
         sigma_freq_index = xr.zeros_like(model_data["sigma_site_index"], dtype=int)
     else:
         sigma_freq_index = _model_or_input_var(

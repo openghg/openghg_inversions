@@ -9248,6 +9248,7 @@ def test_safe_pymc_name_sanitizes_source_names() -> None:
 def test_run_rhime_cli_site_sigma_config(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str, value: dict[str, Any]
 ) -> None:
+    """Pass the selected site likelihood and its explicit options to the builder."""
     config_file = tmp_path / "site.ini"
     config_file.write_text(
         '[RUN]\nspecies = "ch4"\nsites = ["TAC"]\naveraging_period = ["1h"]\n'
@@ -9282,6 +9283,7 @@ def test_run_rhime_cli_site_sigma_config(
 
 @pytest.mark.parametrize("fixed", [False, True])
 def test_legacy_output_site_sigma_fields(europe_country_file: Path, fixed: bool) -> None:
+    """Represent each site's amplitude by a single run-wide period."""
     from openghg_inversions.postprocessing.legacy_outputs import _legacy_postprocess_fields
 
     inv_out = _modern_postprocessing_inv_out(europe_country_file)

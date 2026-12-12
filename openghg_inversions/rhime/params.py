@@ -285,7 +285,19 @@ def params_from_config(
 
 
 def select_site_sigma_from_config(params: dict[str, Any]) -> dict[str, Any] | None:
-    """Remove INI site-sigma settings and return the component options."""
+    """Extract site-sigma options and clear unused legacy defaults.
+
+    Args:
+        params: Mutable runner settings. For site sigma the likelihood owns
+            the amplitude options and the effective minimum error is zero.
+
+    Returns:
+        The likelihood options, or None with settings unchanged for other models.
+
+    Raises:
+        ValueError: If amplitude options are missing or incompatible settings
+            would change the requested mismatch model.
+    """
     if params.get("likelihood") != "site_sigma":
         return None
     params.pop("likelihood")
@@ -300,8 +312,10 @@ def select_site_sigma_from_config(params: dict[str, Any]) -> dict[str, Any] | No
         raise ValueError("site_sigma requires sigma_freq=None and sigma_per_site=True.")
     # These legacy settings belong to the pollution-event model, not site sigma.
     for key in ("sigprior", "sigma_prior", "sigma_freq", "sigma_per_site", "sigma_freq_anchor",
-                "pollution_events_from_obs", "power", "no_model_error"):
+                "pollution_events_from_obs", "power", "no_model_error", "min_error_options",
+                "calculate_min_error"):
         params.pop(key, None)
+    params["min_error"] = 0.0
     params["mismatch_model"] = None
     return options
 

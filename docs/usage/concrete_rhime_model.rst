@@ -442,8 +442,9 @@ Alternatively, replace the prior with ``fixed_site_amplitudes = {"MHD": 0.5,
 if present in a RHIME config. Exactly one amplitude option is required, in
 observation concentration units. ``sigma_freq`` must be ``None`` and
 ``sigma_per_site`` must be ``True``. Historical ``sigprior``/``sigma_prior``
-and pollution-event settings do not control this likelihood. It does not apply
-``min_error``. The deprecated ``--legacy-fixedbasis`` route is not supported.
+and pollution-event settings do not control this likelihood. The runner ignores
+any configured ``min_error`` and records a zero floor in legacy output.
+The deprecated ``--legacy-fixedbasis`` route is not supported.
 
 It can also be selected through the Python likelihood seam. For inferred site
 amplitudes, pass an explicit positive prior:
