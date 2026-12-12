@@ -9,6 +9,7 @@ from typing import Any, Literal, cast
 import numpy as np
 import xarray as xr
 
+from openghg_inversions._inventory_cadence import declared_period
 from openghg_inversions.basis import prepare_basis
 from openghg_inversions.basis._helpers import bc_sensitivity
 from openghg_inversions.basis.affine_flux_map_io import AffineFluxMapArtifact
@@ -224,7 +225,8 @@ def prepare_co2_from_merged_data(
     canonical = replace(canonical, inv_inputs=inputs.drop_dims([dim for dim in ("lat", "lon", "source") if dim in inputs.dims]))
     if isinstance(prior, Co2MultiSourceNativePrior):
         flux_time_periods = {
-            source: _declared_time_period(dataset) for source, dataset in merged_data.flux_data.items()
+            source: declared_period(dataset.flux.attrs.get("time_period"), dataset.attrs.get("time_period"))
+            for source, dataset in merged_data.flux_data.items()
         }
         return prepare_multisource_native_co2_inputs(
             canonical, prior, native_sensitivity=native_sensitivity.rename(source=NATIVE_SOURCE_DIM),
@@ -293,17 +295,6 @@ def prepare_co2_from_merged_data(
     )
     affine = produce_bucket_affine_flux_map(prepared, native_mean, prepared_inputs_id="unsaved")
     return prepared, affine
-
-
-def _declared_time_period(dataset: xr.Dataset) -> str | None:
-    """Return the flux variable's declared ``time_period``, else the dataset's; missing values count as absent."""
-    from openghg_inversions.utils import _flux_period_is_missing
-
-    for attrs in (dataset.flux.attrs, dataset.attrs):
-        period = attrs.get("time_period")
-        if not _flux_period_is_missing(period):
-            return str(period)
-    return None
 
 
 def _without_centered_boundary(site_data: dict[str, xr.Dataset]) -> dict[str, xr.Dataset]:
