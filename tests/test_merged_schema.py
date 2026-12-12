@@ -225,6 +225,16 @@ def test_equal_scale_pint_expressions_and_inherited_units_are_accepted():
     _validate(merged)
 
 
+@pytest.mark.parametrize("sectoral", [False, True])
+def test_unit_checks_ignore_the_unused_response_layout(sectoral):
+    """Unused response diagnostics may use a different concentration scale."""
+    merged = _merged(sectoral=sectoral)
+    site = merged.site_data["TAC"]
+    unused = "fp_x_flux" if sectoral else "fp_x_flux_sectoral"
+    site[unused] = site.fp_x_flux.assign_attrs(units="ppb")
+    _validate(merged)
+
+
 def test_lazy_scalar_unit_attribute_is_rejected_without_coercion():
     merged = _merged()
 

@@ -522,9 +522,16 @@ def _canonicalize_rhime_inv_inputs(
         return result, site_metadata
     if len(set(expected_sources)) != len(expected_sources):
         raise ValueError("PreparedInputs multi-source basis labels must be unique.")
-    if "H" not in result:
-        raise ValueError("PreparedInputs inv_inputs must contain H for a multi-source basis.")
-    sensitivity = result["H"]
+    # Coherent CO2 preparation carries the native response instead of H; its
+    # source-resolved response is checked here, and a prepared artifact without
+    # either has no source labels to check.
+    sensitivity: xr.DataArray | xr.Dataset
+    if "H" in result:
+        sensitivity = result["H"]
+    elif "source" in result.dims:
+        sensitivity = result
+    else:
+        return result, site_metadata
     state_dim: str | None = None
     if "source" in sensitivity.dims:
         actual_sources = tuple(str(source) for source in sensitivity["source"].values)

@@ -797,6 +797,104 @@ or ``basis.partition_path`` replaces the inherited file selection and keeps
 independent basis settings. JSON and Python overrides can clear an inherited
 selector with ``null`` or ``None``, respectively.
 
+Per-source native priors
+""""""""""""""""""""""""
+
+A ``sources`` table in ``native_prior`` replaces the single shared field with
+one dimensionless scaling field per flux source, each with its own mean,
+amplitude and kernel. Sources are independent, and they are reduced jointly
+so that the retained state is (source, region):
+
+.. code-block:: toml
+
+   [data.preparation.native_prior]
+   restriction = "absolute_flux_weighted_mean"   # or "bucket" (default)
+   class_labels_path = "native-classes.nc"       # optional class_labels on (source, lat, lon)
+   retained_regions_path = "retained.json"       # optional; absolute_flux_weighted_mean only
+
+   [data.preparation.native_prior.calibration]   # amplitudes for sources without sigma
+   targets_path = "country-sd-targets.nc"
+   statistic = "geometric-mean"                 # required: "minimax", "geometric-mean" or "median"
+   cancellation_floor = 0.0                     # required, 0 to 1; 0 uses the plain |sum q|
+
+   [data.preparation.native_prior.sources.co2_BASE_GPP]
+   latitude_correlation_length = 3.0
+   longitude_correlation_length = 6.0
+   marginal = "weibull"                          # optional; lognormal when unset
+
+   [data.preparation.native_prior.sources.co2_BASE_TER]
+   latitude_correlation_length = 3.0
+   longitude_correlation_length = 6.0
+   marginal = "weibull"
+
+   [data.preparation.native_prior.sources.co2_BASE_FF]
+   sigma = 0.8
+   correlation_length = 3.0
+   geodesic_correlation_length_km = { 1 = 200.0 }
+
+The sources must match the configured ``data.flux_sources`` (here
+``["co2_BASE_GPP", "co2_BASE_TER", "co2_BASE_FF"]``). A basis partition
+with a ``source`` dimension gives each source its own regions; a shared
+partition or generated basis is repeated per source (``basis.path`` is not
+supported). Basis generation fits one partition to the sum of each source's
+mean response magnitude over retained observations.
+Each source accepts ``mean``, ``sigma``, ``correlation_length``,
+``latitude_correlation_length``, ``longitude_correlation_length`` (degrees) and
+``geodesic_correlation_length_km``: a number makes every class a dense
+great-circle kernel, a table ``{class = km}`` only those classes (a dense class
+of ``n`` cells holds ``8 n**2`` bytes, so name classes of up to about 10\ :sup:`4`
+cells). Classes come from ``class_labels_path`` and are uncorrelated.
+
+``marginal`` chooses the retained-state distribution for each source:
+``"lognormal"`` (the default), ``"normal"``, ``"weibull"`` or ``"gamma"``.
+The native reduction supplies the target arithmetic means and covariance.
+The sampled Gaussian copula preserves the marginal means and variances and
+matches covariances involving Weibull or gamma marginals approximately.
+Preparation records configured choices in ``alpha_prior_marginal``.
+Under numpyro, gamma uses TensorFlow Probability.
+
+Set ``data.preparation.native_prior.latent_correlation_floor`` to opt in to
+eigenvalue clipping when the latent correlation matrix needs repair. The
+default rejects a non-positive-definite latent correlation. Repair is
+accepted only when its largest change to an implied state correlation is at
+most 0.01. See :ref:`sampled-marginals` for the matching and repair details.
+
+Sources without ``sigma`` are calibrated with
+:func:`~openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes`
+against their own unit-amplitude kernel (separable or geodesic, with their class
+labels) and the window-mean prior flux, so the calibrated amplitude is the
+``sigma`` of the covariance the preparation uses; the targets file holds
+``functional_weights`` on ``(functional, lat, lon)``, or on ``(source,
+functional, lat, lon)`` for per-source weights, and ``target_sd`` or
+``target_relative_sd`` on ``(source, functional)``. ``statistic`` and
+``cancellation_floor`` have no defaults (see :doc:`native_covariance`). The
+geometric mean over country totals reproduces the A1-style gross anchor.
+Calibration fits one amplitude per source for each preparation window, from
+that window's mean prior flux, so monthly runs refit ``sigma`` every month even
+with the same targets file. A source fit is reported ``met`` only when every
+targeted country is within tolerance. The provenance records the worst and the
+RMS log residual, and for each country its status, target SD, achieved SD and
+their ratio (``null`` where undefined, such as a country without a target).
+
+``restriction = "bucket"`` keeps the basis buckets as the conditional-mean lift
+and the bucket affine companion. ``"absolute_flux_weighted_mean"`` uses
+regional means weighted by ``|window-mean flux| * cell area`` and saves the
+covariance-natural lift ``U_* = B Pi.T C_alpha^-1`` from the reduction as the affine companion; it
+alone accepts ``retained_regions_path`` (a JSON mapping from source to
+partition labels), and other regions are marginalized into the aggregation
+error. For both restriction and calibration, the window mean weights each
+inventory slice by its overlap duration with the inversion window. Each
+source uses the cadence declared on its flux variable or dataset when
+available. If no cadence is declared or inferable, each timestamp marks a
+change in flux and the final value holds through the window end. Every retained
+region needs nonzero window-mean prior flux of its own source. A shared or
+generated partition repeated per source usually has regions
+without it (biosphere over sea, ocean over land), which preparation reports by
+source and label. Leave them out with ``retained_regions_path`` or use a
+source-specific partition. ``basis.fix_outer_regions`` with a generated basis is
+not available with per-source priors; pass the saved partition instead. The prepared provenance records every source's mean, amplitude (and
+whether it was calibrated), kernel and the calibration diagnostics.
+
 .. _co2-temporal-aggregation:
 
 Temporal aggregation error
@@ -830,6 +928,9 @@ reports country totals conditional on the retained flux state. Custom preparatio
 that also provide country functionals use the combined covariance for complete
 country conditioning. Omit the setting to
 prepare spatial aggregation error alone.
+Temporal aggregation error is not yet available with per-source native
+priors; configuration rejects ``temporal_aggregation_stdev`` together with a
+``native_prior.sources`` table.
 
 Boundary representation
 """""""""""""""""""""""

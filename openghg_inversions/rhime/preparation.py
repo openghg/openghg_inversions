@@ -209,7 +209,7 @@ def assemble_inputs(
     domain: str,
     start_date: str,
     use_bc: bool = True,
-    flux_response: Literal["H", "fp_x_flux"] = "H",
+    flux_response: Literal["H", "fp_x_flux", "fp_x_flux_sectoral"] = "H",
 ) -> PreparedInputs:
     """Construct and validate durable, backend-neutral RHIME model inputs.
 
@@ -229,7 +229,8 @@ def assemble_inputs(
         domain: Domain label attached to the assembled site data.
         start_date: Requested start date of the preparation interval.
         use_bc: Whether missing boundary-condition inputs should be checked.
-        flux_response: Projected sensitivity or the native response for a coherent reduction.
+        flux_response: Projected sensitivity, or the total or source-resolved
+            native response for a coherent reduction.
 
     Returns:
         Validated, backend-neutral inputs with observation-aligned arrays,

@@ -46,7 +46,7 @@ def _indexed_coordinates(dataset: xr.Dataset, names: Sequence[str]) -> None:
 
 
 def merged_site_schema(
-    *, split_by_sectors: bool = False,
+    *, split_by_sectors: bool = False, require_sectoral_response: bool = False,
     use_bc: bool = False, grid_dims: tuple[str, str] = ("lat", "lon"),
     concentration_units: str | None = None, flux_sources: Sequence[str] | None = None,
     boundary_representation: str | None = None,
@@ -65,6 +65,8 @@ def merged_site_schema(
 
     Args:
         split_by_sectors: Select a source-resolved response instead of a total response.
+        require_sectoral_response: Also validate the source-resolved response
+            when a total-layout recipe consumes both responses.
         use_bc: Require all four directional boundary contributions.
         grid_dims: Native spatial axis names, latitude then longitude.
         concentration_units: Optional reference scale for mf. None checks the
@@ -79,22 +81,31 @@ def merged_site_schema(
         Metadata schema accepting extra variables, attributes and coordinates.
     """
     # Truth-testing a malformed lazy scalar here would execute its graph.
-    for name, flag in (("split_by_sectors", split_by_sectors), ("use_bc", use_bc)):
+    for name, flag in (
+        ("split_by_sectors", split_by_sectors), ("require_sectoral_response", require_sectoral_response),
+        ("use_bc", use_bc),
+    ):
         if type(flag) is not bool:
             raise ValueError(f"{name} must be a Python bool.")
-    response = "fp_x_flux_sectoral" if split_by_sectors else "fp_x_flux"
-    response_dims = (*grid_dims, "time", *(("source",) if split_by_sectors else ()))
+    needs_sectoral = split_by_sectors or require_sectoral_response
+    response_dims = (*grid_dims, "time")
     data_vars = {
         "mf": DataArraySchema(dtype=_REAL_DTYPES, dims=("time",), attrs={"units": AttrSchema(type=str)}),
         # Regex keys describe optional fields without requiring every component.
         "{mf_error|mf_repeatability|mf_variability}": DataArraySchema(dtype=_REAL_DTYPES, dims=("time",)),
-        response: DataArraySchema(dtype=_REAL_DTYPES, dims=DimsSchema(response_dims, ordered=False)),
     }
+    if not split_by_sectors:
+        data_vars["fp_x_flux"] = DataArraySchema(dtype=_REAL_DTYPES, dims=DimsSchema(response_dims, ordered=False))
+    if needs_sectoral:
+        data_vars["fp_x_flux_sectoral"] = DataArraySchema(
+            dtype=_REAL_DTYPES, dims=DimsSchema((*response_dims, "source"), ordered=False),
+        )
+    responses = tuple(name for name in ("fp_x_flux", "fp_x_flux_sectoral") if name in data_vars)
     coordinate_schemas = {
         "time": DataArraySchema(dtype=np.datetime64, dims=("time",)),
         **{dim: DataArraySchema(dtype=_REAL_DTYPES, dims=(dim,)) for dim in grid_dims},
     }
-    if split_by_sectors:
+    if needs_sectoral:
         coordinate_schemas["source"] = DataArraySchema(dims=("source",))
     centered_bc = use_bc and isinstance(boundary_representation, str) and boundary_representation == "centered-v1"
     if use_bc:
@@ -113,9 +124,9 @@ def merged_site_schema(
 
         Observation units must have a finite positive mole-fraction scale and
         match the supplied concentration scale, when specified. Explicit error,
-        response and ordinary-BC units must share the observation scale. Source
-        labels must be nonempty strings identifying exactly the requested sources,
-        when specified. These checks inspect metadata and eager indexes only.
+        consumed response and ordinary-BC units must share the observation scale.
+        Source labels must identify the requested sources, when specified.
+        These checks inspect metadata and eager indexes only.
         """
         if not any(name in dataset for name in _UNCERTAINTIES):
             raise ValueError("data_vars requires mf_error or at least one of mf_repeatability and mf_variability.")
@@ -129,10 +140,10 @@ def merged_site_schema(
                 raise ValueError("data_vars.mf.attrs.units must have a finite positive mole-fraction scale.")
             if concentration_units is not None:
                 _check_unit_scale(units, concentration_units, name="data_vars.mf")
-            for name in (*_UNCERTAINTIES, response, *((f"bc_{d}" for d in "nesw") if use_bc and not centered_bc else ())):
+            for name in (*_UNCERTAINTIES, *responses, *((f"bc_{d}" for d in "nesw") if use_bc and not centered_bc else ())):
                 if name in dataset and "units" in dataset[name].attrs:
                     _check_unit_scale(dataset[name].attrs["units"], units, name=f"data_vars.{name}")
-        if split_by_sectors and "source" in dataset.indexes:
+        if needs_sectoral and "source" in dataset.indexes:
             labels = tuple(dataset.indexes["source"])
             if any(not isinstance(label, str) or not label for label in labels):
                 raise ValueError("coords.source requires nonempty string labels.")

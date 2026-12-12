@@ -984,7 +984,9 @@ def prepare_co2_inputs(
     Args:
         canonical_inputs: Canonical RHIME observations and metadata whose
             observation and retained-state labels match ``reduction``. State
-            labels come from the basis when no projected ``H`` is supplied.
+            labels come from the basis when no projected ``H`` is supplied;
+            the reduction may then retain a subset of the basis states, the
+            others being marginalized into the unresolved covariance.
         reduction: One coherent Gaussian reduction containing all linked
             retained-prior and observation products.
         aggregation_error_rank: Whitened-spectrum rank rule (threshold, KL
@@ -1074,7 +1076,11 @@ def prepare_co2_inputs(
     else:
         operator = canonical.basis_functions.operator
         state_dim = operator.meta.state_dim
-        state_index = _require_axis(operator.basis_matrix, state_dim, name="Canonical basis")
+        basis_states = _require_axis(operator.basis_matrix, state_dim, name="Canonical basis")
+        retained_mean = reduction.retained_mean
+        state_index = retained_mean.get_index(retained_mean.dims[0]) if retained_mean.ndim == 1 else basis_states
+        if not state_index.isin(basis_states).all():
+            raise ValueError("Coherent retained states must be labelled states of the canonical basis.")
 
     reduced_mean = reduction.retained_mean
     if reduced_mean.ndim != 1:
