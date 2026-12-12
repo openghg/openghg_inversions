@@ -52,6 +52,7 @@ from .covariance_products import (
     RetainedProjectionStrategy,
     SuppliedRestriction,
     absolute_weighted_regional_mean_restriction,
+    covariance_natural_prolongation,
     project_native_covariance,
 )
 
@@ -77,6 +78,7 @@ __all__ = [
     "RetainedProjectionStrategy",
     "SuppliedRestriction",
     "absolute_weighted_regional_mean_restriction",
+    "covariance_natural_prolongation",
     "prepare_basis",
     "packaged_basis_support_path",
     "load_basis_support_map",

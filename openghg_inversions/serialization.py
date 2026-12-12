@@ -447,6 +447,30 @@ def open_datatree_loaded(file_path: str | Path) -> xr.DataTree:
         return dt.load()
 
 
+def open_datatree_lazy(file_path: str | Path) -> xr.DataTree:
+    """Open a DataTree artifact with Dask-backed variables, loading nothing.
+
+    Uses the same engine and timedelta decoding as
+    :func:`open_datatree_loaded`. Attributes, dimensions and dtypes are
+    available at once; values are read when they are computed. The file
+    stays open while the returned tree, or any array taken from it, is in
+    use, so do not overwrite it in the meantime.
+
+    Args:
+        file_path: NetCDF or Zarr DataTree artifact to open.
+
+    Returns:
+        Lazily backed DataTree.
+
+    Raises:
+        OSError: If no backend can open the artifact.
+        RuntimeError: If opening fails due to a backend runtime error.
+        ValueError: If no backend can interpret the artifact.
+    """
+    engine = "zarr" if Path(file_path).suffix.lower() == ".zarr" else None
+    return xr.open_datatree(file_path, engine=engine, chunks={}, decode_timedelta=_DECODE_SAVED_TIMEDELTAS)
+
+
 def trace_to_datatree(trace: xr.DataTree) -> xr.DataTree:
     """Prepare a native trace DataTree for serialization.
 
