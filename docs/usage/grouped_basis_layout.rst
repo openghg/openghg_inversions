@@ -175,6 +175,102 @@ or Zarr artifacts.
        ),
    }
 
+.. _grouped-basis-label-sources:
+
+Where the labels come from
+--------------------------
+
+State labels are written when the basis is built, because that is where the
+split into groups is decided. Nothing later in preparation adds them.
+
+``BasisLayout``
+   The Python construction shown above. Each partition names its own group.
+
+Fixed outer regions
+   ``fix_outer_regions = true`` in ``[data.preparation.basis]`` (CO2), or
+   ``fix_basis_outer_regions`` in a standard RHIME configuration, fits a
+   generated basis inside the inner region of an outer-region map and keeps
+   every other map region as one fixed region.
+   :func:`~openghg_inversions.basis.prepare_basis` assembles this as a
+   ``BasisLayout`` with two partitions and passes the layout's metadata to
+   the operator. Fixed-outer basis preparation supports rectangular inner
+   regions on the model grid. Nonrectangular inner regions are outside the
+   supported workflow. The fixed outer partition is every mapped cell
+   outside the inner region; cells the outer-region map leaves missing
+   (``NaN``) stay unassigned, as before. The inner partition holds the
+   generated labels; inner cells that a region-constrained fit leaves
+   unmapped form one extra inner region. Basis labels are numbered outer regions first,
+   then inner regions, so the label minus one is the state's position:
+
+   .. list-table::
+      :header-rows: 1
+
+      * - Coordinate
+        - Outer states
+        - Inner states
+      * - ``basis_group``
+        - ``"outer"``
+        - ``"inner"``
+      * - ``basis_partition``
+        - ``"fixed_outer"``
+        - ``"inner"``
+      * - ``region_in_partition``
+        - outer-region map label plus one
+        - generated inner label
+
+   A basis saved with ``BasisFunctions.save`` keeps these labels, so a run
+   that reuses it through ``basis.path`` gets them too.
+
+   The public
+   :func:`~openghg_inversions.basis.fixed_outer_regions_basis_from_data`
+   helper still returns the earlier unlabelled flat map, numbered as before.
+
+A generated basis without fixed outer regions, and a basis read from a
+partition file (``partition_path``), have no groups and get no
+``basis_group`` coordinate. A default label would add coordinates to every
+run's outputs without selecting anything, and for a partition file it could
+be wrong: the file does not say which of its regions are outer. To label a
+partition, build it with ``BasisLayout`` and save the basis.
+
+How the labels reach the prepared prior
+---------------------------------------
+
+The labels are coordinates on the state axis of the basis matrix ``U``.
+Everything derived from that axis keeps them:
+
+1. The projected sensitivity ``H`` has the basis state axis.
+2. In the coherent reduction, the bucket restriction (``restriction =
+   "bucket"``, the default) is ``Pi_U = (U.T B^-1 U)^-1 U.T B^-1``. Its state
+   axis is ``U``'s, labels included, so the retained mean ``Pi m``, retained
+   covariance and reduced ``H`` carry them.
+3. Prepared CO2 inputs hold these as ``alpha_prior_mean``,
+   ``alpha_prior_covariance`` and ``H``, and save and reload them with the
+   prepared inputs. The affine flux map saved beside them stores the
+   labels with a bucket prolongation, in ``prolongation/state_metadata``.
+   For an explicit prolongation, read the labels from the bound map's
+   ``reference_state``, which comes from ``alpha_prior_mean``.
+
+Adding the labels does not change output products: for the same
+assignment of grid cells to states, PARIS flux and concentration files are
+the same with and without state labels. A change to which cells belong to
+which state changes the inversion, and so can change its outputs. ``basic`` and ``legacy`` outputs
+include the flat basis map, whose values follow the numbering above.
+
+What selects by the labels
+--------------------------
+
+- :class:`~openghg_inversions.models.StateActivity` with ``fixed_groups``
+  fixes the states of the named ``basis_group`` values.
+- The outer-flux option selects its outer states by ``basis_group``
+  (``outer_groups``) and the outer states held at their prior by ``source``
+  (``fixed_sources``). It reads both from the prepared ``alpha_prior_mean``,
+  so a preparation built with fixed outer regions can use
+  ``outer_groups = ["outer"]`` directly. Its ``"fixed"`` mode needs the held
+  states to be uncorrelated with the rest, so it rejects a native prior that
+  correlates outer and inner states. :doc:`atmospheric_baseline` explains the
+  option, and the outer-flux section of :doc:`configured_co2_priors`
+  configures it.
+
 Stability boundary
 ------------------
 
@@ -182,6 +278,7 @@ This page documents the implemented layout artifact, state metadata, operator
 attachment, and serialization contract.  ``BasisLayout`` remains an eager,
 in-memory, lower-level Python API and does not infer a remainder.
 
+Fixed outer regions are the only configured route that labels groups.
 Separate group-specific weight or sensitivity construction, grouped priors,
-public RHIME configuration, and a full extension API are outside this contract.
-Those broader changes are outside the implemented layout API described here.
+configured ``BasisLayout`` partitions and a full extension API are outside
+this contract.

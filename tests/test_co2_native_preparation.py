@@ -219,6 +219,22 @@ def test_basis_selectors_are_exclusive_in_each_request_source(partition: Path) -
         )
 
 
+def test_basis_seed_reaches_generated_quadtree_options(partition: Path) -> None:
+    """The basis table seed is checked and passed to quadtree generation."""
+    quadtree = {"partition_path": None, "algorithm": "quadtree", "fix_outer_regions": True, "seed": 7}
+    resolved = Co2PreparationConfig.from_params(load_co2_params(params=request(partition, basis=quadtree)))
+    assert resolved.native is not None
+    assert resolved.native.basis.basis_seed == 7
+    assert resolved.native.basis.fix_basis_outer_regions is True
+
+    for change, message in (
+        ({"seed": -1}, r"seed must be an integer in \[0, 2\*\*32\)"),
+        ({"algorithm": "weighted"}, "seed applies only"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            Co2PreparationConfig.from_params(load_co2_params(params=request(partition, basis={**quadtree, **change})))
+
+
 def test_native_prior_override_preserves_stdev(partition: Path) -> None:
     """A partial prior override keeps its required marginal standard deviation."""
     options = load_co2_params(

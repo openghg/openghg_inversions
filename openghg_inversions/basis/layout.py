@@ -255,7 +255,7 @@ class BasisLayout:
     partitions: Sequence[BasisPartition]
     state_dim: str = "state"
 
-    def to_flat_basis(self, *, name: str = "basis") -> BasisLayoutResult:
+    def to_flat_basis(self, *, name: str = "basis", allow_unmapped: bool = False) -> BasisLayoutResult:
         """Return a positive-label flat basis and metadata keyed by raw labels.
 
         This method materializes partition labels and the combined map in
@@ -263,6 +263,10 @@ class BasisLayout:
 
         Args:
             name: Name to assign to the returned flat-basis DataArray.
+            allow_unmapped: Leave cells outside every partition as ``NaN``
+                in a float map, so they belong to no state, instead of
+                raising. Use this only for cells that the source map itself
+                leaves unassigned; it does not create a remainder.
 
         Returns:
             A combined basis map plus metadata indexed by ``basis_label``.
@@ -271,7 +275,7 @@ class BasisLayout:
 
         Raises:
             ValueError: If partitions are empty, overlap, contain no mapped
-                cells, or leave grid cells unmapped.
+                cells, or leave grid cells unmapped without ``allow_unmapped``.
             TypeError: If partition labels are not numeric.
         """
         partitions = tuple(self.partitions)
@@ -309,8 +313,10 @@ class BasisLayout:
             covered |= mapped
 
         if not covered.all():
-            missing = int(np.size(covered) - np.count_nonzero(covered))
-            raise ValueError(f"BasisLayout partitions leave {missing} grid cells unmapped.")
+            if not allow_unmapped:
+                missing = int(np.size(covered) - np.count_nonzero(covered))
+                raise ValueError(f"BasisLayout partitions leave {missing} grid cells unmapped.")
+            combined = np.where(covered, combined, np.nan)
 
         basis_flat = xr.DataArray(
             combined,
