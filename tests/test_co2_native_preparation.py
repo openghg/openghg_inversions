@@ -12,7 +12,7 @@ import xarray as xr
 
 from examples.surface_centered_pilot import acquire_supplied, surface_inputs
 from openghg_inversions.cli import main
-from openghg_inversions.inversion_data import MergedData, SiteOptions
+from openghg_inversions.inversion_data import InputProvenance, MergedData, MergedDataProvenance, SiteOptions, prepare_surface_site
 from openghg_inversions.models.boundary import AdditiveChoice, MultiplicativeChoice, boundary_preparation
 from openghg_inversions.rhime.co2 import Co2PreparedInputs, handoffs
 from openghg_inversions.rhime.co2.co2_affine_output import load_and_bind_affine_flux_map
@@ -293,6 +293,39 @@ def test_build_route_requires_window_and_linked_route_rejects_it(partition: Path
         Co2O2PreparationConfig.from_params({"prepared_inputs": {"acquisition": {}}})
 
 
+def test_native_preparation_persists_temporal_aggregation(tmp_path, partition):
+    """Resolved transport and the configured temporal term reach the saved CO2 covariance."""
+    obs, fp, fluxes, bc = surface_inputs(mixed_transport=True)
+    transport = {"biosphere": "time_resolved", "fossil": "integrated"}
+    site = prepare_surface_site(
+        obs, fp, fluxes, species="co2", transport=transport,
+        boundary_representation="centered", boundary_data=bc, boundary_reference=400.0,
+        boundary_reference_units="ppm", boundary_mass_tolerance=1e-6, retain_temporal_footprints=True,
+    )
+    merged = MergedData(
+        site_data={"TOY": site}, flux_data=fluxes, boundary_data=bc,
+        site_options=SiteOptions.from_inputs(sites=["TOY"], averaging_period="3h", time_resolved=True),
+        temporal_flux_data={"biosphere": fluxes["biosphere"]},
+        provenance=MergedDataProvenance(
+            flux={"biosphere": InputProvenance(store="mean", uuid="ordinary", dataversion=1)},
+            temporal_flux={"biosphere": InputProvenance(store="hourly", uuid="full-month", dataversion=2)},
+        ),
+    )
+    config = request(partition)
+    config["data"]["acquisition"].update(surface_transport=transport, time_resolved=True)
+    original = prepare(tmp_path, config, merged, "spatial")
+    config["data"]["preparation"]["temporal_aggregation_stdev"] = 0.5
+    combined = prepare(tmp_path, config, merged, "combined")
+    difference = combined.inv_inputs.aggregation_error_covariance - original.inv_inputs.aggregation_error_covariance
+    assert (np.diag(difference) > 0).all()
+    assert combined.provenance["temporal_aggregation_error"] == "mass_conserving"
+    assert combined.provenance["native_preparation"]["temporal_flux"] == {
+        "biosphere": {"store": "hourly", "uuid": "full-month", "dataversion": 2},
+    }
+    for name in ("mf", "H", "alpha_prior_mean", "alpha_prior_covariance"):
+        xr.testing.assert_identical(original.inv_inputs[name], combined.inv_inputs[name])
+
+
 def test_one_merged_dataset_feeds_both_representations(tmp_path: Path, merged: MergedData, partition: Path) -> None:
     ordinary = prepare(tmp_path, request(partition), merged, "ordinary")
     centered = prepare(tmp_path, request(partition, boundary_representation="centered"), merged, "centered")
@@ -379,6 +412,25 @@ def test_supplied_merged_data_pass_scientific_input_validation(
         prepare(tmp_path, request(partition), unitless, "unitless")
 
 
+def test_supplied_boundary_timing_must_be_recorded_and_match(
+    tmp_path: Path, merged: MergedData, partition: Path,
+) -> None:
+    """Release-time merged data cannot serve mean_age, and unrecorded timing fails clearly."""
+    from dataclasses import replace
+
+    site = merged.site_data["TOY"]
+    assert site.attrs["bc_time_method"] == "release_time"
+    config = request(partition)
+    config["data"]["acquisition"]["bc_time_method"] = "mean_age"
+    with pytest.raises(ValueError, match=r"Merged data for sites \['TOY'\] use a different bc_time_method"):
+        prepare(tmp_path, config, merged, "mean_age")
+    legacy = site.drop_attrs(deep=False).assign_attrs(
+        {k: v for k, v in site.attrs.items() if k != "bc_time_method"}
+    )
+    with pytest.raises(ValueError, match="do not record bc_time_method"):
+        prepare(tmp_path, request(partition), replace(merged, site_data={"TOY": legacy}), "legacy")
+
+
 def test_supplied_source_set_must_match_request(tmp_path: Path, merged: MergedData, partition: Path) -> None:
     config = request(partition)
     acquisition = config["data"]["acquisition"]
@@ -408,6 +460,16 @@ def test_native_response_inherits_observation_units(tmp_path: Path, merged: Merg
     expected = prepare(tmp_path, request(partition), merged, "explicit-units")
     actual = prepare(tmp_path, request(partition), unitless, "inherited-units")
     xr.testing.assert_identical(actual.inv_inputs.H, expected.inv_inputs.H)
+
+
+def test_co2_generates_basis_from_response_only_inputs(tmp_path: Path, merged: MergedData) -> None:
+    """Generate a shared CO2 basis from retained responses without raw footprints."""
+    from dataclasses import replace
+
+    response_only = replace(merged, site_data={"TOY": merged.site_data["TOY"].drop_vars("fp")})
+    config = request(tmp_path / "unused.nc", basis={"algorithm": "quadtree", "nbasis": 1})
+    prepared = prepare(tmp_path, config, response_only, "response-only")
+    assert prepared.inv_inputs.H.sizes["nmeasure"] > 0
 
 
 def test_native_response_is_read_once_and_masked_before_reduction(

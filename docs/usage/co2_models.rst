@@ -107,7 +107,7 @@ group active infers those entries with the same correlated LogNormal state as
 the inner entries. Exact-zero sensitivity pruning composes with either policy.
 
 The builder accepts one prepared
-:class:`~openghg_inversions.correlated_state.CorrelatedLognormalPrior` over the
+:class:`~openghg_inversions.correlated_state.CorrelatedPrior` over the
 complete ordered state. Group-specific arithmetic moments must be aligned and
 assembled before graph construction. A full prior may contain inner/outer
 cross-covariance; it remains part of that one prior and is not also added to
@@ -499,6 +499,10 @@ uses NumPyro, while configured linked fixed OU defaults to and requires PyMC.
      - ``false``
      - ``false``
      - Boolean.
+   * - ``save_log_likelihood``
+     - ``true``
+     - ``true``
+     - Boolean. Set to ``false`` to skip computing and saving the posterior log likelihood.
    * - ``sample_prior_predictive``
      - ``true``
      - ``true``
@@ -769,7 +773,8 @@ value you choose, such as a typical background. ``bc_reference`` stores that
 physical reference converted to the observation concentration units (see
 :doc:`surface_preparation`). These options are checked when the configuration
 is read, before any retrieval. All sources share one dimensionless native
-scaling field. The first entry in ``data.flux_sources`` weights basis design.
+scaling field. Generated bases use the mean magnitude of the total response
+across retained observations.
 The requested window and domain also belong to ``[data]``.
 
 Under ``[data.preparation]``, ``filters`` selects observations and
@@ -791,6 +796,40 @@ Specify at most one flux basis file selector per request. An override of ``basis
 or ``basis.partition_path`` replaces the inherited file selection and keeps
 independent basis settings. JSON and Python overrides can clear an inherited
 selector with ``null`` or ``None``, respectively.
+
+.. _co2-temporal-aggregation:
+
+Temporal aggregation error
+""""""""""""""""""""""""""
+
+Set ``temporal_aggregation_stdev`` under ``[data.preparation]`` to include
+fixed hourly flux uncertainty around the monthly scaling field. The value
+is a fractional standard deviation relative to each cell and source's
+monthly RMS hourly reference flux. The hourly innovations use the spatial
+correlation lengths from ``native_prior``. They are independent across
+hours and sources before subtracting the cell's mean innovation in each
+emission calendar month. This preserves monthly flux mass per cell and
+source, including across country masks. The mean forward calculation still
+uses the resolved hourly reference flux.
+
+The calculation uses up to the first 24 resolved footprint ages. It requires
+hourly ages starting at zero, observation bins coinciding with native
+releases on UTC hour boundaries, and complete hourly flux inventories for
+all contributing source months. Fresh acquisition retrieves extra flux
+support for the temporal term when needed. Basis fitting and native flux
+reporting use the ordinary support window. For supplied site inputs, use
+:func:`~openghg_inversions.inversion_data.prepare_surface_site` with
+``retain_temporal_footprints=True`` and provide the same complete inventories.
+Older integrated footprint sensitivity enters the monthly forward calculation.
+Sources with integrated-only transport have no hourly contribution.
+
+The fixed temporal covariance is added to the spatial aggregation covariance
+during preparation. The saved pair and likelihood use the combined covariance
+with the configured exact or low-rank representation. Configured preparation
+reports country totals conditional on the retained flux state. Custom preparations
+that also provide country functionals use the combined covariance for complete
+country conditioning. Omit the setting to
+prepare spatial aggregation error alone.
 
 Boundary representation
 """""""""""""""""""""""
@@ -1503,8 +1542,11 @@ state trajectories. Prepared observations, covariance, designs and activity
 masks must remain fixed; rebuild the recipe to replace them.
 
 ``log_likelihood.y`` contains one normalized scalar per ``(chain, draw)`` for
-the complete observation vector. Its ``rhime_likelihood_scope`` is
-``joint_observation_vector``; it is unsuitable for pointwise LOO or WAIC.
+the complete observation vector. With fixed amplitudes, the runner evaluates
+the same normalized quadratic used during sampling on the retained draws.
+Its ``rhime_likelihood_scope`` is ``joint_observation_vector``; it is unsuitable
+for pointwise LOO or WAIC. Set ``sampling.save_log_likelihood = false`` to omit
+the group while still saving posterior draws and sampler diagnostics.
 Both predictive groups contain complete correlated observation vectors and
 carry the same joint scope and concentration units. Prediction can be disabled
 independently through the sampling configuration.

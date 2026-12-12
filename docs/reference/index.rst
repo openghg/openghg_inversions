@@ -8,6 +8,10 @@ workflow fits a scientific question. The tutorials and guides explain how the
 objects fit together; the tables below link to signatures and detailed API
 documentation.
 
+For the experimental Verification Games preparation interface, see
+:func:`~openghg_inversions.experimental.flux_periods.prepare_flux_period_rows` in the
+:doc:`experimental guide </experimental/index>`.
+
 Run an inversion
 ----------------
 
@@ -234,9 +238,9 @@ executed layout example and :doc:`affine native-flux reconstruction
    openghg_inversions.basis.basis_functions.FluxWeightedBasis.load
    openghg_inversions.basis.packaged_basis_support_path
    openghg_inversions.basis.load_basis_support_map
+   openghg_inversions.region_maps.load_region_map
+   openghg_inversions.region_maps.load_country_dataset
    openghg_inversions.basis.load_basis_partition
-   openghg_inversions.basis.make_basis_functions
-   openghg_inversions.basis.load_basis_functions
    openghg_inversions.basis.basis_functions_from_flat_basis
    openghg_inversions.basis.basis_weights_from_data
    openghg_inversions.basis.bucket_basis_from_weights
@@ -267,6 +271,9 @@ mathematical contracts and eager-computation boundaries.
    openghg_inversions.native_covariance.InvertibleNativeCovarianceAction
    openghg_inversions.native_covariance.SeparableExponentialCovariance
    openghg_inversions.source_covariance.IndependentSourceCovariance
+   openghg_inversions.native_b_calibration.calibrate_native_b_amplitudes
+   openghg_inversions.native_b_calibration.evaluate_native_b_amplitudes
+   openghg_inversions.native_b_calibration.NativeBAmplitudeCalibration
    openghg_inversions.basis.NativeCovarianceProducts
    openghg_inversions.basis.RetainedProjection
    openghg_inversions.basis.RetainedProjectionStrategy
@@ -300,7 +307,6 @@ component boundary and when to copy a complete recipe instead.
    openghg_inversions.models.StateActivity
    openghg_inversions.models.PreparedLinearSensitivity
    openghg_inversions.models.prepare_linear_sensitivity
-   openghg_inversions.models.CorrelatedLognormalPrior
    openghg_inversions.models.CorrelatedPrior
    openghg_inversions.models.parse_prior
    openghg_inversions.models.add_model_data

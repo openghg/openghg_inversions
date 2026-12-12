@@ -19,6 +19,7 @@ from typing import Any, Literal, Self, cast
 import pandas as pd
 import numpy as np
 import xarray as xr
+from scipy.linalg import cho_factor
 from openghg.util import (  # pyright: ignore[reportPrivateImportUsage, reportAttributeAccessIssue]
     cf_ureg,
 )
@@ -36,6 +37,7 @@ from openghg_inversions.coherent_reduction import (
     NativeFunctionalProducts,
     reduction_identity,
 )
+from openghg_inversions.correlated_state import STATE_MARGINALS, _checked_latent_correlation_floor
 from openghg_inversions.inversion_data import PreparedInputs
 from openghg_inversions.inversion_data._units import mole_fraction_unit_scale
 from openghg_inversions.boundary_sensitivity import BoundaryRepresentation
@@ -262,8 +264,6 @@ def _validate_co2_dataset(inputs: xr.Dataset) -> None:
         raise ValueError("CO2 alpha_prior_mean must use the H retained-state dimension.")
     _require_same_axis(mean, state_dim, state_index, name="CO2 alpha_prior_mean")
     if ALPHA_PRIOR_MARGINAL in inputs:
-        from openghg_inversions.correlated_state import STATE_MARGINALS
-
         marginal = inputs[ALPHA_PRIOR_MARGINAL]
         if marginal.dims != (state_dim,):
             raise ValueError(f"CO2 {ALPHA_PRIOR_MARGINAL} must use the H retained-state dimension.")
@@ -271,16 +271,7 @@ def _validate_co2_dataset(inputs: xr.Dataset) -> None:
         unknown = sorted(set(map(str, np.asarray(marginal.values).ravel())) - set(STATE_MARGINALS))
         if unknown:
             raise ValueError(f"CO2 {ALPHA_PRIOR_MARGINAL} has unsupported marginal(s) {unknown!r}.")
-        if LATENT_CORRELATION_FLOOR in marginal.attrs:
-            floor = marginal.attrs[LATENT_CORRELATION_FLOOR]
-            if (
-                isinstance(floor, bool) or not isinstance(floor, (int, float, np.number))
-                or not 0.0 < float(floor) <= 0.1
-            ):
-                raise ValueError(
-                    f"CO2 {ALPHA_PRIOR_MARGINAL} attribute {LATENT_CORRELATION_FLOOR!r} must be a number in "
-                    f"(0, 0.1]; got {floor!r}."
-                )
+        _checked_latent_correlation_floor(marginal.attrs.get(LATENT_CORRELATION_FLOOR))
     covariance_dim = f"{state_dim}_cov"
     covariance = inputs["alpha_prior_covariance"]
     validate_covariance_coordinates(
@@ -901,7 +892,7 @@ def requested_co2_facts(
     return facts
 
 
-_PREPARATION_AGGREGATION_KEYS = ("aggregation_error", "aggregation_error_rank_selection")
+_PREPARATION_AGGREGATION_KEYS = ("aggregation_error", "aggregation_error_rank_selection", "temporal_aggregation_error")
 
 
 def _rank_reference(
@@ -959,6 +950,8 @@ def prepare_co2_inputs(
     bc_centering_weights: xr.DataArray | None = None,
     provenance: Mapping[str, Any] | None = None,
     prior_marginal: xr.DataArray | None = None,
+    latent_correlation_floor: float | None = None,
+    temporal_aggregation_covariance: xr.DataArray | None = None,
 ) -> Co2PreparedInputs:
     """Map one coherent Gaussian reduction into the CO2 replay contract.
 
@@ -1030,8 +1023,16 @@ def prepare_co2_inputs(
             the reduction's retained-state labels. It is stored as
             ``alpha_prior_marginal`` and selects each state's marginal in the
             runners' :class:`~openghg_inversions.correlated_state.CorrelatedPrior`.
-            Its ``latent_correlation_floor`` attribute, if any, is kept and
-            passed to that prior. Omit it for the lognormal prior.
+            Omit it for the lognormal prior.
+        latent_correlation_floor: Optional opt-in eigenvalue floor in
+            ``(0, 0.1]`` passed to that prior; see
+            :class:`~openghg_inversions.correlated_state.CorrelatedPrior`.
+            Requires ``prior_marginal``, and is stored as its
+            ``latent_correlation_floor`` attribute.
+        temporal_aggregation_covariance: Fixed positive-semidefinite covariance
+            of independent, mass-conserving hourly innovations, on the same axes
+            and numeric units as the unresolved covariance. It is added before
+            compression. The innovations must have zero monthly country totals.
 
     When ``reduction.functional_products`` is present, it is persisted as the
     artifact's :attr:`Co2PreparedInputs.country_functionals` so staged outputs
@@ -1140,6 +1141,38 @@ def prepare_co2_inputs(
         f"({observation_units})**2",
         name="Coherent unresolved_observation_covariance",
     )
+    if temporal_aggregation_covariance is not None:
+        temporal = temporal_aggregation_covariance
+        if temporal.dims != unresolved.dims:
+            raise ValueError("Temporal aggregation covariance must use the unresolved covariance dimensions.")
+        for dim in (observation_dim, observation_covariance_dim):
+            _require_same_axis(temporal, dim, unresolved.get_index(dim), name="Temporal aggregation covariance")
+        _require_equivalent_units(
+            temporal.attrs.get("units"), f"({observation_units})**2", name="Temporal aggregation covariance",
+        )
+        values = np.asarray(temporal.values)
+        if not np.isfinite(values).all() or not np.allclose(values, values.T, atol=0):
+            raise ValueError("Temporal aggregation covariance must be finite and symmetric.")
+        # A diagonal shift tolerates roundoff in rank-deficient covariance products.
+        scale = np.max(np.abs(np.diag(values)), initial=0.0)
+        if scale == 0:
+            if np.any(values):
+                raise ValueError("Temporal aggregation covariance must be positive semidefinite.")
+        else:
+            regularized = np.array(values, dtype=np.float64, order="F")
+            regularized.flat[::len(regularized) + 1] += _PSD_TOLERANCE * scale
+            try:
+                cho_factor(regularized, overwrite_a=True, check_finite=False)
+            except np.linalg.LinAlgError as exc:
+                raise ValueError("Temporal aggregation covariance must be positive semidefinite.") from exc
+        functionals = reduction.functional_products
+        if functionals is not None and functionals.reduction_identity != reduction.identity:
+            raise ValueError("Country functional products belong to a different coherent reduction.")
+        unresolved = unresolved.copy(data=unresolved.values + values)
+        reduction = replace(reduction, unresolved_observation_covariance=unresolved)
+        if functionals is not None:
+            # Mass-conserving innovations only change the observation block of the joint covariance.
+            reduction = replace(reduction, functional_products=replace(functionals, reduction_identity=reduction.identity))
     rank_rule: WhitenedRankRule | None
     if aggregation_error_rank is None or isinstance(aggregation_error_rank, WhitenedRankRule):
         rank_rule = aggregation_error_rank
@@ -1202,12 +1235,17 @@ def prepare_co2_inputs(
         name="alpha_prior_covariance",
     )
     mapped = mapped.drop_vars(ALPHA_PRIOR_MARGINAL, errors="ignore")
+    floor = _checked_latent_correlation_floor(latent_correlation_floor)
+    if floor is not None and prior_marginal is None:
+        raise ValueError("latent_correlation_floor requires prior_marginal.")
     if prior_marginal is not None:
         if prior_marginal.dims != (reduced_state_dim,):
             raise ValueError("prior_marginal must use the reduction's retained-state dimension.")
         _require_same_axis(prior_marginal, reduced_state_dim, state_index, name="prior_marginal")
         marginal = _renamed(prior_marginal, {reduced_state_dim: state_dim}, name=ALPHA_PRIOR_MARGINAL)
-        mapped[ALPHA_PRIOR_MARGINAL] = marginal.copy(data=np.asarray(marginal.values, dtype=object).astype(str))
+        marginal = marginal.copy(data=np.asarray(marginal.values, dtype=object).astype(str))
+        marginal.attrs = {} if floor is None else {LATENT_CORRELATION_FLOOR: floor}
+        mapped[ALPHA_PRIOR_MARGINAL] = marginal
     mapped["fixed_prior_contribution"] = _borrow_without_axis_coordinates(
         _renamed(
             intercept,
@@ -1302,6 +1340,8 @@ def prepare_co2_inputs(
     metadata["aggregation_error_rank"] = (
         "whitened_spectrum" if isinstance(aggregation_error_rank, WhitenedRankRule) else aggregation_error_rank
     )
+    if temporal_aggregation_covariance is not None:
+        metadata["temporal_aggregation_error"] = "mass_conserving"
     if approximation is not None:
         metadata["aggregation_error"] = dict(approximation.diagnostics)
         if rank_selection:

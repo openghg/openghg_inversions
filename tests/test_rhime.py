@@ -2855,7 +2855,7 @@ def test_public_rhime_runners_follow_named_stage_order(
         assert actual is merged
         assert kwargs == {
             "split_by_sectors": multisector, "use_bc": False,
-            "flux_sources": config.data.flux_sources, "require_footprints": True,
+            "flux_sources": config.data.flux_sources,
         }
         calls.append("validate")
 
@@ -3203,7 +3203,6 @@ def test_public_stages_compose_as_complete_external_runner(monkeypatch: pytest.M
     basis_functions = basis_module.prepare_basis(
         site_data=filtered,
         runtime_flux=resolve_runtime_flux(merged.flux_data),
-        weighting_flux=merged.flux_data[setup.data.flux_sources[0]]["flux"],
         domain=setup.data.domain, start_date=setup.data.start_date,
         nbasis=setup.data.nbasis,
     )
@@ -5471,7 +5470,7 @@ def test_canonical_preparation_uses_basis_sensitivity_without_legacy_side_channe
             acquisition=AcquisitionFacts(),
         )
 
-    def fake_make_basis_functions(**kwargs: object) -> _SpyBasisFunctions:
+    def fake_prepare_basis(**kwargs: object) -> _SpyBasisFunctions:
         assert "return_basis_objects" not in kwargs
         site_data = kwargs["site_data"]
         assert isinstance(site_data, dict)
@@ -5492,7 +5491,7 @@ def test_canonical_preparation_uses_basis_sensitivity_without_legacy_side_channe
         "from_options",
         fake_acquire_merged_data,
     )
-    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_make_basis_functions)
+    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_prepare_basis)
     monkeypatch.setattr(rhime_preparation, "make_inv_inputs", fake_make_inv_inputs)
     prepared = prepare_inputs(
         species="ch4",
@@ -5533,7 +5532,7 @@ def test_canonical_preparation_matches_direct_sensitivity_inv_inputs(
             acquisition=AcquisitionFacts(),
         )
 
-    def fake_make_basis_functions(**kwargs: object) -> BasisFunctions:
+    def fake_prepare_basis(**kwargs: object) -> BasisFunctions:
         return basis_functions
 
     monkeypatch.setattr(
@@ -5541,7 +5540,7 @@ def test_canonical_preparation_matches_direct_sensitivity_inv_inputs(
         "from_options",
         fake_acquire_merged_data,
     )
-    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_make_basis_functions)
+    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_prepare_basis)
 
     prepared = prepare_inputs(
         species="ch4",
@@ -5752,7 +5751,7 @@ def test_canonical_preparation_normalises_averaging_period_to_site_count(
             acquisition=AcquisitionFacts(),
         )
 
-    def fake_make_basis_functions(**kwargs: object) -> _DynamicSpyBasisFunctions:
+    def fake_prepare_basis(**kwargs: object) -> _DynamicSpyBasisFunctions:
         return _DynamicSpyBasisFunctions()
 
     def fake_make_inv_inputs(fp_data: dict, sites: list[str], **kwargs: object) -> xr.Dataset:
@@ -5765,7 +5764,7 @@ def test_canonical_preparation_normalises_averaging_period_to_site_count(
         "from_options",
         fake_acquire_merged_data,
     )
-    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_make_basis_functions)
+    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_prepare_basis)
     monkeypatch.setattr(rhime_preparation, "make_inv_inputs", fake_make_inv_inputs)
 
     prepared = prepare_inputs(
@@ -5871,7 +5870,7 @@ def test_canonical_preparation_keeps_min_error_at_model_boundary(
             acquisition=AcquisitionFacts(),
         )
 
-    def fake_make_basis_functions(**kwargs: object) -> _DynamicSpyBasisFunctions:
+    def fake_prepare_basis(**kwargs: object) -> _DynamicSpyBasisFunctions:
         return _DynamicSpyBasisFunctions()
 
     def fake_make_inv_inputs(fp_data: dict, sites: list[str], **kwargs: object) -> xr.Dataset:
@@ -5884,7 +5883,7 @@ def test_canonical_preparation_keeps_min_error_at_model_boundary(
         "from_options",
         fake_acquire_merged_data,
     )
-    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_make_basis_functions)
+    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_prepare_basis)
     monkeypatch.setattr(rhime_preparation, "make_inv_inputs", fake_make_inv_inputs)
 
     prepare_inputs(
@@ -5976,7 +5975,7 @@ def test_canonical_preparation_filters_sites_before_basis_generation(
         assert "H" not in fp_data["TAC"]
         return {"TAC": fp_data["TAC"].isel(time=[1])}
 
-    def fake_make_basis_functions(**kwargs: object) -> _DynamicSpyBasisFunctions:
+    def fake_prepare_basis(**kwargs: object) -> _DynamicSpyBasisFunctions:
         nonlocal captured_basis_times
         site_data = kwargs["site_data"]
         assert isinstance(site_data, dict)
@@ -6008,7 +6007,7 @@ def test_canonical_preparation_filters_sites_before_basis_generation(
         fake_acquire_merged_data,
     )
     monkeypatch.setattr(rhime_preparation, "filtering", fake_filtering)
-    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_make_basis_functions)
+    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_prepare_basis)
     monkeypatch.setattr(rhime_preparation, "bc_sensitivity", fake_bc_sensitivity)
     monkeypatch.setattr(rhime_preparation, "make_inv_inputs", fake_make_inv_inputs)
 
@@ -6122,7 +6121,7 @@ def test_canonical_preparation_selects_daytime_before_errors_and_sensitivity(
             acquisition=AcquisitionFacts(),
         )
 
-    def fake_make_basis_functions(**kwargs: object) -> BasisFunctions:
+    def fake_prepare_basis(**kwargs: object) -> BasisFunctions:
         nonlocal basis_input
         site_data = kwargs["site_data"]
         assert isinstance(site_data, dict)
@@ -6149,7 +6148,7 @@ def test_canonical_preparation_selects_daytime_before_errors_and_sensitivity(
         "from_options",
         fake_acquire_merged_data,
     )
-    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_make_basis_functions)
+    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_prepare_basis)
     monkeypatch.setattr(rhime_preparation, "make_inv_inputs", fake_make_inv_inputs)
 
     prepare_inputs(
@@ -6209,7 +6208,7 @@ def test_canonical_preparation_filters_multisector_sites_before_basis_generation
         assert "H" not in fp_data["TAC"]
         return {"TAC": fp_data["TAC"].isel(time=[2])}
 
-    def fake_make_basis_functions(**kwargs: object) -> _DynamicSectorSpyBasisFunctions:
+    def fake_prepare_basis(**kwargs: object) -> _DynamicSectorSpyBasisFunctions:
         nonlocal captured_split_by_sectors
         site_data = kwargs["site_data"]
         assert isinstance(site_data, dict)
@@ -6234,7 +6233,7 @@ def test_canonical_preparation_filters_multisector_sites_before_basis_generation
         fake_acquire_merged_data,
     )
     monkeypatch.setattr(rhime_preparation, "filtering", fake_filtering)
-    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_make_basis_functions)
+    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_prepare_basis)
     monkeypatch.setattr(rhime_preparation, "make_inv_inputs", fake_make_inv_inputs)
 
     prepared = prepare_inputs(
@@ -6285,7 +6284,7 @@ def test_canonical_preparation_filters_loaded_basis_before_sensitivity(
             acquisition=AcquisitionFacts(),
         )
 
-    def fake_make_basis_functions(**kwargs: object) -> _DynamicSpyBasisFunctions:
+    def fake_prepare_basis(**kwargs: object) -> _DynamicSpyBasisFunctions:
         nonlocal captured_basis_times
         assert kwargs["basis_path"] == selected_basis_path
         site_data = kwargs["site_data"]
@@ -6312,7 +6311,7 @@ def test_canonical_preparation_filters_loaded_basis_before_sensitivity(
         "from_options",
         fake_acquire_merged_data,
     )
-    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_make_basis_functions)
+    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_prepare_basis)
     monkeypatch.setattr(rhime_preparation, "filtering", fake_filtering)
     monkeypatch.setattr(rhime_preparation, "make_inv_inputs", fake_make_inv_inputs)
 
@@ -6357,7 +6356,7 @@ def test_canonical_preparation_aligns_averaging_period_after_empty_site_drop(
             acquisition=AcquisitionFacts(),
         )
 
-    def fake_make_basis_functions(**kwargs: object) -> BasisFunctions:
+    def fake_prepare_basis(**kwargs: object) -> BasisFunctions:
         nonlocal captured_basis_sites
         site_data = kwargs["site_data"]
         assert isinstance(site_data, dict)
@@ -6374,7 +6373,7 @@ def test_canonical_preparation_aligns_averaging_period_after_empty_site_drop(
         "from_options",
         fake_acquire_merged_data,
     )
-    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_make_basis_functions)
+    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_prepare_basis)
     monkeypatch.setattr(rhime_preparation, "make_inv_inputs", fake_make_inv_inputs)
 
     prepared = prepare_inputs(
@@ -6414,7 +6413,7 @@ def test_canonical_preparation_rejects_all_sites_dropped_before_basis_generation
             acquisition=AcquisitionFacts(),
         )
 
-    def fake_make_basis_functions(**kwargs: object) -> BasisFunctions:
+    def fake_prepare_basis(**kwargs: object) -> BasisFunctions:
         raise AssertionError("Basis generation should not run when all sites are dropped.")
 
     monkeypatch.setattr(
@@ -6422,7 +6421,7 @@ def test_canonical_preparation_rejects_all_sites_dropped_before_basis_generation
         "from_options",
         fake_acquire_merged_data,
     )
-    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_make_basis_functions)
+    monkeypatch.setattr(preparation_helpers, "prepare_basis", fake_prepare_basis)
 
     with pytest.raises(ValueError, match="No sites remain"):
         prepare_inputs(
