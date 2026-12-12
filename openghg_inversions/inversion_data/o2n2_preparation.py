@@ -48,18 +48,20 @@ PER_MEG = "per meg"
 #: Amount units used for O2/N2 boundary and regional terms.
 AMOUNT_UNITS = "ppm"
 #: Observation attributes that may name the calibration scale.
-SCALE_ATTRS = ("scale", "calibration_scale")
+SCALE_ATTRS = ("scale", "calibration_scale", DELTA_O2_N2_ATTR_PREFIX + "scale")
 #: O2 boundary attribute naming the delta scale realised by the reference ratio.
 REFERENCE_SCALE_ATTR = DELTA_O2_N2_ATTR_PREFIX + "reference_scale"
 
 
 def _text(value: object, name: str) -> str:
+    """Require a nonempty metadata string."""
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{name} must be a non-empty string.")
     return value
 
 
 def _finite(value: object, name: str) -> float:
+    """Check a scalar configuration value without accepting booleans."""
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
         raise ValueError(f"{name} must be a finite number.")
     return float(value)
@@ -98,6 +100,7 @@ class DeltaScaleConversion:
         _finite(self.offset, "DeltaScaleConversion.offset")
 
     def to_record(self) -> dict[str, Any]:
+        """Return the conversion parameters and source as a JSON-ready mapping."""
         return {
             "source_scale": self.source_scale, "target_scale": self.target_scale,
             "slope": float(self.slope), "offset": float(self.offset), "units": PER_MEG, "source": self.source,
@@ -176,8 +179,8 @@ class N2MassBalance:
         if set(composition) != {"o2", "n2", "co2"}:
             raise ValueError("N2MassBalance.reference_composition needs exactly o2, n2 and co2 (mol/mol).")
         values = {name: _finite(value, f"reference_composition[{name!r}]") for name, value in composition.items()}
-        if any(value <= 0 for value in values.values()) or values["o2"] + values["co2"] >= 1:
-            raise ValueError("N2MassBalance.reference_composition must be positive mol/mol fractions.")
+        if any(value <= 0 for value in values.values()) or math.fsum(values.values()) > 1:
+            raise ValueError("N2MassBalance.reference_composition must be positive fractions summing to at most one.")
         object.__setattr__(self, "reference_composition", values)
         _text(self.source, "N2MassBalance.source")
 
@@ -226,28 +229,42 @@ class DeltaO2N2Preparation:
 
 @dataclass(frozen=True)
 class ResolvedDeltaO2N2:
-    """Checked declaration and the scale facts recorded with a prepared site."""
+    """Checked declaration and preparation metadata for a site.
+
+    Attributes:
+        declaration: Observable on the target scale.
+        reference_scale: Scale realised by the boundary ratio.
+        observation_scale: Original observation scale.
+        conversion: Transformation applied to the measured values, if required.
+        reference_composition: Mole fractions used by the mass-balance policy.
+    """
 
     declaration: DeltaO2N2Declaration
     reference_scale: str
     observation_scale: str
     conversion: DeltaScaleConversion | None
+    reference_composition: Mapping[str, float] | None = None
 
     def provenance(self) -> dict[str, Any]:
-        return {
+        """Return JSON-ready scale, conversion and nitrogen preparation details."""
+        record = {
             **self.declaration.to_provenance(),
             "reference_scale": self.reference_scale,
             "observation_scale": self.observation_scale,
             "scale_conversion": None if self.conversion is None else self.conversion.to_record(),
         }
+        if self.reference_composition is not None:
+            record["reference_composition"] = dict(self.reference_composition)
+        return record
 
 
 def _one(values: Mapping[str, object], name: str) -> object | None:
+    """Resolve agreeing scalar declarations, including NumPy attributes from NetCDF."""
     present = {key: value for key, value in values.items() if value is not None}
-    distinct = {repr(value) for value in present.values()}
-    if len(distinct) > 1:
+    first = next(iter(present.values()), None)
+    if any(value != first for value in present.values()):
         raise ValueError(f"Conflicting {name}: {present}.")
-    return next(iter(present.values()), None)
+    return first
 
 
 def resolve_delta_o2_n2(
@@ -315,6 +332,12 @@ def resolve_delta_o2_n2(
     observation_scale = _text(observation_scale, "observation scale")
     conversion = options.scale_conversion
     if observation_scale == reference_scale:
+        ratio_attr = DELTA_O2_N2_ATTR_PREFIX + "reference_ratio"
+        _one({
+            "reference": ratio,
+            "observation metadata": observations.attrs.get(ratio_attr),
+            primary: observations[primary].attrs.get(ratio_attr),
+        }, "delta(O2/N2) reference ratios")
         if conversion is not None:
             raise ValueError("scale_conversion was given, but the observation and reference scales match.")
     elif (
@@ -330,14 +353,11 @@ def resolve_delta_o2_n2(
         reference_ratio=_finite(ratio.item() if hasattr(ratio, "item") else ratio, "reference ratio"),
         reference_ratio_source=ratio_source,
         units=PER_MEG,
-        n2_policy=f"{options.n2.label}: {_n2_source(options.n2)}",
+        n2_policy=f"{options.n2.label}: {options.n2.source}",
         scale=reference_scale,
     )
-    return ResolvedDeltaO2N2(declaration, reference_scale, observation_scale, conversion)
-
-
-def _n2_source(policy: N2Policy) -> str:
-    return policy.source
+    composition = options.n2.reference_composition if isinstance(options.n2, N2MassBalance) else None
+    return ResolvedDeltaO2N2(declaration, reference_scale, observation_scale, conversion, composition)
 
 
 def convert_delta_observations(
@@ -364,10 +384,12 @@ def convert_delta_observations(
         value = result[name]
         if conversion is not None:
             value = value * conversion.slope + conversion.offset if name == "mf" else value * conversion.slope
-        result[name] = value.assign_attrs({**result[name].attrs, "units": PER_MEG})
+        scales = {key: resolved.reference_scale for key in SCALE_ATTRS if key in result[name].attrs}
+        result[name] = value.assign_attrs({**result[name].attrs, **scales, "units": PER_MEG})
     result["mf"].attrs.update(resolved.declaration.to_attrs())
     result.attrs.update(resolved.declaration.to_attrs())
     if conversion is not None:
+        result.attrs.update({key: resolved.reference_scale for key in SCALE_ATTRS if key in result.attrs})
         result.attrs["delta_preparation_original_scale"] = conversion.source_scale
     return result
 
@@ -380,6 +402,7 @@ def _ppm(values: xr.DataArray, context: str) -> xr.DataArray:
 
 
 def _at_releases(series: xr.DataArray, release_times: xr.DataArray, context: str) -> xr.DataArray:
+    """Select exact release timestamps and convert their mole fractions to ppm."""
     try:
         return _ppm(series, context).sel(time=release_times)
     except KeyError as exc:
@@ -392,14 +415,12 @@ def _boundary_operands(
     """Return per-cell anomaly/mass operands, the mixed parcel (ppm) and the numerical centre."""
     from ._boundary import baseline_reference_sensitivities
 
-    # Numerical centring only: the mixed parcel and delta are invariant to it.
-    first = boundary["vmr_n"].isel({dim: 0 for dim in boundary["vmr_n"].dims})
-    centre = float(first.values)
-    if not math.isfinite(centre):
-        raise ValueError(f"{species} boundary curtains must be finite.")
+    # Numerical centres cancel in the mixed parcel. Keep them near atmospheric
+    # values without reading an arbitrary (possibly unused) curtain cell.
+    centre = 0.21 if species == "o2" else 0.78
     operands = baseline_reference_sensitivities(
         boundary, footprint, species=species, reference=centre,
-        reference_units=boundary["vmr_n"].attrs["units"], mass_tolerance=mass_tolerance,
+        reference_units="mol/mol", mass_tolerance=mass_tolerance,
         bc_time_method=bc_time_method,  # type: ignore[arg-type]
     )
     scale = mole_fraction_unit_scale(operands.bc_reference.attrs["units"], context=f"{species} boundary") / 1e-6
@@ -412,6 +433,17 @@ def _boundary_operands(
         **{f"mass_{direction}": operands[f"bc_mass_{direction}"] for direction in "nesw"},
     })
     return result, parcel.assign_attrs(units=AMOUNT_UNITS), reference
+
+
+def _positive_parcel(parcel: xr.DataArray, species: str) -> xr.DataArray:
+    """Validate mixed amounts blockwise so Dask-backed parcels stay lazy."""
+    def check(values: np.ndarray) -> np.ndarray:
+        """Reject invalid denominators before evaluating the ratio or gains."""
+        if not np.isfinite(values).all() or (values <= 0).any():
+            raise ValueError(f"Mixed {species} mole fractions must be finite and positive.")
+        return values
+
+    return xr.apply_ufunc(check, parcel, dask="parallelized", output_dtypes=[parcel.dtype])
 
 
 def delta_boundary(
@@ -464,6 +496,8 @@ def delta_boundary(
         composition = n2.reference_composition
         share = composition["n2"] / (1.0 - composition["o2"] - composition["co2"])
         n2_b = share * (1e6 - o2_b - co2)
+    o2_b = _positive_parcel(o2_b, "O2")
+    n2_b = _positive_parcel(n2_b, "N2")
     ratio = (o2_b / n2_b) / reference_ratio
     delta_b = 1e6 * (ratio - 1.0)
     k_o2 = 1e6 * ratio / o2_b
@@ -487,9 +521,19 @@ def delta_boundary(
 def exact_delta(
     boundary: xr.Dataset, regional_o2: xr.DataArray, regional_n2: xr.DataArray, reference_ratio: float,
 ) -> xr.DataArray:
-    """Exact delta (per meg) after adding regional amounts (ppm) to the mixed parcel."""
+    """Calculate exact delta after adding regional amounts to the mixed parcel.
+
+    Args:
+        boundary: Mixed O₂ and N₂ mole fractions from ``delta_boundary``.
+        regional_o2: Total regional O₂ response in ppm at each release.
+        regional_n2: Total regional N₂ response in ppm at each release.
+        reference_ratio: O₂/N₂ mole ratio defining the target scale.
+
+    Returns:
+        The combined prior response in per meg on the native releases.
+    """
     o2 = boundary.o2_boundary + regional_o2
-    n2 = boundary.n2_boundary + regional_n2
+    n2 = _positive_parcel(boundary.n2_boundary + regional_n2, "N2")
     return (1e6 * ((o2 / n2) / reference_ratio - 1.0)).assign_attrs(units=PER_MEG)
 
 
@@ -498,7 +542,15 @@ def centered_delta_boundary(boundary: xr.Dataset, reference: float) -> xr.Datase
 
     ``bc_anomaly = bc - reference * mass``, so ``anomaly + reference * mass``
     restores the absolute terms.
+
+    Args:
+        boundary: Mixed boundary terms from ``delta_boundary``.
+        reference: Finite centring value in per meg.
+
+    Returns:
+        Directional anomalies, masses and the scalar reference.
     """
+    reference = _finite(reference, "Boundary reference")
     result = {
         f"bc_anomaly_{direction}": (boundary[f"bc_{direction}"] - reference * boundary[f"bc_mass_{direction}"])
         .assign_attrs(units=PER_MEG)

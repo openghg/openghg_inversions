@@ -7,6 +7,8 @@ mixed parcel, and regional O2 amounts are scaled by
 ``k_O = 1e6 (R_b / R) / x_O2_b``.
 """
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -30,6 +32,7 @@ HEIGHT = [500.0, 1500.0]
 
 
 def _curtains(rng, base, spread, units="mol/mol"):
+    """Make directional hourly boundary fields with independent cell perturbations."""
     bc = xr.Dataset(coords={"lat": LAT, "lon": LON, "height": HEIGHT, "time": TIMES}, attrs={"time_period": "1 hour"})
     for direction in "nesw":
         edge = "lon" if direction in "ns" else "lat"
@@ -40,6 +43,7 @@ def _curtains(rng, base, spread, units="mol/mol"):
 
 @pytest.fixture
 def delta_inputs():
+    """Build a four-release site with O₂ and N₂ curtains and two flux sources."""
     rng = np.random.default_rng(1137)
     weights = rng.uniform(0.1, 1.0, (4, 2, 2, len(TIMES)))
     weights /= weights.sum(axis=(0, 1, 2), keepdims=True)
@@ -77,6 +81,7 @@ def delta_inputs():
 
 
 def _options(n2_curtains, **kwargs):
+    """Apply individual overrides to the test reference scale and N₂ policy."""
     values = {
         "n2": N2Curtain(n2_curtains, "test TM5 N2 curtains"),
         "mass_tolerance": 1e-9,
@@ -90,6 +95,7 @@ def _options(n2_curtains, **kwargs):
 
 
 def _prepare(obs, fp, flux, o2, options, **kwargs):
+    """Prepare integrated δ rows on the fixture grid."""
     return prepare_surface_site(
         obs, fp, flux, species="o2", transport={source: "integrated" for source in flux},
         boundary_data=o2, delta_o2_n2=options, **kwargs,
@@ -130,6 +136,27 @@ def test_boundary_delta_gain_and_sensitivity_match_prototype(delta_inputs):
     assert float(abs(site.mf_mod + site.bc_mod - site.mf_mod_exact).max()) < 0.01
 
 
+def test_mean_age_lags_both_curtains_before_forming_delta(delta_inputs):
+    """Lag N₂ along with O₂, even when the N₂ change is only one part per million."""
+    obs, fp, flux, o2, n2 = delta_inputs
+    # Each release samples the field from one hour earlier.
+    for direction in "nesw":
+        fp[f"mean_age_particles_{direction}"] = xr.ones_like(
+            fp[f"particle_locations_{direction}"]
+        ).assign_attrs(units="hours")
+    previous = TIMES - pd.Timedelta("1h")
+    lagged_o2 = o2.assign_coords(time=previous)
+    lagged_n2 = n2.assign_coords(time=previous)
+    lagged = _prepare(obs, fp, flux, lagged_o2, _options(lagged_n2), bc_time_method="mean_age")
+    expected_o2 = _prototype_boundary(fp, o2)
+    expected_n2 = _prototype_boundary(fp, n2)
+    np.testing.assert_allclose(lagged.o2_boundary, expected_o2, rtol=1e-12)
+    np.testing.assert_allclose(lagged.n2_boundary, expected_n2, rtol=1e-12)
+    np.testing.assert_allclose(
+        lagged.bc_mod, 1e6 * (expected_o2 / expected_n2 / R_CORSO - 1), rtol=0, atol=1e-8,
+    )
+
+
 def test_declaration_is_written_by_preparation_and_round_trips(delta_inputs):
     obs, fp, flux, o2, n2 = delta_inputs
     site = _prepare(obs, fp, flux, o2, _options(n2))
@@ -141,9 +168,9 @@ def test_declaration_is_written_by_preparation_and_round_trips(delta_inputs):
         scale="SIO2017",
     )
     assert DeltaO2N2Declaration.from_attrs(site.attrs, units="per meg") == declaration
-    import json
-
-    record = json.loads(site.attrs["o2_observable"])
+    observable = json.loads(site.attrs["o2_observable"])
+    assert DeltaO2N2Declaration.from_provenance({"o2_observable": observable}) == declaration
+    record = json.loads(site.attrs["delta_preparation"])
     assert record["observation_scale"] == "SIO2017" and record["scale_conversion"] is None
     assert json.loads(site.attrs["delta_preparation_n2_sources"]) == ["ocean_n2"]
 
@@ -184,6 +211,9 @@ def test_n2_policies(delta_inputs):
     composition = {"o2": 0.20946, "n2": 0.78084, "co2": 400e-6}
     co2 = xr.DataArray(np.full(len(TIMES), 410.0), dims="time", coords={"time": TIMES}, attrs={"units": "ppm"})
     balance = _prepare(obs, fp, flux, o2, _options(n2, n2=N2MassBalance(co2, composition, "test composition")))
+    assert json.loads(balance.attrs["delta_preparation"])["reference_composition"] == composition
+    with pytest.raises(ValueError, match="summing to at most one"):
+        N2MassBalance(co2, dict(composition, n2=0.8), "invalid composition")
     share = composition["n2"] / (1 - composition["o2"] - composition["co2"])
     np.testing.assert_allclose(balance.n2_boundary, share * (1e6 - balance.o2_boundary - 410.0), rtol=1e-12)
     with pytest.raises(ValueError, match="cover every footprint release"):
@@ -192,12 +222,61 @@ def test_n2_policies(delta_inputs):
 
 def test_scale_conversion_is_applied_to_observations_and_errors(delta_inputs):
     obs, fp, flux, o2, n2 = delta_inputs
+    obs.o2.attrs["scale"] = "SIO2017"
+    obs.o2_variability.attrs["calibration_scale"] = "SIO2017"
     conversion = DeltaScaleConversion("SIO2017", "TM5", slope=1.001, offset=-43.0, source="test")
     site = _prepare(obs, fp, flux, o2, _options(n2, reference_scale="TM5", scale_conversion=conversion))
     np.testing.assert_allclose(site.mf, obs.o2 * 1.001 - 43.0)
     np.testing.assert_allclose(site.mf_variability, obs.o2_variability * 1.001)
     assert site.mf.attrs["delta_o2_n2_scale"] == "TM5"
+    assert site.attrs["calibration_scale"] == site.mf.attrs["scale"] == "TM5"
+    assert site.mf_variability.attrs["calibration_scale"] == "TM5"
+    assert obs.attrs["calibration_scale"] == obs.o2.attrs["scale"] == "SIO2017"
     assert site.attrs["delta_preparation_original_scale"] == "SIO2017"
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, np.nan])
+def test_station_parcel_must_be_positive_and_finite(delta_inputs, value):
+    """Check the denominator when a lazy station block is consumed."""
+    obs, fp, flux, o2, n2 = delta_inputs
+    series = xr.DataArray(np.full(len(TIMES), value), coords={"time": TIMES}, attrs={"units": "ppm"})
+    station = N2Station(series.chunk(time=2), "test series")
+    site = _prepare(obs, fp, flux, o2, _options(n2, n2=station))
+    assert site.delta_boundary.chunks is not None
+    with pytest.raises(ValueError, match="N2 mole fractions"):
+        site.delta_boundary.compute()
+
+
+def test_delta_curtains_stay_lazy_and_skip_unused_times(delta_inputs):
+    """No initial centring read may force a curtain or inspect an unused time."""
+    from dask.callbacks import Callback
+
+    obs, fp, flux, o2, n2 = delta_inputs
+    earlier = o2.isel(time=[0]).assign_coords(time=[TIMES[0] - pd.Timedelta("1h")]) * np.nan
+    curtain = xr.concat([o2, earlier], dim="time").sortby("time").chunk(time=1)
+    tasks = []
+    with Callback(pretask=lambda key, *_: tasks.append(key)):
+        site = _prepare(obs, fp, flux, curtain, _options(n2))
+    assert not tasks
+    assert np.isfinite(site.delta_boundary.compute()).all()
+
+
+def test_delta_metadata_compares_numerical_ratios_and_rejects_conflicts(delta_inputs):
+    """A NetCDF scalar agrees with an equal Python float on the same scale."""
+    obs, fp, flux, o2, n2 = delta_inputs
+    o2 = o2.assign_attrs(delta_o2_n2_reference_ratio=np.float64(R_CORSO))
+    _prepare(obs, fp, flux, o2, _options(n2))
+    obs.o2.attrs["delta_o2_n2_reference_ratio"] = 0.25
+    with pytest.raises(ValueError, match="Conflicting delta"):
+        _prepare(obs, fp, flux, o2, _options(n2))
+
+
+def test_delta_reference_must_be_finite(delta_inputs):
+    """A nonfinite centre cannot define a recoverable boundary."""
+    obs, fp, flux, o2, n2 = delta_inputs
+    with pytest.raises(ValueError, match="finite"):
+        _prepare(obs, fp, flux, o2, _options(n2), boundary_representation="centered",
+                 boundary_reference=np.nan, boundary_reference_units="per meg")
 
 
 @pytest.mark.parametrize(
@@ -207,6 +286,7 @@ def test_scale_conversion_is_applied_to_observations_and_errors(delta_inputs):
         ({"options": {"reference_scale": None}}, "Declare the delta scale"),
         ({"options": {"reference_scale": "TM5"}}, "supply a DeltaScaleConversion"),
         ({"options": {"observation_scale": "SIO2023"}}, "Conflicting observation calibration scales"),
+        ({"obs_attrs": {"delta_o2_n2_scale": "SIO2023"}}, "Conflicting observation calibration scales"),
         ({"obs_attrs": {"calibration_scale": None}}, "calibration scale"),
         ({"obs_attrs": {"observable": "mole_fraction"}}, "observable 'mole_fraction'"),
         ({"obs_units": "ppm"}, "must be in per meg"),
@@ -250,6 +330,7 @@ def test_undeclared_per_meg_observations_are_rejected(delta_inputs):
 
 
 def _flask_obs(starts, ends, values):
+    """Build discrete observations with explicit fill bounds."""
     return xr.Dataset(
         {
             "co2": ("time", values, {"units": "ppm"}),
@@ -331,7 +412,7 @@ def test_delta_site_prepares_linked_inputs_with_per_meg_boundary(delta_inputs):
     labels = inputs["o2_observations"]["o2_measure"]
     rows = {"o2_measure": labels}
     inputs["o2_observations"] = xr.DataArray(site.mf.values, dims="o2_measure", coords=rows, attrs=site.mf.attrs)
-    inputs["o2_prior_forward_mean"] = xr.DataArray((site.mf_mod + site.bc_mod).values, dims="o2_measure", coords=rows)
+    inputs["o2_prior_forward_mean"] = xr.DataArray(site.mf_mod.values, dims="o2_measure", coords=rows)
     totals = xr.concat(
         [site[f"bc_{d}"].sum([dim for dim in site[f"bc_{d}"].dims if dim != "time"]) for d in "nesw"],
         dim=xr.IndexVariable("boundary", list("nesw")),
@@ -345,6 +426,11 @@ def test_delta_site_prepares_linked_inputs_with_per_meg_boundary(delta_inputs):
     assert record["reference_ratio"] == R_CORSO and record["scale"] == "SIO2017"
     assert record["n2_policy"] == "curtain: test TM5 N2 curtains"
     assert prepared.boundary_sensitivity["o2"].attrs["units"] == "per meg"
+    tree = prepared.to_datatree()
+    type(prepared).from_datatree(tree)
+    tree["o2_boundary/boundary_sensitivity"].attrs["units"] = "ppm"
+    with pytest.raises(ValueError, match="o2 boundary sensitivity units"):
+        type(prepared).from_datatree(tree)
     units = prepared.observations["observation_units"].values
     assert sorted(set(units.tolist())) == ["per meg", "ppm"]
 
@@ -361,6 +447,10 @@ def test_delta_site_prepares_linked_inputs_with_per_meg_boundary(delta_inputs):
     }))
     scale, boundary = pm.draw([model["o2_bc"], model["boundary_concentration"]], draws=2, random_seed=1137)
     is_o2 = prepared.observations["species"].values == "o2"
+    regional = prepared.fixed_prior_contribution.values[is_o2] + xr.dot(
+        prepared.o2_sensitivity, prepared.retained_prior.mean, dim=prepared.retained_prior.state_dim,
+    ).values
+    np.testing.assert_allclose(regional + totals.sum("boundary").values, site.mf_mod + site.bc_mod, atol=1e-8)
     np.testing.assert_array_equal(boundary[:, ~is_o2], 0.0)
     np.testing.assert_allclose(boundary[:, is_o2], scale @ totals.transpose("boundary", "time").values, rtol=1e-5)
 

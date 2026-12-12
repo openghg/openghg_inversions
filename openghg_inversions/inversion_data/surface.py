@@ -172,6 +172,8 @@ def _align_flask(obs: xr.Dataset, fp: xr.Dataset) -> tuple[xr.Dataset, xr.Datase
     """
     times = _regular_footprint_times(fp)
     step = times[1] - times[0]
+    if not ((times[1:] - times[:-1]) == step).all():
+        raise ValueError("Flask sampling requires fixed-duration site footprint intervals.")
     bounds = []
     for name in ("fill_start", "fill_end"):
         if name not in obs or obs[name].dims != ("time",) or not np.issubdtype(obs[name].dtype, np.datetime64):
@@ -354,13 +356,29 @@ def _select_native_footprint(footprint: xr.Dataset, aligned_obs: xr.Dataset, *, 
     return _native_releases(footprint, aligned_obs)
 
 
-def _select_flask_footprint(footprint: xr.Dataset, native_site_fp: xr.Dataset, *, source: str) -> xr.Dataset:
-    """Select a source footprint's releases at the flask-weighted site releases."""
-    _regular_footprint_times(footprint)
-    try:
-        return footprint.sel(time=native_site_fp.time.values)
-    except KeyError as exc:
-        raise ValueError(f"Footprint source {source!r} must contain every flask-weighted site release.") from exc
+def _select_flask_footprint(
+    footprint: xr.Dataset, native_site_fp: xr.Dataset, *, source: str, mode: TransportMode, step: pd.Timedelta,
+) -> xr.Dataset:
+    """Select source releases on the same intervals as the flask weights.
+
+    Integrated products need only the weighted releases. Time-resolved convolution
+    needs a regular span of at least two releases to determine its time grid.
+    """
+    times = _regular_footprint_times(footprint)
+    positions = times.get_indexer(native_site_fp.indexes["time"])
+    if (positions < 0).any() or not ((times[1:] - times[:-1]) == step).all():
+        raise ValueError(f"Footprint source {source!r} must match the site's flask release times and cadence.")
+    if mode == "integrated":
+        return footprint.isel(time=positions)
+
+    first, last = positions[0], positions[-1]
+    if first == last:
+        # Prefer a neighbour in the same month so the residual uses the same flux support.
+        if last + 1 < len(times) and (first == 0 or times[last + 1].month == times[last].month):
+            last += 1
+        else:
+            first -= 1
+    return footprint.isel(time=slice(first, last + 1))
 
 
 def prepare_surface_site(
@@ -449,7 +467,9 @@ def prepare_surface_site(
             ``"flask"`` rows need datetime ``fill_start`` and ``fill_end``; they
             are not averaged, are labelled by the footprint interval holding
             the fill midpoint, and take overlap-weighted native transport
-            (``footprint_weight`` in the output). Flask rows do not support
+            (``footprint_weight(time, footprint_time)`` in the output).
+            Source footprints must match the site's release grid across the
+            sampled intervals. Flask rows do not support
             ``retain_temporal_footprints``.
 
     Returns:
@@ -461,13 +481,14 @@ def prepare_surface_site(
         Explicit centered output instead contains ``bc_anomaly_n/e/s/w``,
         dimensionless ``bc_mass_n/e/s/w`` and scalar ``bc_reference``.
         ``bc_mod(time)`` is the absolute unit-factor contribution in both cases.
-        Delta(O2/N2) output adds ``delta_boundary``, ``o2_boundary`` and
+        Delta(O2/N2) output adds ``delta_boundary`` (per meg), ``o2_boundary`` and
         ``n2_boundary`` (ppm), the gains ``o2_per_meg_gain``/``n2_per_meg_gain``,
         the exact prior ``mf_mod_exact`` (boundary plus regional, per meg) for
         checking the linearisation, and the OGI-written declaration in ``mf``
-        and site attributes plus ``o2_observable`` provenance. Concentrations use output
-        units. Non-time spatial axis order follows labelled inputs; ``time`` is
-        last. Payloads stay lazy where supported; inputs are never mutated.
+        and site attributes. The ``o2_observable`` record declares the observable
+        and ``delta_preparation`` records the scales and any conversion. Spatial
+        arrays preserve labelled order with ``time`` last. Payloads stay lazy
+        where supported and inputs are never mutated.
 
     Raises:
         ValueError: Unsupported platform/species/transport, incompatible labelled
@@ -560,13 +581,20 @@ def prepare_surface_site(
         obs, site_footprint_view, roles=roles, output_units=output_units,
         delta=resolved_delta, sampling=sampling,
     )
-    native_footprints = {
-        source: native_site_fp if value is site_footprint_view else (
-            _select_flask_footprint(value, native_site_fp, source=source) if sampling == "flask"
+    if sampling == "flask":
+        times = site_footprint_view.indexes["time"]
+        native_footprints = {
+            source: _select_flask_footprint(
+                value, native_site_fp, source=source, mode=transport[source], step=times[1] - times[0],
+            )
+            for source, value in source_footprint_views.items()
+        }
+    else:
+        native_footprints = {
+            source: native_site_fp if value is site_footprint_view
             else _select_native_footprint(value, aligned_obs, source=source)
-        )
-        for source, value in source_footprint_views.items()
-    }
+            for source, value in source_footprint_views.items()
+        }
     site = _surface_site_responses(
         aligned_obs, site_fp, native_site_fp, native_footprints, flux_views,
         species=species, transport=transport, boundary_view=boundary_view,
@@ -713,6 +741,9 @@ def _surface_site_responses(
             else:
                 resolved_fp = aligned_fp[["fp_time_resolved", "fp_residual"]]
             response = resolved(resolved_fp, flux)
+            if flask_weights is not None:
+                # Apply the native gains and fill weights only to contributing releases.
+                response = response.sel(time=native_site_fp.time.values)
             if retain_temporal_footprints and id(aligned_fp) not in footprint_positions:
                 if not aligned_fp.indexes["time"].equals(obs_times):
                     raise ValueError("Temporal aggregation error requires one native footprint per observation bin.")
@@ -731,7 +762,7 @@ def _surface_site_responses(
                 temporal_sources[source] = footprint_positions[id(aligned_fp)]
         if native_delta is not None and delta_options is not None:
             # O2/N2 amounts per mole of arriving air, then the per-release per-meg gain, applied once.
-            if not aligned_fp.indexes["time"].equals(native_site_fp.indexes["time"]):
+            if not response.indexes["time"].equals(native_site_fp.indexes["time"]):
                 raise ValueError("delta(O2/N2) source footprints must share the site's native releases.")
             amount = _convert(response, AMOUNT_UNITS)
             tracer = "n2" if source in delta_options.n2_sources else "o2"
@@ -802,7 +833,8 @@ def _surface_site_responses(
         site["mf_mod_exact"] = observation_means(exact.rename("exact").to_dataset()).exact.assign_attrs(
             units=PER_MEG, long_name="exact prior delta(O2/N2): boundary plus regional, before linearisation",
         )
-        site.attrs["o2_observable"] = json.dumps(delta.provenance(), sort_keys=True)
+        site.attrs["o2_observable"] = json.dumps(delta.declaration.to_provenance(), sort_keys=True)
+        site.attrs["delta_preparation"] = json.dumps(delta.provenance(), sort_keys=True)
         site.attrs["delta_preparation_n2_sources"] = json.dumps(sorted(delta_options.n2_sources))
         site.attrs["delta_preparation_gain"] = (
             "k_O = 1e6 (R_b/R)/x_O2_b and k_N = -1e6 (R_b/R)/x_N2_b per meg per ppm, on each native release "
@@ -872,7 +904,10 @@ def _surface_site_responses(
             for value in absolute.values()
         ]
         site["bc_mod"] = sum(directional_totals[1:], start=directional_totals[0]).assign_attrs(units=units)
-    return site.transpose(..., "time")
+    site = site.transpose(..., "time")
+    if flask_weights is not None:
+        site["footprint_weight"] = flask_weights
+    return site
 
 
 def check_bc_time_method(bc_time_method: object, *, use_bc: bool) -> None:

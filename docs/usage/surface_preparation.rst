@@ -1,11 +1,11 @@
 Surface CO₂/O₂ preparation pilot
 ================================
 
-The experimental ``prepare_surface_site`` producer calculates continuous-surface
-CO₂ and O₂ responses without constructing ``ModelScenario``. Existing acquisition
-defaults remain available. The pilot supports O₂ mole fractions; it does not
-convert per-meg or APO observations. Column, satellite and flask preparation
-continue to use their existing owners.
+The experimental ``prepare_surface_site`` producer calculates CO₂ and O₂
+responses for continuous observations and discrete flask fills without
+constructing ``ModelScenario``. It supports O₂ mole fractions and explicitly
+declared δ(O₂/N₂) in per meg. APO remains unsupported. Existing acquisition
+defaults and the column and satellite preparation paths are unchanged.
 
 Dependency and precision
 ------------------------
@@ -153,6 +153,8 @@ row needs datetime ``fill_start`` and ``fill_end``; the platform must be
   interval containing it.
 - Source products and boundary operands are formed on those native releases
   and then weighted, exactly as continuous rows are formed before averaging.
+  Each source must use the site's release times and fixed interval length.
+  Time-resolved convolution retains regular support between sampled releases.
   The weights are returned as ``footprint_weight(time, footprint_time)``.
 - The fill must lie inside the footprint record, and two rows may not share a
   label. Flask rows do not support ``retain_temporal_footprints``.
@@ -185,14 +187,16 @@ forms δ itself:
    observation averaging; sources listed in ``n2_sources`` use
    ``k_N = -1e6 (R_b/R) / x_N2,b``. CO₂ exchange cancels.
 5. **Declaration.** The prepared ``mf`` and site attributes carry the
-   ``DeltaO2N2Declaration`` that OGI wrote, and ``o2_observable`` records the
-   scales and any conversion. ``prepare_co2_o2_inputs`` reads it from the O₂
-   observations' attributes.
+   ``DeltaO2N2Declaration`` that ``prepare_co2_o2_inputs`` reads from the
+   observations. The JSON in ``o2_observable`` contains the same declaration.
+   The separate ``delta_preparation`` record includes the original and target
+   scales, any conversion and the composition used for mass balance.
 
 The exact prior δ, ``mf_mod_exact``, is kept beside the linear
-``mf_mod + bc_mod`` so the linearisation can be checked. Linked boundaries may
-be in mixed units (ppm CO₂, per-meg O₂), so boundary δ need not be folded into
-the intercept.
+``mf_mod + bc_mod`` so the linearisation can be checked. When supplying
+boundary sensitivity separately, pass only ``mf_mod`` as the O₂ prior forward
+mean to count the boundary once. Each channel uses its own units, for example
+ppm for CO₂ and per meg for O₂.
 
 Retrieval and retained native flux
 ----------------------------------

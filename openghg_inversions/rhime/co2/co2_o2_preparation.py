@@ -543,6 +543,8 @@ def _validate_prepared_inputs(prepared: Co2O2PreparedInputs) -> None:
         raise ValueError("boundary_sensitivity must be keyed only by co2 and o2.")
     for channel, boundary in prepared.boundary_sensitivity.items():
         native = native_observations[channel]
+        if boundary.attrs.get("units") != channel_units[channel]:
+            raise ValueError(f"{channel} boundary sensitivity units must match its channel units.")
         if boundary.ndim != 2 or boundary.dims[0] != native.dims[0]:
             raise ValueError(
                 f"{channel} boundary sensitivity requires native observation rows and one state axis."
