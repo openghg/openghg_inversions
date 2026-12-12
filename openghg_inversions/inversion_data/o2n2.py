@@ -102,6 +102,14 @@ class DeltaO2N2Declaration:
                 record[name] = getattr(self, name)
         return record
 
+    def to_attrs(self) -> dict[str, Any]:
+        """Return O2 observation attributes that :meth:`from_attrs` reads back."""
+        attrs: dict[str, Any] = {O2_OBSERVABLE_ATTR: DELTA_O2_N2}
+        for name in _DECLARATION_FIELDS:
+            if getattr(self, name) is not None:
+                attrs[DELTA_O2_N2_ATTR_PREFIX + name] = getattr(self, name)
+        return attrs
+
     @classmethod
     def from_attrs(cls, attrs: Mapping[str, Any], *, units: str) -> DeltaO2N2Declaration | None:
         """Read a declaration from attributes on the O2 observations.

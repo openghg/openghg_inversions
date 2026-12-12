@@ -466,9 +466,10 @@ Mixed channel units (for example ppm CO2 with per-meg O2) support the
 fixed-error likelihood and fixed OU. Fixed OU amplitudes must then be a
 mapping keyed by species and site (``"co2:MHD"``, ``"o2:MHD"``), each value in
 its own channel's units; a nonzero scalar amplitude is rejected because it
-would mean different things on each channel. Inferred OU amplitudes and
-fitted linked boundary corrections still require common channel units, so a
-per-meg run uses fixed amplitudes and no linked boundaries.
+would mean different things on each channel. Inferred OU amplitudes still
+require common channel units, so a per-meg run uses fixed amplitudes. Linked
+boundaries may differ in units: each channel's boundary transport, and any
+unit-bearing boundary prior, is in its own channel's units.
 
 With the current PyMC 6/Numba backend, native multivariate-normal predictive
 draws require ``floatX=float64`` in ``PYTENSOR_FLAGS`` before starting Python or

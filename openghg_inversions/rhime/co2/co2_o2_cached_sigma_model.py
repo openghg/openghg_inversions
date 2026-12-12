@@ -124,7 +124,7 @@ def build_co2_o2_cached_sigma_model(
             with the same meanings as the CO2 offset component. Each channel's
             offset is in that channel's units and is zero on the other channel,
             so offsets allow mixed units (for example ppm CO2 and per-meg O2).
-            Boundary terms still require identical channel units.
+            Boundary terms are likewise in each channel's own units.
         output_dim: Joint observation dimension used by the likelihood.
         tau_hours: Fixed OU timescale in hours, scalar or mapping keyed
             by ``co2:SITE``/``o2:SITE``.

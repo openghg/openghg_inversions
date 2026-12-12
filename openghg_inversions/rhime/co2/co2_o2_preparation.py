@@ -538,13 +538,16 @@ def _validate_prepared_inputs(prepared: Co2O2PreparedInputs) -> None:
         raise ValueError(
             "Aggregation covariance observation_units_cov must match prepared observation units."
         )
+    timing = _linked_boundary_timing(prepared.boundary_sensitivity, prepared.boundary_operands, prepared.provenance)
+    if timing != prepared.provenance.get("bc_time_method"):
+        raise ValueError("Saved provenance is missing the linked bc_time_method. Prepare the inputs again.")
     _validate_centered_channels(prepared.boundary_operands, prepared.boundary_sensitivity, prepared.co2_sensitivity, prepared.o2_sensitivity, channel_units["co2"], channel_units["o2"])
     if set(prepared.boundary_sensitivity) - {"co2", "o2"}:
         raise ValueError("boundary_sensitivity must be keyed only by co2 and o2.")
-    if prepared.boundary_sensitivity and channel_units["co2"] != channel_units["o2"]:
-        raise ValueError("Linked boundary sensitivity currently requires identical channel units.")
     for channel, boundary in prepared.boundary_sensitivity.items():
         native = native_observations[channel]
+        if boundary.attrs.get("units") != channel_units[channel]:
+            raise ValueError(f"{channel} boundary sensitivity units must match its channel units.")
         if boundary.ndim != 2 or boundary.dims[0] != native.dims[0]:
             raise ValueError(
                 f"{channel} boundary sensitivity requires native observation rows and one state axis."
@@ -968,11 +971,12 @@ def prepare_co2_o2_inputs(
             also stored in provenance. When both sources specify an
             observable, they must agree.
         boundary_sensitivity: Optional co2/o2 mapping of labelled H_bc arrays
-            on native observation rows and one unique boundary-state axis.
-            Channels must currently have identical units. Payloads remain borrowed.
+            on native observation rows and one unique boundary-state axis, each
+            in its own channel's units (for example ppm CO2 and per-meg O2).
+            Payloads remain borrowed.
         boundary_operands: Optional co2/o2 mapping of raw centered-v1 operands
-            on independent native channel labels. The spatial BC states remain
-            unexpanded until model binding; channels require identical units.
+            on independent native channel labels, each in its own channel's
+            units. The spatial BC states remain unexpanded until model binding.
         bc_centering_weights: Optional co2/o2 mapping of dimensionless
             scientific averaging weights on resolved BC states, stored in the
             matching channel's operands. Binding checks their labels and model
@@ -1013,30 +1017,14 @@ def prepare_co2_o2_inputs(
         prepared_provenance[O2_OBSERVABLE_PROVENANCE_KEY] = {"kind": MOLE_FRACTION}
 
     boundary_sensitivity = dict(boundary_sensitivity or {})
-    # Surface products and their projections carry bc_time_method; every input
-    # must declare it, or none may, and provenance cannot label undeclared inputs.
-    linked_inputs: list[xr.DataArray | xr.Dataset] = [
-        *boundary_sensitivity.values(), *(boundary_operands or {}).values()
-    ]
-    declared = [_declared_bc_time_method(values) for values in linked_inputs]
-    boundary_timing = {timing for timing in declared if timing is not None}
-    if boundary_timing and None in declared:
-        raise ValueError("Every linked boundary input must declare bc_time_method when any does.")
-    if "bc_time_method" in prepared_provenance:
-        if declared and not boundary_timing:
-            raise ValueError("Declare bc_time_method on the linked boundary inputs, not only in provenance.")
-        boundary_timing.add(prepared_provenance["bc_time_method"])
-    if len(boundary_timing) > 1:
-        raise ValueError(f"Linked channels require one boundary timing (bc_time_method); got {sorted(boundary_timing)}.")
-    if boundary_timing:
-        prepared_provenance["bc_time_method"] = next(iter(boundary_timing))
+    timing = _linked_boundary_timing(boundary_sensitivity, boundary_operands or {}, prepared_provenance)
+    if timing is not None:
+        prepared_provenance["bc_time_method"] = timing
     raw_operands = _raw_centered_channels(boundary_operands or {}, bc_centering_weights or {})
     _validate_centered_channels(raw_operands, boundary_sensitivity, co2_observations, o2_observations, co2_units, o2_units)
     if set(boundary_sensitivity) - {"co2", "o2"}:
         raise ValueError("boundary_sensitivity must be keyed only by co2 and o2.")
-    if boundary_sensitivity and co2_units != o2_units:
-        raise ValueError("Linked boundary sensitivity currently requires identical channel units.")
-    for channel, observations in (("co2", co2_observations), ("o2", o2_observations)):
+    for channel, observations, units in (("co2", co2_observations, co2_units), ("o2", o2_observations, o2_units)):
         if channel in boundary_sensitivity:
             boundary = boundary_sensitivity[channel]
             if boundary.ndim != 2 or boundary.dims[0] != observations.dims[0]:
@@ -1045,12 +1033,12 @@ def prepare_co2_o2_inputs(
                 )
             boundary, _ = xr.align(boundary, observations, join="exact", copy=False)
             declared_units = boundary.attrs.get("units")
-            if declared_units is not None and declared_units != co2_units:
+            if declared_units is not None and declared_units != units:
                 raise ValueError(f"{channel} boundary sensitivity units must match its channel units.")
             state_dim = boundary.dims[1]
             if state_dim not in boundary.indexes or not boundary.indexes[state_dim].is_unique:
                 raise ValueError(f"{channel} boundary states require unique labels.")
-            boundary_sensitivity[channel] = boundary.assign_attrs(units=co2_units)
+            boundary_sensitivity[channel] = boundary.assign_attrs(units=units)
 
     co2_dim = _axis(co2_observations, "CO2 observations")
     o2_dim = _axis(o2_observations, "O2 observations")
@@ -1191,6 +1179,36 @@ def prepare_co2_o2_inputs(
     )
 
 
+def _linked_boundary_timing(
+    absolute: Mapping[str, xr.DataArray], centered: Mapping[str, xr.Dataset], provenance: Mapping[str, Any],
+) -> str | None:
+    """Resolve one timing for the linked channels at preparation and reload.
+
+    Args:
+        absolute: Absolute boundary sensitivities by channel.
+        centered: Centered boundary operands by channel.
+        provenance: The timing recorded for the joint preparation, if supplied.
+
+    Returns:
+        The shared timing or None when all inputs are unlabelled.
+
+    Raises:
+        ValueError: If declarations conflict or only some inputs declare timing.
+    """
+    inputs: list[xr.DataArray | xr.Dataset] = [*absolute.values(), *centered.values()]
+    declared = [_declared_bc_time_method(values) for values in inputs]
+    timings = {value for value in declared if value is not None}
+    if timings and None in declared:
+        raise ValueError("Every linked boundary input must declare bc_time_method when any does.")
+    if "bc_time_method" in provenance:
+        if declared and not timings:
+            raise ValueError("Declare bc_time_method on the linked boundary inputs, not only in provenance.")
+        timings.add(provenance["bc_time_method"])
+    if len(timings) > 1:
+        raise ValueError(f"Linked channels require one boundary timing (bc_time_method); got {sorted(timings)}.")
+    return next(iter(timings), None)
+
+
 def _declared_bc_time_method(values: xr.DataArray | xr.Dataset) -> str | None:
     """Return one input's declared boundary timing from its own or its variables' attributes.
 
@@ -1241,13 +1259,13 @@ def _validate_centered_channels(
     """Check raw channel transport against the native channels it will be bound to."""
     if set(operands) & set(absolute):
         raise ValueError("Supply boundary_operands or boundary_sensitivity per channel, not both.")
-    if operands and co2_units != o2_units:
-        raise ValueError("Linked centered boundaries currently require identical channel units.")
+    # Each channel's boundary acts only on its own rows, so channels may differ in units.
     for channel, values in operands.items():
         native = co2 if channel == "co2" else o2
+        units = co2_units if channel == "co2" else o2_units
         raw_dim = "time" if "time" in values.H_bc_anomaly.dims else "nmeasure"
         if not values.indexes[raw_dim].equals(native.indexes[native.dims[0]]):
             raise ValueError(f"{channel} boundary operands must match native observation labels.")
         for name in ("H_bc_anomaly", "bc_reference"):
-            if values[name].attrs.get("units") != co2_units:
+            if values[name].attrs.get("units") != units:
                 raise ValueError(f"{channel} {name} units must match channel units.")
