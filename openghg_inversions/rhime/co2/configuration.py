@@ -661,7 +661,7 @@ class Co2NativePreparationConfig:
         native_prior: Shared or per-source native fields used for coherent reduction and the affine map.
         aggregation_error_rank: Maximum stored rank, or None for exact covariance.
         temporal_aggregation_stdev: Fractional hourly error scale relative to
-            monthly RMS flux. Available with the shared native prior.
+            monthly RMS flux, with each prior source's own kernel shape.
         bc_centering_weights_path: Optional netCDF weights for weighted boundaries.
     """
 
@@ -674,14 +674,6 @@ class Co2NativePreparationConfig:
     aggregation_error_rank: int | None = 512
     temporal_aggregation_stdev: float | None = None
     bc_centering_weights_path: Path | None = None
-
-    def __post_init__(self) -> None:
-        """Reject a temporal error term that per-source preparation cannot apply."""
-        if self.temporal_aggregation_stdev is not None and isinstance(self.native_prior, Co2MultiSourceNativePrior):
-            raise ValueError(
-                "data.preparation.temporal_aggregation_stdev is not yet available with per-source native priors "
-                "(data.preparation.native_prior.sources); use a shared native_prior or omit the setting."
-            )
 
     @classmethod
     def from_params(

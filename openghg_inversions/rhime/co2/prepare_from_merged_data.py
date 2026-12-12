@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -223,6 +224,7 @@ def prepare_co2_from_merged_data(
     native_sensitivity = native_sensitivity.assign_attrs(units=inputs.mf.attrs["units"])
     canonical = replace(canonical, inv_inputs=inputs.drop_dims([dim for dim in ("lat", "lon", "source") if dim in inputs.dims]))
     if isinstance(prior, Co2MultiSourceNativePrior):
+        temporal_stdev = config.temporal_aggregation_stdev
         flux_time_periods = {
             source: _declared_time_period(dataset) for source, dataset in merged_data.flux_data.items()
         }
@@ -232,11 +234,15 @@ def prepare_co2_from_merged_data(
             resources=resources.multisource,
             aggregation_error_rank=config.aggregation_error_rank,
             bc_centering_weights=resources.bc_centering_weights,
+            temporal_aggregation_stdev=temporal_stdev,
+            temporal_site_data=merged_data.site_data if temporal_stdev is not None else None,
+            temporal_flux_data=_temporal_flux_data(merged_data) if temporal_stdev is not None else None,
             provenance={
                 "domain": domain, "start_date": start_date, "end_date": end_date,
                 "native_preparation": {
                     "boundary_representation": representation, "flux_sources": list(flux_sources),
                     "basis_algorithm": basis.basis_algorithm,
+                    **_temporal_provenance(temporal_stdev, merged_data, site_options.sites),
                 },
             },
         )
@@ -257,24 +263,16 @@ def prepare_co2_from_merged_data(
         native_sensitivity=native_sensitivity, observation_dim="observation",
     )
     temporal = None
-    temporal_provenance = {}
     if config.temporal_aggregation_stdev is not None:
+        # The hourly innovations of every source share the shared prior's kernel shape.
+        innovation = covariance.with_sigma(config.temporal_aggregation_stdev)
         temporal = temporal_aggregation_covariance(
             template=reduction.unresolved_observation_covariance,
             site_data=merged_data.site_data,
-            flux_data={**merged_data.flux_data, **merged_data.temporal_flux_data},
-            spatial=covariance.with_sigma(config.temporal_aggregation_stdev),
+            flux_data=_temporal_flux_data(merged_data),
+            spatial={source: innovation for source in flux_sources},
             observation_units=inputs.mf.attrs["units"],
         )
-        flux_identities = {**merged_data.provenance.flux, **merged_data.provenance.temporal_flux}
-        temporal_sources = {
-            str(source) for site in site_options.sites
-            for source in merged_data.site_data[site].indexes["temporal_source"]
-        }
-        temporal_provenance = {
-            "temporal_aggregation_stdev": config.temporal_aggregation_stdev,
-            "temporal_flux": {source: asdict(flux_identities[source]) for source in sorted(temporal_sources)},
-        }
     prepared = prepare_co2_inputs(
         canonical, reduction, aggregation_error_rank=config.aggregation_error_rank,
         bc_centering_weights=resources.bc_centering_weights,
@@ -287,12 +285,33 @@ def prepare_co2_from_merged_data(
                 "flux_sources": list(flux_sources),
                 "basis_algorithm": basis.basis_algorithm,
                 "bc_time_method": bc_time_method if use_bc else None,
-                **temporal_provenance,
+                **_temporal_provenance(config.temporal_aggregation_stdev, merged_data, site_options.sites),
             },
         },
     )
     affine = produce_bucket_affine_flux_map(prepared, native_mean, prepared_inputs_id="unsaved")
     return prepared, affine
+
+
+def _temporal_flux_data(merged_data: MergedData) -> dict[str, xr.Dataset]:
+    """Prefer each source's complete hourly flux view for the temporal term."""
+    return {**merged_data.flux_data, **merged_data.temporal_flux_data}
+
+
+def _temporal_provenance(
+    stdev: float | None, merged_data: MergedData, sites: Sequence[str],
+) -> dict[str, Any]:
+    """Record the temporal scale and the flux identities of retained hourly sources."""
+    if stdev is None:
+        return {}
+    flux_identities = {**merged_data.provenance.flux, **merged_data.provenance.temporal_flux}
+    temporal_sources = {
+        str(source) for site in sites for source in merged_data.site_data[site].indexes["temporal_source"]
+    }
+    return {
+        "temporal_aggregation_stdev": stdev,
+        "temporal_flux": {source: asdict(flux_identities[source]) for source in sorted(temporal_sources)},
+    }
 
 
 def _declared_time_period(dataset: xr.Dataset) -> str | None:

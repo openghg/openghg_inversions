@@ -11,6 +11,7 @@ from openghg.util import cf_ureg
 from openghg_inversions._timing import log_timing, timed, timer_seconds, timer_start
 from openghg_inversions.array_ops import to_dense
 from openghg_inversions.native_covariance import SeparableExponentialCovariance
+from openghg_inversions.source_covariance import SourceSpatialCovariance
 
 
 def _monthly_rms(flux: xr.DataArray, start: pd.Timestamp, end: pd.Timestamp) -> np.ndarray:
@@ -39,11 +40,15 @@ def _add_gram(
     target: np.ndarray,
     rows: np.ndarray,
     response: np.ndarray,
-    spatial: SeparableExponentialCovariance,
+    spatial: SourceSpatialCovariance,
     scale: np.ndarray,
     weight: float = 1.0,
 ) -> None:
-    """Accumulate the spatial Gram with source scales applied in blocks."""
+    """Accumulate the spatial Gram with source scales applied in blocks.
+
+    Class-blocked and geodesic kernels apply through their own cached factors,
+    so no native matrix is formed beyond those the kernel already holds.
+    """
     lat, lon = spatial.latitude, spatial.longitude
     flat = response.reshape(len(rows), -1)
     for start in range(0, len(rows), 32):
@@ -55,10 +60,10 @@ def _add_gram(
 
 
 def _unblocked_spatial_correlations(
-    spatial: SeparableExponentialCovariance,
+    spatial: SourceSpatialCovariance,
 ) -> tuple[np.ndarray, np.ndarray] | None:
     """Return adjacent covariances on monotonic axes for the exponential factors."""
-    if spatial.class_labels is not None:
+    if not isinstance(spatial, SeparableExponentialCovariance) or spatial.class_labels is not None:
         return None
     dy = np.diff(spatial.latitude.values.astype(float))
     dx = np.diff(spatial.longitude.values.astype(float))
@@ -94,7 +99,7 @@ def _apply_exponential_factor(response: np.ndarray, rho_y: np.ndarray, rho_x: np
 
 def _hourly_gram(
     response: np.ndarray,
-    spatial: SeparableExponentialCovariance,
+    spatial: SourceSpatialCovariance,
     correlations: tuple[np.ndarray, np.ndarray],
 ) -> np.ndarray:
     """Form H S H.T via the separable square root of the occupied grid."""
@@ -116,13 +121,14 @@ def temporal_aggregation_covariance(
     template: xr.DataArray,
     site_data: Mapping[str, xr.Dataset],
     flux_data: Mapping[str, xr.Dataset],
-    spatial: SeparableExponentialCovariance,
+    spatial: Mapping[str, SourceSpatialCovariance],
     observation_units: str,
 ) -> xr.DataArray:
     """Project mass-conserving hourly innovations into CO2 observation space.
 
-    For each cell, source and emission month, raw innovations have fractional
-    SD `spatial.sigma` relative to the month's RMS hourly reference flux.
+    For each cell, source and emission month, raw innovations of source `s`
+    have spatial covariance `spatial[s]`, whose marginal SD is fractional
+    relative to the month's RMS hourly reference flux of that source.
     Sources and emission hours are independent before subtracting the
     calendar-month mean innovation in flux units. The resulting hourly
     perturbations sum to zero in each cell. For each source-month the
@@ -142,7 +148,10 @@ def temporal_aggregation_covariance(
             :func:`~openghg_inversions.inversion_data.prepare_surface_site`.
         flux_data: Reference flux datasets keyed by source with complete hourly
             records on the native grid for every contributing source month.
-        spatial: Spatial covariance of the raw fractional innovations.
+        spatial: Spatial covariance of the raw fractional innovations of each
+            source, keyed by source on one native grid. Separable kernels
+            without class labels use a cropped Cholesky contraction; class-
+            blocked and geodesic kernels apply their cached factors.
         observation_units: Numeric mole-fraction units of the prepared data.
 
     Returns:
@@ -150,7 +159,8 @@ def temporal_aggregation_covariance(
 
     Raises:
         ValueError: If the selected site footprints or hourly flux are nonfinite
-            or do not cover the observations, source months or native grid.
+            or do not cover the observations, source months or native grid,
+            or a contributing source has no spatial covariance.
     """
     index = template.get_index(template.dims[0])
     if not isinstance(index, pd.MultiIndex) or set(index.names) != {"site", "time"}:
@@ -159,8 +169,12 @@ def temporal_aggregation_covariance(
     times = pd.DatetimeIndex(index.get_level_values("time"))
     if not times.equals(times.floor("h")):
         raise ValueError("Temporal aggregation requires releases on UTC hour boundaries.")
-    native_shape = (spatial.latitude.size, spatial.longitude.size)
-    correlations = _unblocked_spatial_correlations(spatial)
+    if not spatial:
+        raise ValueError("Temporal aggregation requires a spatial covariance for each source.")
+    grid = next(iter(spatial.values()))
+    latitude, longitude = grid.latitude, grid.longitude
+    native_shape = (latitude.size, longitude.size)
+    correlations = {source: _unblocked_spatial_correlations(kernel) for source, kernel in spatial.items()}
 
     footprints = []
     for site in sites.unique():
@@ -169,7 +183,7 @@ def temporal_aggregation_covariance(
             raise ValueError(f"Site {site!r} has no hourly operands. Acquire with retain_temporal_footprints=True.")
         rows = np.flatnonzero(sites == site)
         field = dataset.fp_temporal_aggregation.sel(time=times[rows])
-        xr.align(field, spatial.latitude, spatial.longitude, join="exact", copy=False)
+        xr.align(field, latitude, longitude, join="exact", copy=False)
         hours = times[rows].to_numpy(dtype="datetime64[h]")[:, None]
         emission = hours - field.temporal_lag.values.astype("timedelta64[h]")
         footprints.append((rows, field, emission, dataset.temporal_source_footprint.to_series().to_dict()))
@@ -191,8 +205,11 @@ def temporal_aggregation_covariance(
                 site_fields.append((rows, field.isel(temporal_lag=slice(count)), hours[:, :count]))
         source_flux = {}
         for source in group:
+            if source not in spatial:
+                raise ValueError(f"Temporal aggregation has no spatial covariance for source {source!r}.")
             flux = flux_data[source].flux
-            xr.align(flux, spatial.latitude, spatial.longitude, join="exact", copy=False)
+            xr.align(flux, spatial[source].latitude, spatial[source].longitude, latitude, longitude,
+                     join="exact", copy=False)
             units = cf_ureg.Quantity(1, flux.attrs["units"]) * cf_ureg.Quantity(1, "s m2 / mol")
             source_flux[source] = (flux, units.to(observation_units).magnitude)
 
@@ -239,12 +256,13 @@ def temporal_aggregation_covariance(
                     response = np.concatenate(response_parts)
                     if not np.isfinite(response).all():
                         raise ValueError("Temporal footprint response must be finite.")
-                    for scale in monthly_scales.values():
-                        if correlations is None:
-                            _add_gram(output, hourly_rows, response, spatial, scale)
+                    for source, scale in monthly_scales.items():
+                        factors = correlations[source]
+                        if factors is None:
+                            _add_gram(output, hourly_rows, response, spatial[source], scale)
                         else:
                             output[np.ix_(hourly_rows, hourly_rows)] += _hourly_gram(
-                                response * scale, spatial, correlations,
+                                response * scale, spatial[source], factors,
                             )
                     monthly_response[np.searchsorted(month_rows, hourly_rows)] += response
                 hourly_seconds += timer_seconds(hourly_start)
@@ -254,5 +272,5 @@ def temporal_aggregation_covariance(
             weight = -1 / ((end - start) / pd.Timedelta("1h"))
             for source, scale in monthly_scales.items():
                 with timed("co2.temporal.monthly_covariance", source=source, month=str(month)):
-                    _add_gram(output, month_rows, monthly_response, spatial, scale, weight)
+                    _add_gram(output, month_rows, monthly_response, spatial[source], scale, weight)
     return template.copy(data=(output + output.T) * 0.5)
