@@ -623,10 +623,8 @@ adapter capabilities SHALL retain their separate contracts.
 
 Each compatible domain/grid preparation context SHALL resolve native
 `runtime_flux` once from its retained source datasets, after scientific masking
-where applicable. Runners SHALL pass this labelled array and a singular
-`weighting_flux` to canonical basis preparation. Weighting SHALL use the first
-requested source or the first mapping entry; retained flux SHALL include all
-runtime sources. Configuration SHALL NOT retain these numerical arrays. Native
+where applicable. Runners SHALL pass this labelled array to canonical basis
+preparation; retained flux SHALL include all runtime sources. Configuration SHALL NOT retain these numerical arrays. Native
 prior flux SHALL remain distinct from observation-aligned `fp_x_flux` and
 `fp_x_flux_sectoral`. Existing source alignment and signed-flux semantics SHALL
 be preserved. Historical `fp_all` utilities SHALL NOT be required by modern

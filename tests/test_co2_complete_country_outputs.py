@@ -391,6 +391,37 @@ def test_staged_replay_rejects_a_sector_named_total(tmp_path) -> None:
     assert not (tmp_path / "products").exists()
 
 
+def test_mass_conserving_temporal_error_updates_only_country_observation_block() -> None:
+    """Country covariance terms persist with the identity of the combined observation covariance."""
+    problem, reduction, original, _ = _case()
+    spatial = reduction.unresolved_observation_covariance
+    temporal = spatial.copy(data=np.eye(spatial.shape[0]) * 0.25)
+    prepared = prepare_co2_inputs(
+        problem["canonical"], reduction, aggregation_error_rank=None, temporal_aggregation_covariance=temporal,
+    )
+    xr.testing.assert_allclose(
+        prepared.inv_inputs.aggregation_error_covariance,
+        original.inv_inputs.aggregation_error_covariance.copy(data=spatial.values + temporal.values),
+    )
+    before, after = original.country_functionals, prepared.country_functionals
+    assert before is not None and after is not None
+    assert before.reduction_identity != after.reduction_identity
+    for name in ("functional_mean", "retained_response", "unresolved_covariance", "unresolved_observation_covariance"):
+        xr.testing.assert_identical(getattr(before, name), getattr(after, name))
+
+
+@pytest.mark.parametrize("rank", [None, 2])
+def test_prepare_rejects_indefinite_temporal_covariance(rank):
+    """An indefinite addend can pass a check of the summed covariance."""
+    problem, reduction, _, _ = _case(functionals=False)
+    spatial = reduction.unresolved_observation_covariance
+    with pytest.raises(ValueError, match="Temporal aggregation covariance must be positive semidefinite"):
+        prepare_co2_inputs(
+            problem["canonical"], reduction, aggregation_error_rank=rank,
+            temporal_aggregation_covariance=spatial.copy(data=-0.25 * spatial.values),
+        )
+
+
 def test_prepared_country_functionals_round_trip(tmp_path) -> None:
     """Products survive netCDF4 with their MultiIndex labels and the artifact's axes."""
     with xr.set_options(keep_attrs=True):
