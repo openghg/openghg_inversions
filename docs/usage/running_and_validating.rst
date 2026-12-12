@@ -15,8 +15,11 @@ convergence diagnostics and predictive checks using the
 :ref:`standard tutorial diagnostic workflow <standard-rhime-diagnostics>` and
 the machine-readable checks in :doc:`staged_workflow`. Before posterior
 sampling, follow the :doc:`prior_predictive_checking` tutorial to inspect what
-the configured model implies on the concentration scale. Interpret all of
-these checks in the context of the assumptions and limitations described in
+the configured model implies on the concentration scale. In synthetic
+experiments with a known true flux, use :doc:`posterior_calibration_checks` to
+test whether the reported country and sector uncertainties are calibrated.
+Interpret all of these checks in the context of the assumptions and
+limitations described in
 :doc:`how an atmospheric inversion works <conceptual_inversion>`. Sensitivity
 tests and independent comparisons remain essential scientific work, but the
 user guide does not yet provide a dedicated end-to-end procedure for them.
@@ -27,3 +30,4 @@ user guide does not yet provide a dedicated end-to-end procedure for them.
    staged_workflow
    multisector_handoffs
    prior_predictive_checking
+   posterior_calibration_checks
