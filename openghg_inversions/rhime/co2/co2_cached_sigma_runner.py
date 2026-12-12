@@ -204,7 +204,9 @@ def _sampler_for_cached_graph(
     Inferred amplitudes get the sigma-then-state sweep. Fixed amplitudes get
     the state step alone, with targets resolved by
     :func:`resolve_cached_target_accept`. Fixed amplitudes forward the
-    caller's nested ``sample_kwargs['nuts']`` options onto that step.
+    caller's nested ``sample_kwargs['nuts']`` options onto that step. Unless
+    the sampler disables likelihood saving, the sweep records the installed
+    quadratic for each draw, which the sampler saves as ``log_likelihood.y``.
     """
     fixed = bool(getattr(cached_model, "fixed_amplitudes", False))
     validate_cached_co2_sampler(sampler, fixed_amplitudes=fixed)
@@ -248,6 +250,7 @@ def _sampler_for_cached_graph(
             sigma_target_accept=0.8 if sigma_target_accept is None else sigma_target_accept,
             state_target_accept=state_target_accept,
             state_nuts_kwargs=nuts_kwargs,
+            record_log_likelihood=bool((sample_kwargs.get("idata_kwargs") or {}).get("log_likelihood", True)),
         )
     sample_kwargs.setdefault("mp_ctx", "spawn")
     configured = copy.copy(sampler)

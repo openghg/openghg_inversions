@@ -175,10 +175,7 @@ def sample_co2_inference(
             actual["target_accept"] = sample_kwargs["target_accept"]
         else:
             actual["target_accept_source"] = "pm.sample_default"
-    if cached is not None and cached.fixed_amplitudes:
-        trace = sample_rhime_model(built, active, fixed_ou_logp=cached.cached_state_logp)
-    else:
-        trace = sample_rhime_model(built, active)
+    trace = sample_rhime_model(built, active)
     trace = annotate_co2_inference(trace, built, prepared, model, cached)
     trace.attrs["rhime_actual_inference"] = json.dumps(actual)
     return trace, actual

@@ -10,6 +10,11 @@ evaluations do not refactor the observation covariance.
 Fixed site amplitudes are the special case without an amplitude step: the
 quadratic is built once, for the fixed values, and the sweep is the stock
 state NUTS step alone.
+
+At the end of each sweep the installed quadratic matches the recorded draw, so
+the last step can record its normalized value as the sample statistic
+:data:`CACHED_LOG_LIKELIHOOD_STAT`. The sampler moves that statistic into the
+``log_likelihood`` group instead of refactoring the covariance per draw.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ from openghg_inversions._pymc_config import configure_pytensor
 
 configure_pytensor()
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, ClassVar, Literal, cast
 
 import numpy as np
@@ -50,6 +55,11 @@ from openghg_inversions.models.cached_sigma import (
 
 
 FloatArray = NDArray[np.float64]
+
+CACHED_LOG_LIKELIHOOD_STAT = "cached_log_likelihood"
+"""Sample statistic holding the installed quadratic at the end of each sweep."""
+
+_RECORDED_STAT_INFO: tuple[type, list[int]] = (float, [])
 
 
 class PytensorMarginalQuadraticCache:
@@ -446,6 +456,39 @@ class PymcCachedSigmaNutsStep(BlockedStep):
         return Competence.INCOMPATIBLE
 
 
+class _RecordsCachedLogLikelihood:
+    """Record the installed quadratic at the point returned by the last step of a sweep."""
+
+    log_likelihood_fn: Callable[[PointType], Any]
+
+    def record_log_likelihood(self, model: pm.Model, cached_state_logp: TensorVariable) -> None:
+        """Compile the installed quadratic as a function of a transformed point."""
+        quadratic = model.replace_rvs_by_values([cached_state_logp])[0]
+        self.log_likelihood_fn = model.compile_fn(quadratic, inputs=model.value_vars, on_unused_input="ignore")
+
+    def step(self, point: PointType) -> tuple[PointType, StatsType]:
+        """Take the wrapped transition and record the quadratic at the new point."""
+        point_new, stats = super().step(point)  # type: ignore[misc]
+        stats[0][CACHED_LOG_LIKELIHOOD_STAT] = float(self.log_likelihood_fn(point_new))
+        return point_new, stats
+
+
+class _RecordingNuts(_RecordsCachedLogLikelihood, pm.NUTS):
+    """Stock state NUTS that ends the sweep and records its likelihood."""
+
+    stats_dtypes_shapes: ClassVar[dict[str, tuple[Any, list[int]]]] = {
+        **pm.NUTS.stats_dtypes_shapes, CACHED_LOG_LIKELIHOOD_STAT: _RECORDED_STAT_INFO,
+    }
+
+
+class _RecordingCachedSigmaStep(_RecordsCachedLogLikelihood, PymcCachedSigmaNutsStep):
+    """Amplitude step that ends a sweep without active states and records its likelihood."""
+
+    stats_dtypes_shapes: ClassVar[dict[str, tuple[type, list[int]]]] = {
+        **PymcCachedSigmaNutsStep.stats_dtypes_shapes, CACHED_LOG_LIKELIHOOD_STAT: _RECORDED_STAT_INFO,
+    }
+
+
 def _make_cached_state_step(  # noqa: PLR0913
     *,
     model: pm.Model,
@@ -455,8 +498,13 @@ def _make_cached_state_step(  # noqa: PLR0913
     state_target_accept: float,
     rng: RandomGenerator,
     nuts_kwargs: Mapping[str, Any] | None = None,
+    record_log_likelihood: bool = False,
 ) -> pm.NUTS:
-    """Return stock state NUTS on the model priors plus the installed cached quadratic."""
+    """Return stock state NUTS on the model priors plus the installed cached quadratic.
+
+    With ``record_log_likelihood``, each transition also records
+    ``cached_state_logp`` at its returned point as a sample statistic.
+    """
     state_function = None
     if cached_state_logp is not None:
         state_values = get_value_vars_from_user_vars(list(states), model)
@@ -475,8 +523,9 @@ def _make_cached_state_step(  # noqa: PLR0913
             ravel_inputs=True,
         )
         state_function.set_extra_values(point)
+    step_class = _RecordingNuts if record_log_likelihood else pm.NUTS
     with model:
-        return pm.NUTS(
+        step = step_class(
             vars=list(states),
             target_accept=state_target_accept,
             initial_point=point,
@@ -485,6 +534,9 @@ def _make_cached_state_step(  # noqa: PLR0913
             logp_dlogp_func=state_function,
             **(nuts_kwargs or {}),
         )
+    if isinstance(step, _RecordingNuts):
+        step.record_log_likelihood(model, cast(TensorVariable, cached_state_logp))
+    return step
 
 
 def make_cached_sigma_compound_step(  # noqa: PLR0913
@@ -501,6 +553,7 @@ def make_cached_sigma_compound_step(  # noqa: PLR0913
     sigma_target_accept: float = 0.8,
     state_target_accept: float = 0.9,
     state_nuts_kwargs: Mapping[str, Any] | None = None,
+    record_log_likelihood: bool = False,
     rng: RandomGenerator = None,
 ) -> CompoundStep:
     """Construct the required sigma-then-state stock PyMC compound sweep.
@@ -526,13 +579,21 @@ def make_cached_sigma_compound_step(  # noqa: PLR0913
     Potential-only callers may omit the expression. Prepared inputs must stay
     fixed after construction.
 
+    With ``record_log_likelihood``, the last step of each sweep records
+    ``cached_state_logp`` at the swept point as the sample statistic
+    :data:`CACHED_LOG_LIKELIHOOD_STAT`. The installed quadratic then belongs to
+    that draw's amplitudes, so the value is the normalized joint observation
+    likelihood of the draw.
+
     Raises:
-        ValueError: If an observed model lacks ``cached_state_logp``, if fixed
-            amplitudes have no active states, or if the fixed cache does not
-            match the target dimensions.
+        ValueError: If an observed model lacks ``cached_state_logp``, if
+            recording lacks it, if fixed amplitudes have no active states, or
+            if the fixed cache does not match the target dimensions.
     """
     if cached_state_logp is None and model.observed_RVs:
         raise ValueError("Observed models require an explicit cached_state_logp for state NUTS.")
+    if cached_state_logp is None and record_log_likelihood:
+        raise ValueError("Recording the cached log likelihood requires cached_state_logp.")
     if sigma is None:
         if not states:
             raise ValueError(
@@ -557,9 +618,12 @@ def make_cached_sigma_compound_step(  # noqa: PLR0913
                 state_target_accept=state_target_accept,
                 rng=state_rng,
                 nuts_kwargs=state_nuts_kwargs,
+                record_log_likelihood=record_log_likelihood,
             )
         ])
-    sigma_step = PymcCachedSigmaNutsStep(
+    # With active states, the state step ends the sweep and records instead.
+    sigma_class = _RecordingCachedSigmaStep if record_log_likelihood and not states else PymcCachedSigmaNutsStep
+    sigma_step = sigma_class(
         sigma,
         target=target,
         shared_cache=shared_cache,
@@ -571,6 +635,8 @@ def make_cached_sigma_compound_step(  # noqa: PLR0913
         rng=sigma_rng,
     )
     if not states:
+        if isinstance(sigma_step, _RecordingCachedSigmaStep):
+            sigma_step.record_log_likelihood(model, cast(TensorVariable, cached_state_logp))
         return CompoundStep([sigma_step])
     state_step = _make_cached_state_step(
         model=model,
@@ -580,11 +646,13 @@ def make_cached_sigma_compound_step(  # noqa: PLR0913
         state_target_accept=state_target_accept,
         rng=state_rng,
         nuts_kwargs=state_nuts_kwargs,
+        record_log_likelihood=record_log_likelihood,
     )
     return CompoundStep([sigma_step, state_step])
 
 
 __all__ = [
+    "CACHED_LOG_LIKELIHOOD_STAT",
     "PymcCachedSigmaNutsStep",
     "PytensorMarginalQuadraticCache",
     "make_cached_sigma_compound_step",
