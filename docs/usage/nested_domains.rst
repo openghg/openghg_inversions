@@ -184,6 +184,29 @@ or unsupported domains before acquisition. If no inner basis file or algorithm
 is specified, the inner grid uses the quadtree algorithm. ``basis_seed`` seeds
 both generated grids, so a generated inner basis must then use quadtree.
 
+Countries of interest usually lie in the inner domain, so the inner basis can
+be region-constrained on its own grid. Set
+``inner_basis_algorithm = "region_constrained"``; ``inner_region_classes``
+takes the same fields as the outer
+:ref:`region_classes <region-constrained-basis-classes>` group. When omitted,
+the inner land/sea map is used: ``inner_landsea_path`` when set, otherwise the
+inner domain's packaged map. Region classes are never inherited between grids.
+Invalid selections and maps fail before acquisition. INI files spell the group
+flat:
+
+.. code-block:: ini
+
+   [INPUT.NESTED_DOMAIN]
+   inner_domain = "6km"
+   inner_basis_algorithm = "region_constrained"
+   inner_nbasis = 80
+   inner_region_classes_path = "/data/maps/country_EUROPE-6km.nc"
+   inner_region_classes_unmapped_values = [-1]
+
+From Python, pass ``inner_region_classes={"path": ..., "unmapped_values": [-1]}``;
+flat ``inner_region_classes_<field>`` keywords are accepted with a
+``DeprecationWarning``.
+
 The returned ``NestedOutput`` exposes an outer and an inner ``InversionOutput``
 view. They borrow one sampled trace and retain their separate native bases:
 

@@ -101,6 +101,47 @@ def resolve_basis_support_maps(
     return {"landsea_classes": landsea, "outer_regions": outer}
 
 
+def load_region_classes(
+    path: str | Path,
+    variable: str | None = None,
+    *,
+    unmapped_values: Sequence[float] = (),
+) -> xr.DataArray:
+    """Eagerly read a region-class map for constrained basis fitting.
+
+    The map is read with :func:`openghg_inversions.region_maps.load_region_map`,
+    including its HDF5 fallbacks. Grid alignment and shape checks belong to
+    fitting, which also accepts a map on a larger grid containing the flux grid.
+
+    Args:
+        path: Exact NetCDF file, without directory discovery.
+        variable: Class variable to select. ``None`` selects ``country`` when
+            present, otherwise ``region``.
+        unmapped_values: Class values to replace with missing values, leaving
+            those cells outside every generated region.
+
+    Returns:
+        In-memory class map with file and variable attributes; selected
+        unmapped values are missing.
+
+    Raises:
+        FileNotFoundError: If ``path`` does not exist.
+        OSError: If no reader can open the file.
+        KeyError: If the selected variable is absent.
+        ValueError: If no mapped cells remain after excluding unmapped values,
+            which would otherwise give an empty generated basis.
+    """
+    classes = load_region_map(path, variable)
+    if unmapped_values:
+        classes = classes.where(~classes.isin(list(unmapped_values)))
+    if not bool(classes.notnull().any()):
+        raise ValueError(
+            f"Region-class map {path} has no mapped cells after excluding unmapped values "
+            f"{tuple(unmapped_values)!r}."
+        )
+    return classes
+
+
 def load_basis_partition(path: str | Path) -> xr.DataArray:
     """Read an exact selected labelled partition with variable ``basis``.
 

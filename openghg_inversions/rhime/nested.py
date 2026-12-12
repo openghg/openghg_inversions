@@ -59,7 +59,8 @@ from .outputs import (
     _define_derived_output_filename,
 )
 from .ini import read_rhime_ini
-from .params import DataConfig, RhimeConfig
+from openghg_inversions.basis.options import RegionClassOptions
+from .params import DataConfig, OptionGroup, RhimeConfig, nest_flat_options
 from .requests import merge_params
 from .preparation import (
     resolve_bc_basis,
@@ -737,6 +738,7 @@ def inner_data_config(
     inner_landsea_path: str | Path | None = None,
     inner_outer_regions_path: str | Path | None = None,
     inner_basis_output_path: str | Path | None = None,
+    inner_region_classes: RegionClassOptions | Mapping[str, Any] | None = None,
 ) -> DataConfig:
     """Resolve the native inner acquisition and basis choices from an outer request.
 
@@ -745,7 +747,10 @@ def inner_data_config(
     component. Relative resource paths resolve from the current directory.
     An omitted ``inner_nbasis`` still means automatic total-budget allocation
     when passed to :func:`prepare_nested_rhime_inputs`. The inner basis also
-    inherits ``basis_seed``.
+    inherits ``basis_seed``. Region classes are never inherited, because the
+    outer map describes the outer grid: ``inner_region_classes`` selects the
+    inner grid's :class:`~openghg_inversions.basis.options.RegionClassOptions`,
+    or a mapping of its fields, for a region-constrained inner basis.
 
     Returns:
         A new configuration without mutating ``outer_data`` or opening files.
@@ -754,7 +759,8 @@ def inner_data_config(
 
     Raises:
         ValueError: If ``basis_seed`` is set and the inner basis is generated
-            with an algorithm other than quadtree.
+            with an algorithm other than quadtree, or the inner region-class
+            selection is invalid or selected for another algorithm.
     """
     basis_options = resolve_resource_paths(
         {
@@ -765,9 +771,12 @@ def inner_data_config(
             "landsea_path": inner_landsea_path,
             "outer_regions_path": inner_outer_regions_path,
             "basis_output_path": inner_basis_output_path,
+            "region_classes": inner_region_classes,
         },
         annotations=get_type_hints(DataConfig), base_dir=Path.cwd(),
     )
+    if basis_options["region_classes"] is not None:
+        basis_options["region_classes"] = RegionClassOptions.from_params(basis_options["region_classes"])
     inner_algorithm = inner_basis_algorithm if inner_basis_algorithm is not None else "quadtree"
     inner_generated = all(basis_options[name] is None for name in (
         "basis_path", "basis_partition_path", "basis_partition_paths",
@@ -1314,6 +1323,9 @@ def _write_nested_paris_outputs(output: NestedOutput, output_spec: RhimeOutputSp
     return replace(output, products=products, paths=paths)
 
 
+# Inner-grid option groups, spelled ``inner_<key>`` nested or ``inner_<key>_<field>`` flat.
+_INNER_OPTION_GROUPS = (OptionGroup("region_classes", RegionClassOptions),)
+
 _NESTED_PARAMETER_NAMES = frozenset(
     {
         "inner_domain",
@@ -1328,6 +1340,7 @@ _NESTED_PARAMETER_NAMES = frozenset(
         "inner_landsea_path",
         "inner_outer_regions_path",
         "inner_basis_output_path",
+        "inner_region_classes",
         "inner_time_tolerance",
         "inner_x_prior",
     }
@@ -1384,7 +1397,10 @@ def run_nested(
         raise ValueError("Non-empty `likelihood_kwargs` require an active `likelihood_builder`.")
     if config is not None and config_file is not None:
         raise ValueError("Pass either resolved `config` or `config_file`/run parameters, not both.")
-    params = read_rhime_ini(config_file) if config_file is not None else {}
+    params = nest_flat_options(
+        read_rhime_ini(config_file) if config_file is not None else {}, _INNER_OPTION_GROUPS, prefix="inner_",
+    )
+    kwargs = nest_flat_options(kwargs, _INNER_OPTION_GROUPS, prefix="inner_", deprecated=True)
     nested_options = {
         name: values.pop(name)
         for values in (params, kwargs)

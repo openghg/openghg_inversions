@@ -780,14 +780,24 @@ The requested window and domain also belong to ``[data]``.
 Under ``[data.preparation]``, ``filters`` selects observations and
 ``averaging_error`` controls whether variability contributes to derived
 observation errors. Set ``use_bc = false`` for a preparation without boundary
-inputs. ``basis`` takes ``algorithm`` (``"weighted"`` or ``"quadtree"``), ``nbasis``,
-``path``, ``partition_path``, ``landsea_path``, ``outer_regions_path``,
-``fix_outer_regions``. The separate ``bc_basis`` table accepts ``paths`` for
+inputs. ``basis`` takes ``algorithm`` (``"weighted"``, ``"quadtree"`` or
+``"region_constrained"``), ``nbasis``, ``path``, ``partition_path``,
+``landsea_path``, ``outer_regions_path``, ``fix_outer_regions`` and, for
+``"region_constrained"``, an optional ``region_classes`` table with the
+:ref:`region-class fields <region-constrained-basis-classes>` (``path``,
+``variable``, ``unmapped_values``)::
+
+   [data.preparation.basis]
+   algorithm = "region_constrained"
+   nbasis = 100
+
+   [data.preparation.basis.region_classes]
+   path = "/data/maps/country_EUROPE.nc"
+   unmapped_values = [-1]
+
+The separate ``bc_basis`` table accepts ``paths`` for
 exact boundary basis files, or ``algorithm`` and ``split_height`` for the
-built-in bases. Exact files take precedence.
-``"region_constrained"`` is not available here yet because it needs a
-configured class map (`#454
-<https://github.com/openghg/openghg_inversions/issues/454>`_). ``native_prior`` gives
+built-in bases. Exact files take precedence. ``native_prior`` gives
 the constant native mean (default 1), the dimensionless marginal standard
 deviation ``stdev``, and correlation lengths in degrees for the separable
 exponential covariance.
