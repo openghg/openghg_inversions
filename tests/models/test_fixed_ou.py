@@ -749,6 +749,33 @@ def test_evaluator_screen_keeps_ordinary_fast_path_and_rejects_residual_cancella
     assert calls == int(dominant)
 
 
+def test_evaluator_repairs_a_cancellation_prone_precision_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openghg_inversions.models import fixed_ou
+
+    def unexpected_fallback(*args: object) -> None:
+        raise AssertionError("One precision entry can be repaired with the rank-space factor")
+
+    monkeypatch.setattr(fixed_ou, "_evaluate_whitened_fallback", unexpected_fallback)
+    factor = np.array([[1.0e4], [0.0]])
+    prepared = prepare_fixed_ou_low_rank(
+        factor, np.ones(2), np.zeros(2), np.arange(2), 1.0,
+    )
+    amplitude = np.ones(2)
+    residual = np.array([1.0, 0.5])
+    covariance = factor @ factor.T + 2.0 * np.eye(2)
+    expected = _dense_gradient_oracle(
+        residual, amplitude, covariance, [np.diag([1.0, 0.0]), np.diag([0.0, 1.0])],
+    )
+
+    _, _, gradient = prepared._evaluate(
+        prepared.mode_transform @ residual, amplitude, amplitude_only=True,
+    )
+
+    np.testing.assert_allclose(gradient, expected[2], rtol=2e-12, atol=0.0)
+
+
 @pytest.mark.parametrize("width", [0, 2, 5, 8])
 @pytest.mark.parametrize("matrix_rhs", [False, True])
 @pytest.mark.parametrize("amplitude", [np.zeros(2), np.array([0.23, 1.2])])

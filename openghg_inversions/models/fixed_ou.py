@@ -135,6 +135,58 @@ def _evaluate_whitened_fallback(
     return quadratic, logdet, cast(FloatArray, solved_residual), precision_diagonal
 
 
+def _retry_precision_diagonal(
+    factor: FloatArray,
+    cholesky: FloatArray,
+    projected: FloatArray,
+    rows: IntArray,
+    factor_norm: float,
+    roundoff: float,
+    tolerance: float,
+) -> FloatArray | None:
+    """Recompute flagged inverse diagonal entries from the rank-space factor.
+
+    For a selected unit vector, minimize the sum of squared conditional and
+    latent vectors. The minimum is the inverse diagonal entry. The squared
+    normal-equation residual bounds the excess energy because the rank-space
+    core has eigenvalues of at least one.
+
+    Args:
+        factor: Whitened low-rank factor.
+        cholesky: Lower Cholesky factor of the rank-space core.
+        projected: Forward triangular solves for the selected unit vectors.
+        rows: Observation indices of the selected unit vectors.
+        factor_norm: Frobenius norm of the whitened factor.
+        roundoff: Floating-point error multiplier for rank-length dot products.
+        tolerance: Relative error budget for the recomputed entries.
+
+    Returns:
+        The selected inverse diagonal entries, or None if their error exceeds
+        the budget.
+    """
+    latent = solve_triangular(cholesky, projected, lower=True, trans="T", check_finite=False)
+    conditional = -(factor @ latent)
+    conditional[rows, np.arange(rows.size)] += 1.0
+    with np.errstate(over="ignore", invalid="ignore"):
+        conditional_norm = np.linalg.norm(conditional, axis=0)
+        latent_norm = np.linalg.norm(latent, axis=0)
+        diagonal = np.square(conditional_norm) + np.square(latent_norm)
+        conditional_error = roundoff * (1.0 + factor_norm * latent_norm)
+
+        eps = np.finfo(np.float64).eps
+        dot_error = (factor.shape[0] + 1) * eps
+        dot_error /= 1.0 - dot_error
+        normal_residual = latent - factor.T @ conditional
+        normal_error = factor_norm * (conditional_error + dot_error * conditional_norm)
+        normal_error += eps * latent_norm
+        excess_energy = np.square(np.linalg.norm(normal_residual, axis=0) + normal_error)
+        energy_error = conditional_error * (2.0 * conditional_norm + conditional_error)
+        total_error = excess_energy + energy_error
+    if np.all(np.isfinite(diagonal) & (diagonal > 0.0) & (total_error <= tolerance * diagonal)):
+        return cast(FloatArray, diagonal)
+    return None
+
+
 class _FixedOuLogpOp(Op):
     """Instance-local PyTensor bridge to one prepared NumPy/SciPy target."""
 
@@ -353,9 +405,10 @@ class FixedOuLowRank:
                 # in subtraction. Budget that rounding relative to the solve,
                 # whose accuracy is needed by both gradients, not just logp.
                 with np.errstate(over="ignore", invalid="ignore"):
+                    factor_norm = np.linalg.norm(whitened_factor)
                     residual_roundoff = roundoff * (
                         np.linalg.norm(whitened_residual)
-                        + np.linalg.norm(whitened_factor) * np.linalg.norm(latent_mode)
+                        + factor_norm * np.linalg.norm(latent_mode)
                     )
                 use_cholesky = bool(
                     np.isfinite(residual_roundoff)
@@ -371,10 +424,21 @@ class FixedOuLowRank:
                 # residual is zero. These screens address known cancellation;
                 # neither the condition estimate nor the normwise residual
                 # budget certifies every individual gradient component.
-                use_cholesky = bool(
-                    np.all(precision_diagonal > 0.0)
-                    and np.all(roundoff * (1.0 + leverage) <= tolerance * precision_diagonal)
+                flagged = np.flatnonzero(
+                    ~((precision_diagonal > 0.0) & (
+                        roundoff * (1.0 + leverage) <= tolerance * precision_diagonal
+                    ))
                 )
+                use_cholesky = flagged.size == 0
+                # shortcut: cap the retry workspace at 32 columns, revisit if more often fail.
+                if 0 < flagged.size <= 32:
+                    repaired = _retry_precision_diagonal(
+                        whitened_factor, cholesky, transformed[:, flagged], flagged,
+                        factor_norm, roundoff, tolerance,
+                    )
+                    if repaired is not None:
+                        precision_diagonal[flagged] = repaired
+                        use_cholesky = True
             if use_cholesky:
                 quadratic = float(solved_residual @ solved_residual + latent_mode @ latent_mode)
                 logdet += cholesky_logdet(cholesky)
